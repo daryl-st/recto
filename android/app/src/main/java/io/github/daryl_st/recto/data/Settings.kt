@@ -2,36 +2,78 @@ package io.github.daryl_st.recto.data
 
 import android.content.Context
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import io.github.daryl_st.recto.layout.ReadingFont
 
-enum class ThemeChoice { Auto, Paper, Dusk, Night }
+enum class ThemeChoice { Auto, Paper, Sepia, Dusk, Night }
 
-class Settings(context: Context) {
-    private val store = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-
-    var theme by mutableStateOf(
-        ThemeChoice.entries.firstOrNull { it.name == store.getString("theme", null) } ?: ThemeChoice.Auto,
-    )
-        private set
-
+/** How text looks and moves. The defaults should suit most people. */
+data class ReadingStyle(
     /** Body text size in sp. */
-    var textSize by mutableIntStateOf(store.getInt("textSize", 18).coerceIn(TEXT_SIZES))
-        private set
-
-    fun chooseTheme(choice: ThemeChoice) {
-        theme = choice
-        store.edit { putString("theme", choice.name) }
-    }
-
-    fun chooseTextSize(size: Int) {
-        textSize = size.coerceIn(TEXT_SIZES)
-        store.edit { putInt("textSize", textSize) }
-    }
+    val textSize: Int = 18,
+    val font: ReadingFont = ReadingFont.Classic,
+    /** Steps from tight to loose, and from narrow to wide. */
+    val spacing: Int = 2,
+    val margins: Int = 1,
+    val scroll: Boolean = false,
+    /** Follow the book's alignment, indents and spacing. */
+    val bookStyle: Boolean = true,
+) {
+    val lineSpacing get() = LINE_SPACING[spacing]
+    val marginDp get() = MARGIN_DP[margins]
 
     companion object {
         val TEXT_SIZES = 13..32
+        private val LINE_SPACING = floatArrayOf(1.18f, 1.3f, 1.42f, 1.56f, 1.72f)
+        private val MARGIN_DP = intArrayOf(16, 26, 38, 52)
+        val SPACINGS = LINE_SPACING.indices
+        val MARGINS = MARGIN_DP.indices
     }
+}
+
+class Settings(context: Context) {
+    private val store = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val defaults = ReadingStyle()
+
+    var theme by mutableStateOf(named(store.getString("theme", null), ThemeChoice.Auto))
+        private set
+
+    var style by mutableStateOf(
+        ReadingStyle(
+            store.getInt("textSize", defaults.textSize).coerceIn(ReadingStyle.TEXT_SIZES),
+            named(store.getString("font", null), defaults.font),
+            store.getInt("spacing", defaults.spacing).coerceIn(ReadingStyle.SPACINGS),
+            store.getInt("margins", defaults.margins).coerceIn(ReadingStyle.MARGINS),
+            store.getBoolean("scroll", defaults.scroll),
+            store.getBoolean("bookStyle", defaults.bookStyle),
+        ),
+    )
+        private set
+
+    fun choose(theme: ThemeChoice) {
+        this.theme = theme
+        store.edit { putString("theme", theme.name) }
+    }
+
+    fun choose(style: ReadingStyle) {
+        val safe = style.copy(
+            textSize = style.textSize.coerceIn(ReadingStyle.TEXT_SIZES),
+            spacing = style.spacing.coerceIn(ReadingStyle.SPACINGS),
+            margins = style.margins.coerceIn(ReadingStyle.MARGINS),
+        )
+        this.style = safe
+        store.edit {
+            putInt("textSize", safe.textSize)
+            putString("font", safe.font.name)
+            putInt("spacing", safe.spacing)
+            putInt("margins", safe.margins)
+            putBoolean("scroll", safe.scroll)
+            putBoolean("bookStyle", safe.bookStyle)
+        }
+    }
+
+    private inline fun <reified T : Enum<T>> named(name: String?, default: T) =
+        enumValues<T>().firstOrNull { it.name == name } ?: default
 }

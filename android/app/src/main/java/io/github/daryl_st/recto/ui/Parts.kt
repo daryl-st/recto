@@ -75,3 +75,10 @@ val ContentsIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.08f, 0.5f, 0.92f, 0.5f)
     stroke(it, 0.08f, 0.78f, 0.58f, 0.78f)
 }
+
+val MinusIcon: DrawScope.(Color) -> Unit = { stroke(it, 0.1f, 0.5f, 0.9f, 0.5f) }
+
+val PlusIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.1f, 0.5f, 0.9f, 0.5f)
+    stroke(it, 0.5f, 0.1f, 0.5f, 0.9f)
+}

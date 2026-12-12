@@ -4,7 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.ReportDrawn
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,9 +24,9 @@ class MainActivity : ComponentActivity() {
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 uri?.let(model::open)
             }
-            BackHandler(model.openId != null) { model.close() }
+            BackHandler(model.isReading) { model.close() }
             App(model, window) { picker.launch(arrayOf("application/epub+zip", "text/plain")) }
-            ReportDrawn()
+            ReportDrawnWhen { model.library.books != null }
         }
     }
 

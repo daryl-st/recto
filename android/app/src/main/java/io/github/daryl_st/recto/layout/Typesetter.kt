@@ -16,6 +16,7 @@ import android.text.style.SuperscriptSpan
 import android.text.style.TypefaceSpan
 import android.text.style.UnderlineSpan
 import android.util.Size
+import io.github.daryl_st.recto.core.Align
 import io.github.daryl_st.recto.core.Block
 import io.github.daryl_st.recto.core.BlockKind
 import io.github.daryl_st.recto.core.Chapter
@@ -31,172 +32,235 @@ data class PageFormat(
     val textSize: Float,
     val density: Float,
     val locale: Locale,
+    val typeface: Typeface = Typeface.SERIF,
+    val lineSpacing: Float = 1.42f,
+    /** Follow the book's alignment, indents and spacing. */
+    val bookStyle: Boolean = true,
+    /** Tiles that join without a visible seam, instead of pages. */
+    val continuous: Boolean = false,
 )
 
-/** Breaks a chapter into pages. Runs on a worker thread. */
+/** Breaks chapters into pages. Used from one worker thread. */
 class Typesetter(private val format: PageFormat, private val imageSize: (String) -> Size?) {
     private val em = format.textSize
     private val ink = Ink()
-    private val body = paint(1f, Typeface.SERIF)
+    private val body = paint(1f, format.typeface)
     private val mono = paint(0.85f, Typeface.MONOSPACE)
-    private val headings = List(6) { level ->
-        paint(HEADING_SCALE[level], if (level < 2) Typeface.SERIF else Typeface.create(Typeface.SERIF, Typeface.BOLD))
-    }
+
+    /** Fonts differ in built-in height; this gives them all the same spacing. */
+    private val evenness = paint(1f, Typeface.SERIF).lineHeight() / body.lineHeight()
+    private val scaled = HashMap<Pair<Float, Boolean>, TextPaint>()
 
     /**
-     * Calls [onPage] as each page is finished, so the caller can show the one
-     * it needs before the rest of the chapter is done. [onPage] returns false
-     * to stop.
+     * Lays out the text from [from] up to [until], one page at a time as the
+     * caller asks for them. Starting at the place someone is reading makes it
+     * appear at once, however long the chapter is; what comes before is laid
+     * out separately and ends exactly where that page starts.
      */
-    fun paginate(index: Int, chapter: Chapter, onPage: (Page) -> Boolean) {
+    fun pages(index: Int, chapter: Chapter, from: Int = 0, until: Int = Int.MAX_VALUE): Sequence<Page> = sequence {
+        val run = Run(index, from)
+        val first = chapter.blocks.indexOfLast { it.start.toInt() <= from }.coerceAtLeast(0)
+        for (i in first until chapter.blocks.size) {
+            val block = chapter.blocks[i]
+            if (block.start.toInt() >= until) break
+            val previous = chapter.blocks.getOrNull(i - 1)
+            if (run.items.isNotEmpty()) run.y += gap(previous, block)
+            if (format.bookStyle && block.style.pageBreak && !format.continuous && run.items.isNotEmpty()) {
+                yield(run.close(block.start.toInt()))
+            }
+            when (val kind = block.kind) {
+                is BlockKind.Separator -> {
+                    if (run.y + em > format.height && run.items.isNotEmpty()) yield(run.breakBefore(block))
+                    val width = format.width / 5
+                    run.items += RuleItem((format.width - width) / 2, run.y, width)
+                    run.y += 2
+                }
+                is BlockKind.Image -> {
+                    val size = fit(kind.path) ?: continue
+                    // Twice, as a heading carried along can leave too little room.
+                    if (run.y + size.height > format.height && run.items.isNotEmpty()) yield(run.breakBefore(block))
+                    if (run.y + size.height > format.height && run.items.isNotEmpty()) yield(run.close(block.start.toInt()))
+                    run.items += ImageItem(kind.path, kind.alt, (format.width - size.width) / 2, run.y, size.width, size.height)
+                    run.y += size.height
+                }
+                else -> text(run, block, previous, from, until)
+            }
+        }
+        val end = min(until, chapter.length.toInt() + 1)
+        if (run.items.isNotEmpty()) {
+            if (format.continuous && until > chapter.length.toInt()) run.y += (em * 4).roundToInt()
+            yield(run.close(end))
+        }
+    }
+
+    /** The page being filled. */
+    private inner class Run(val chapter: Int, var start: Int) {
         val items = ArrayList<PageItem>()
         var y = 0
-        var pageIndex = 0
-        var pageStart = 0
-        var previous: BlockKind? = null
 
-        fun close(end: Int): Boolean {
-            val page = Page(index, pageIndex++, pageStart, end, items.toList(), ink)
+        fun close(end: Int): Page {
+            val page = Page(chapter, start, end, items.toList(), y, format, ink)
             items.clear()
             y = 0
-            pageStart = end
-            return onPage(page)
+            start = end
+            return page
         }
 
         /** Ends the page before a new block, taking trailing headings along. */
-        fun breakBefore(blockStart: Int): Boolean {
+        fun breakBefore(block: Block): Page {
             val carried = items.takeLastWhile { it is TextItem && it.isHeading }.filterIsInstance<TextItem>()
             if (carried.isEmpty() || carried.size == items.size || carried.any { it.firstLine > 0 }) {
-                return close(blockStart)
+                return close(block.start.toInt())
             }
             repeat(carried.size) { items.removeAt(items.lastIndex) }
-            val more = close(carried.first().blockStart)
+            val end = y
             val shift = carried.first().y
+            y = shift
+            val page = close(carried.first().blockStart)
             carried.mapTo(items) { it.at(it.y - shift) }
-            y = carried.last().let { it.y - shift + it.height } + (em * 0.8f).roundToInt()
-            return more
+            y = end - shift
+            return page
         }
+    }
 
-        for (block in chapter.blocks) {
-            val start = block.start.toInt()
-            val gap = gap(previous, block.kind)
-            if (items.isNotEmpty()) y += gap
-            when (val kind = block.kind) {
-                is BlockKind.Separator -> {
-                    if (y + em > format.height && !breakBefore(start)) return
-                    val width = format.width / 5
-                    items += RuleItem((format.width - width) / 2, y, width)
-                    y += 2
+    private suspend fun SequenceScope<Page>.text(run: Run, block: Block, previous: Block?, from: Int, until: Int) {
+        val start = block.start.toInt()
+        val kind = block.kind
+        val (left, right) = insets(block)
+        val layout = layout(block, previous, format.width - left - right)
+        val marker = (kind as? BlockKind.ListItem)?.marker
+        var line = if (from > start) layout.getLineForOffset(from - start) else 0
+        val stop = if (until - start < block.text.length) layout.getLineForOffset(until - start) else layout.lineCount
+        while (line < stop) {
+            val end = breakLine(layout, line, stop, format.height - run.y, run.items.isEmpty())
+            if (end == line) {
+                yield(if (line == 0) run.breakBefore(block) else run.close(start + layout.getLineStart(line)))
+                // Carried headings may fill the page by themselves.
+                if (run.items.isNotEmpty() && breakLine(layout, line, stop, format.height - run.y, false) == line) {
+                    yield(run.close(start + layout.getLineStart(line)))
                 }
-                is BlockKind.Image -> {
-                    val size = fit(kind.path)
-                    if (size != null) {
-                        if (y + size.height > format.height && items.isNotEmpty() && !breakBefore(start)) return
-                        // A carried heading can leave too little room.
-                        if (y + size.height > format.height && items.isNotEmpty() && !close(start)) return
-                        items += ImageItem(kind.path, kind.alt, (format.width - size.width) / 2, y, size.width, size.height)
-                        y += size.height
-                    }
-                }
-                else -> {
-                    val inset = inset(kind)
-                    val layout = layout(block, previous, format.width - inset)
-                    val marker = (kind as? BlockKind.ListItem)?.marker
-                    val isHeading = kind is BlockKind.Heading
-                    var line = 0
-                    while (line < layout.lineCount) {
-                        val end = breakLine(layout, line, format.height - y, items.isEmpty())
-                        if (end == line) {
-                            val more =
-                                if (line == 0) breakBefore(start) else close(start + layout.getLineStart(line))
-                            if (!more) return
-                            // Carried headings may fill the page by themselves.
-                            if (items.isNotEmpty() && breakLine(layout, line, format.height - y, false) == line) {
-                                if (!close(start + layout.getLineStart(line))) return
-                            }
-                            continue
-                        }
-                        val item = TextItem(
-                            layout, line, end, inset, y, start, marker.takeIf { line == 0 }, isHeading,
-                        )
-                        items += item
-                        y += item.height
-                        line = end
-                        if (line < layout.lineCount && !close(start + layout.getLineStart(line))) return
-                    }
-                    // The platform leaves line spacing off the last line.
-                    val metrics = layout.paint.fontMetricsInt
-                    y += ((metrics.descent - metrics.ascent) * (layout.spacingMultiplier - 1)).roundToInt()
-                }
+                continue
             }
-            previous = block.kind
+            val item = TextItem(
+                layout, line, end, left, run.y, start, marker.takeIf { line == 0 }, kind is BlockKind.Heading,
+            )
+            run.items += item
+            run.y += item.height
+            line = end
+            if (line < stop) yield(run.close(start + layout.getLineStart(line)))
         }
-        if (items.isNotEmpty()) close(chapter.length.toInt() + 1)
+        // The platform leaves line spacing off the last line.
+        if (line == layout.lineCount) {
+            run.y += (layout.paint.lineHeight() * (layout.spacingMultiplier - 1)).roundToInt().coerceAtLeast(0)
+        }
     }
 
     /** First line that does not fit, avoiding single stranded lines. */
-    private fun breakLine(layout: StaticLayout, first: Int, room: Int, pageIsEmpty: Boolean): Int {
-        val count = layout.lineCount
+    private fun breakLine(layout: StaticLayout, first: Int, stop: Int, room: Int, pageIsEmpty: Boolean): Int {
         val top = layout.getLineTop(first)
         var end = first
-        while (end < count && layout.getLineBottom(end) - top <= room) end++
-        if (end == count) return end
-        if (count - end == 1 && end - first > 2) end--
-        if (first == 0 && end == 1 && !pageIsEmpty) end = 0
+        while (end < stop && layout.getLineBottom(end) - top <= room) end++
+        if (end < stop && !format.continuous) {
+            if (stop - end == 1 && end - first > 2) end--
+            if (first == 0 && end == 1 && !pageIsEmpty) end = 0
+        }
         // Always make progress, even if one line is taller than the page.
         return if (pageIsEmpty) max(end, first + 1) else end
     }
 
-    private fun gap(previous: BlockKind?, next: BlockKind): Int {
-        fun space(kind: BlockKind, before: Boolean) = when (kind) {
-            is BlockKind.Heading -> if (before) 1.8f else 0.9f
-            is BlockKind.Image, is BlockKind.Separator -> 1.1f
-            is BlockKind.Quote, is BlockKind.Preformatted -> 0.7f
-            is BlockKind.ListItem -> 0.35f
-            is BlockKind.Paragraph -> 0f
-        }
+    private fun gap(previous: Block?, next: Block): Int {
         if (previous == null) return 0
-        if (previous is BlockKind.Quote && next is BlockKind.Quote) return (em * 0.3f).roundToInt()
-        return (em * max(space(previous, false), space(next, true))).roundToInt()
+        val below = previous.style.bottom.takeIf { format.bookStyle }
+        val above = next.style.top.takeIf { format.bookStyle }
+        val space = if (below != null || above != null) {
+            max(below ?: 0f, above ?: 0f)
+        } else if (previous.kind is BlockKind.Quote && next.kind is BlockKind.Quote) {
+            0.3f
+        } else {
+            max(space(previous.kind, false), space(next.kind, true))
+        }
+        return (em * space).roundToInt()
     }
 
-    private fun inset(kind: BlockKind) = when (kind) {
-        is BlockKind.ListItem -> (em * (0.4f + 1.2f * min(kind.depth.toInt(), 4))).roundToInt()
-        is BlockKind.Quote -> (em * 1.2f).roundToInt()
-        else -> 0
+    private fun space(kind: BlockKind, before: Boolean) = when (kind) {
+        is BlockKind.Heading -> if (before) 1.8f else 0.9f
+        is BlockKind.Image, is BlockKind.Separator -> 1.1f
+        is BlockKind.Quote, is BlockKind.Preformatted -> 0.7f
+        is BlockKind.ListItem -> 0.35f
+        is BlockKind.Paragraph -> 0f
     }
 
-    private fun layout(block: Block, previous: BlockKind?, width: Int): StaticLayout {
+    /** Left and right, never taking more than half the width. */
+    private fun insets(block: Block): Pair<Int, Int> {
         val kind = block.kind
+        var left = when (kind) {
+            is BlockKind.ListItem -> 0.4f + 1.2f * min(kind.depth.toInt(), 4)
+            is BlockKind.Quote -> 1.2f
+            else -> 0f
+        }
+        var right = 0f
+        if (format.bookStyle) {
+            // A list needs room for its marker whatever the book says.
+            left = if (kind is BlockKind.Quote && block.style.left > 0) block.style.left else left + block.style.left
+            right = block.style.right
+        }
+        val widest = format.width * 0.25f
+        return min(left * em, widest).roundToInt() to min(right * em, widest).roundToInt()
+    }
+
+    private fun layout(block: Block, previous: Block?, width: Int): StaticLayout {
+        val kind = block.kind
+        val align = block.style.align.takeIf { format.bookStyle }
         val paint = when (kind) {
-            is BlockKind.Heading -> headings[kind.level.toInt().coerceIn(1, 6) - 1]
+            is BlockKind.Heading -> {
+                val level = kind.level.toInt().coerceIn(1, 6) - 1
+                paintFor(HEADING_SCALE[level], bold = level >= 2)
+            }
             is BlockKind.Preformatted -> mono
-            else -> body
+            else -> if (format.bookStyle && block.style.scale != 1f) paintFor(block.style.scale.coerceIn(0.7f, 2f), false) else body
         }
         val flows = kind is BlockKind.Paragraph || kind is BlockKind.Quote || kind is BlockKind.ListItem
+        val justify = flows && (align == null || align == Align.JUSTIFY)
         return StaticLayout.Builder.obtain(styled(block, previous), 0, block.text.length, paint, max(width, 1))
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setAlignment(
+                when (align) {
+                    Align.CENTER -> Layout.Alignment.ALIGN_CENTER
+                    Align.END -> Layout.Alignment.ALIGN_OPPOSITE
+                    else -> Layout.Alignment.ALIGN_NORMAL
+                },
+            )
             .setIncludePad(false)
-            .setLineSpacing(0f, if (kind is BlockKind.Heading) 1.15f else 1.42f)
+            .setLineSpacing(0f, (if (kind is BlockKind.Heading) 1.15f else format.lineSpacing) * if (paint === mono) 1f else evenness)
             .setBreakStrategy(if (flows) LineBreaker.BREAK_STRATEGY_HIGH_QUALITY else LineBreaker.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(
-                if (flows) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE,
+                if (justify) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE,
             )
             .setJustificationMode(
-                if (flows) LineBreaker.JUSTIFICATION_MODE_INTER_WORD else LineBreaker.JUSTIFICATION_MODE_NONE,
+                if (justify) LineBreaker.JUSTIFICATION_MODE_INTER_WORD else LineBreaker.JUSTIFICATION_MODE_NONE,
             )
             .build()
     }
 
-    private fun styled(block: Block, previous: BlockKind?): CharSequence {
+    /** First-line indent in em. */
+    private fun indent(block: Block, previous: Block?): Float {
+        if (block.kind !is BlockKind.Paragraph) return 0f
+        if (format.bookStyle) {
+            val style = block.style
+            if (style.align == Align.CENTER || style.align == Align.END) return 0f
+            style.indent?.let { return it.coerceIn(0f, 4f) }
+            // Paragraphs set apart by space need no indent.
+            if ((style.top ?: 0f) > 0.3f || (style.bottom ?: 0f) > 0.3f) return 0f
+        }
         // Like a printed book: indent a paragraph only when it follows another.
-        val indent = block.kind is BlockKind.Paragraph && previous is BlockKind.Paragraph
-        if (!indent && block.spans.isEmpty()) return block.text
+        return if (previous?.kind is BlockKind.Paragraph) 1.3f else 0f
+    }
+
+    private fun styled(block: Block, previous: Block?): CharSequence {
+        val indent = (indent(block, previous) * em).roundToInt()
+        if (indent == 0 && block.spans.isEmpty()) return block.text
         val text = SpannableString(block.text)
-        if (indent) {
-            text.setSpan(
-                LeadingMarginSpan.Standard((em * 1.3f).roundToInt(), 0), 0, text.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE,
-            )
+        if (indent > 0) {
+            text.setSpan(LeadingMarginSpan.Standard(indent, 0), 0, text.length, Spanned.SPAN_INCLUSIVE_EXCLUSIVE)
         }
         for (span in block.spans) {
             fun add(what: Any) =
@@ -210,6 +274,7 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
             if (style and 32 != 0) add(SubscriptSpan())
             if (style and 48 != 0) add(RelativeSizeSpan(0.7f))
             if (style and 64 != 0) add(TypefaceSpan("monospace"))
+            if (style and 128 != 0) add(SmallCapsSpan())
             span.link?.let { add(LinkSpan(it, ink)) }
         }
         return text
@@ -223,13 +288,29 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
         return Size(max(1, (width * scale).toInt()), max(1, (height * scale).toInt()))
     }
 
-    private fun paint(scale: Float, face: Typeface) = TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
-        textSize = em * scale
-        typeface = face
-        textLocale = format.locale
+    private fun paintFor(scale: Float, bold: Boolean) = scaled.getOrPut(scale to bold) {
+        paint(scale, if (bold) Typeface.create(format.typeface, Typeface.BOLD) else format.typeface)
     }
+
+    private fun paint(scale: Float, face: Typeface) =
+        TextPaint(TextPaint.ANTI_ALIAS_FLAG or TextPaint.SUBPIXEL_TEXT_FLAG).apply {
+            textSize = em * scale
+            typeface = face
+            textLocale = format.locale
+        }
+
+    private fun TextPaint.lineHeight() = fontMetrics.descent - fontMetrics.ascent
 
     private companion object {
         val HEADING_SCALE = floatArrayOf(1.65f, 1.4f, 1.15f, 1.05f, 1f, 1f)
     }
+}
+
+/** Uses the font's own small capitals, or plain letters if it has none. */
+private class SmallCapsSpan : android.text.style.MetricAffectingSpan() {
+    override fun updateMeasureState(paint: TextPaint) {
+        paint.fontFeatureSettings = "smcp"
+    }
+
+    override fun updateDrawState(paint: TextPaint) = updateMeasureState(paint)
 }

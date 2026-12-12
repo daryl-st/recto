@@ -37,36 +37,40 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import io.github.daryl_st.recto.layout.PageFormat
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun App(model: AppModel, window: Window, onPick: () -> Unit) {
     val colors = paletteFor(model.settings.theme)
-    val margins = pageMargins()
-    var chrome by remember(model.openId) { mutableStateOf(false) }
-    UpdateViewport(model, margins)
-    SystemBars(window, visible = model.openId == null || chrome, dark = colors.isDark)
+    val margins = pageMargins(model.settings.style.marginDp.dp)
+    var chrome by remember(model.isReading) { mutableStateOf(false) }
+    UpdateFormat(model, margins)
+    SystemBars(window, visible = !model.isReading || chrome, dark = colors.isDark)
 
     RectoTheme(colors) {
         Box(Modifier.fillMaxSize().background(colors.paper)) {
             SharedTransitionLayout {
                 AnimatedContent(
-                    model.openId,
+                    model.isReading,
                     transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(220)) },
                     label = "screen",
-                ) { openId ->
+                ) { reading ->
                     val scope = this
-                    val shared: @Composable (String) -> Modifier = { id ->
+                    val shared: @Composable (Long) -> Modifier = { id ->
                         Modifier.sharedBounds(
                             rememberSharedContentState(id), scope,
                             enter = fadeIn(tween(180)), exit = fadeOut(tween(180)),
@@ -75,12 +79,12 @@ fun App(model: AppModel, window: Window, onPick: () -> Unit) {
                             clipInOverlayDuringTransition = OverlayClip(CoverShape),
                         )
                     }
-                    if (openId == null) {
+                    if (!reading) {
                         HomeScreen(model, shared, onPick)
                     } else {
                         // While leaving, the reader is gone; its paper shrinks back into the cover.
-                        val reader = model.reader.takeIf { model.openId == openId }
-                        Box(shared(openId).fillMaxSize()) {
+                        val reader = model.reader.takeIf { model.isReading }
+                        Box(shared(model.openId).fillMaxSize()) {
                             ReaderScreen(reader, model.settings, margins, chrome, { chrome = it }, model::close)
                         }
                     }
@@ -112,12 +116,12 @@ private fun Notice(text: String, modifier: Modifier, onDone: () -> Unit) {
 /** Ignores whether the bars are showing, so text never shifts with them. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun pageMargins(): PaddingValues {
+private fun pageMargins(chosen: Dp): PaddingValues {
     val direction = LocalLayoutDirection.current
     val safe = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).asPaddingValues()
     val width = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.width.toDp() }
     // Long lines are tiring to read, so wide screens get wide margins.
-    val side = max(26.dp, (width - 620.dp) / 2)
+    val side = max(chosen, (width - 620.dp) / 2)
     return PaddingValues(
         start = max(side, safe.calculateStartPadding(direction)), end = max(side, safe.calculateEndPadding(direction)),
         top = safe.calculateTopPadding() + PAGE_TOP, bottom = safe.calculateBottomPadding() + PAGE_BOTTOM,
@@ -125,19 +129,26 @@ private fun pageMargins(): PaddingValues {
 }
 
 @Composable
-private fun UpdateViewport(model: AppModel, margins: PaddingValues) {
+private fun UpdateFormat(model: AppModel, margins: PaddingValues) {
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val size = LocalWindowInfo.current.containerSize
-    val viewport = with(density) {
-        Viewport(
+    val style = model.settings.style
+    val assets = LocalContext.current.assets
+    val format = with(density) {
+        PageFormat(
             width = size.width - (margins.calculateStartPadding(direction) + margins.calculateEndPadding(direction)).roundToPx(),
             height = size.height - (margins.calculateTopPadding() + margins.calculateBottomPadding()).roundToPx(),
-            textSize = model.settings.textSize.sp.toPx(),
+            textSize = style.textSize.sp.toPx(),
             density = this.density,
+            locale = Locale.getDefault(),
+            typeface = style.font.load(assets),
+            lineSpacing = style.lineSpacing,
+            bookStyle = style.bookStyle,
+            continuous = style.scroll,
         )
     }
-    if (viewport.width > 0 && viewport.height > 0) SideEffect { model.updateViewport(viewport) }
+    if (format.width > 0 && format.height > 0) SideEffect { model.updateFormat(format) }
 }
 
 @Composable

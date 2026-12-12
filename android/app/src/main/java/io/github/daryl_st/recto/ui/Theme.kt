@@ -34,6 +34,12 @@ val Paper = Palette(
     line = Color(0xFFE2D7C5), accent = Color(0xFFA8492A), onAccent = Color(0xFFFFF9F0), isDark = false,
 )
 
+/** Aged paper, for bright rooms where cream is still too white. */
+val Sepia = Palette(
+    paper = Color(0xFFEFE0C4), surface = Color(0xFFE7D6B6), ink = Color(0xFF3B2A1C), muted = Color(0xFF6E573E),
+    line = Color(0xFFD3BE99), accent = Color(0xFF94401F), onAccent = Color(0xFFFFF5E6), isDark = false,
+)
+
 /** Lamp-lit brown rather than grey. */
 val Dusk = Palette(
     paper = Color(0xFF1A1613), surface = Color(0xFF26201B), ink = Color(0xFFE4D8C8), muted = Color(0xFFA39483),
@@ -53,6 +59,7 @@ val palette: Palette @Composable get() = LocalPalette.current
 fun paletteFor(choice: ThemeChoice) = when (choice) {
     ThemeChoice.Auto -> if (isSystemInDarkTheme()) Dusk else Paper
     ThemeChoice.Paper -> Paper
+    ThemeChoice.Sepia -> Sepia
     ThemeChoice.Dusk -> Dusk
     ThemeChoice.Night -> Night
 }

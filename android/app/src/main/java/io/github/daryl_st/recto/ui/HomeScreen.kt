@@ -37,13 +37,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import io.github.daryl_st.recto.data.BookEntry
+import io.github.daryl_st.recto.core.StoredBook
 
 val CoverShape = RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp)
 
 @Composable
-fun HomeScreen(model: AppModel, coverModifier: @Composable (String) -> Modifier, onPick: () -> Unit) {
-    val books = model.library.books
+fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, onPick: () -> Unit) {
+    val books = model.library.books ?: return
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     Box(Modifier.fillMaxSize().background(palette.paper)) {
         if (books.isEmpty()) {
@@ -97,12 +97,12 @@ private fun Empty(onPick: () -> Unit) {
 }
 
 @Composable
-private fun Continue(book: BookEntry, model: AppModel, coverModifier: @Composable (String) -> Modifier) {
+private fun Continue(book: StoredBook, model: AppModel, coverModifier: @Composable (Long) -> Modifier) {
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClickLabel = "Continue reading") { model.open(book.uri) },
+            .clickable(onClickLabel = "Continue reading") { model.open(book) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Cover(book, model, coverModifier(book.id).width(136.dp))
@@ -118,8 +118,8 @@ private fun Continue(book: BookEntry, model: AppModel, coverModifier: @Composabl
 }
 
 @Composable
-private fun Shelved(book: BookEntry, model: AppModel, coverModifier: @Composable (String) -> Modifier) {
-    Column(Modifier.clickable { model.open(book.uri) }) {
+private fun Shelved(book: StoredBook, model: AppModel, coverModifier: @Composable (Long) -> Modifier) {
+    Column(Modifier.clickable { model.open(book) }) {
         Cover(book, model, coverModifier(book.id).fillMaxWidth())
         Words(book.title, Type.label, Modifier.padding(top = 8.dp), maxLines = 2)
         Words(percent(book.progress), Type.small, Modifier.padding(top = 2.dp), palette.muted)
@@ -134,7 +134,7 @@ private fun Progress(value: Float, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun Cover(book: BookEntry, model: AppModel, modifier: Modifier) {
+fun Cover(book: StoredBook, model: AppModel, modifier: Modifier) {
     LaunchedEffect(book.id) { model.loadCover(book.id) }
     Box(modifier.aspectRatio(0.68f).clip(CoverShape)) {
         val bitmap = model.covers[book.id]

@@ -71,6 +71,7 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -124,5 +125,7 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.profileinstaller)
     implementation(libs.jna) { artifact { type = "aar" } }
-    testImplementation(libs.junit)
+    androidTestImplementation(libs.test.junit)
+    androidTestImplementation(libs.test.runner)
+    androidTestImplementation(libs.coroutines.test)
 }

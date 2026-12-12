@@ -5,72 +5,96 @@ import android.graphics.BitmapFactory
 import android.util.Log
 import android.util.Size
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import io.github.daryl_st.recto.core.Book
 import io.github.daryl_st.recto.core.BookInfo
+import io.github.daryl_st.recto.core.BookInterface
 import io.github.daryl_st.recto.core.Chapter
+import io.github.daryl_st.recto.core.Position
 import io.github.daryl_st.recto.core.TocEntry
-import io.github.daryl_st.recto.core.normalizerVersion
-import io.github.daryl_st.recto.data.Position
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.PageFormat
 import io.github.daryl_st.recto.layout.Typesetter
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** The page area in pixels and the text size, as decided by the screen. */
-data class Viewport(val width: Int, val height: Int, val textSize: Float, val density: Float)
-
-private class Paged(val chapter: Chapter, val pages: List<Page>, val complete: Boolean)
+/**
+ * The pages of one chapter. Layout starts at the place being read: [after]
+ * fills first, then [before], which is null until it is known.
+ */
+private class Section(val chapter: Chapter, val before: List<Page>?, val after: List<Page>, val afterDone: Boolean) {
+    val pages = before.orEmpty() + after
+    val done get() = afterDone && before != null
+}
 
 /**
  * One open book. State is read and changed on the main thread; parsing and
- * layout run on one worker, whatever the reader is looking at first.
+ * layout run on one worker, whatever is on screen first.
  */
 class Reader(
-    private val book: Book,
+    private val book: BookInterface,
     val info: BookInfo,
     start: Position,
+    private val normalizer: UInt,
     private val scope: CoroutineScope,
-    private val startedAt: Long,
+    private val startedAt: Long = System.nanoTime(),
+    private val worker: CoroutineDispatcher = LAYOUT,
     private val onMoved: (Position, Float) -> Unit,
 ) {
-    private val worker = LAYOUT.asCoroutineDispatcher()
     private val weights = info.chapterWeights.map { it.toLong().coerceAtLeast(1) }
     private val before = weights.runningFold(0L, Long::plus)
     private val imageSizes = ConcurrentHashMap<String, Size>()
     private val chapters = ConcurrentHashMap<Int, Chapter>()
 
-    private var viewport: Viewport? = null
+    private var format: PageFormat? = null
     private var typesetter: Typesetter? = null
-    private var paged by mutableStateOf(emptyMap<Int, Paged>())
-    private var position = start.copy(chapter = start.chapter.coerceIn(weights.indices))
+    private var sections by mutableStateOf(emptyMap<Int, Section>())
     private var loading: Job? = null
     private var drawn = false
 
+    /** Set while [position] comes from another version of the normalizer. */
+    private var outdated = start.normalizer != normalizer && start.quote.isNotEmpty()
+
+    var position by mutableStateOf(start.copy(chapter = start.chapter.coerceIn(0u, weights.lastIndex.toUInt())))
+        private set
+
+    /** The page being read, or the tile at the top of the screen. */
     var current by mutableStateOf<Page?>(null)
         private set
     var failed by mutableStateOf(false)
         private set
 
+    /** Changes when the reader jumps, and scrolling must start over there. */
+    var jumps by mutableIntStateOf(0)
+        private set
+
     val previous get() = neighbor(-1)
     val next get() = neighbor(1)
 
-    fun setViewport(value: Viewport) {
-        if (value == viewport) return
-        viewport = value
-        val locale = info.language?.let(Locale::forLanguageTag)?.takeIf { it.language.isNotEmpty() } ?: Locale.getDefault()
-        typesetter = Typesetter(
-            PageFormat(value.width, value.height, value.textSize, value.density, locale), ::imageSize,
-        )
+    /** Everything laid out around the current page, without holes. */
+    val tiles: List<Page>
+        get() {
+            val here = current?.chapter ?: return emptyList()
+            val middle = sections[here] ?: return emptyList()
+            val out = ArrayList(middle.pages)
+            if (middle.before != null) {
+                sections[reach(here, -1)]?.takeIf { it.done }?.let { out.addAll(0, it.pages) }
+            }
+            if (middle.afterDone) sections[reach(here, 1)]?.takeIf { it.before != null }?.let { out += it.after }
+            return out
+        }
+
+    fun setFormat(value: PageFormat) {
+        if (value == format) return
+        format = value
+        typesetter = Typesetter(value, ::imageSize)
         show(position)
     }
 
@@ -78,9 +102,18 @@ class Reader(
     fun turn(direction: Int): Boolean {
         val page = neighbor(direction) ?: return false
         current = page
-        moved(page)
+        moved(page.chapter, page.start)
         load()
         return true
+    }
+
+    /** Called while scrolling with the line at the top of the screen. */
+    fun scrolledTo(page: Page, y: Int) {
+        val turned = page !== current
+        current = page
+        val offset = page.offsetAt(y)
+        if (position.chapter.toInt() != page.chapter || position.offset.toInt() != offset) moved(page.chapter, offset)
+        if (turned) load()
     }
 
     fun open(entry: TocEntry) = jump(entry.chapter.toInt(), entry.anchor)
@@ -95,20 +128,25 @@ class Reader(
         val inside = (target - before[chapter]).toFloat() / weights[chapter]
         scope.launch {
             val length = withContext(worker) { chapterAt(chapter)?.length?.toInt() } ?: return@launch
-            show(Position(chapter, (inside * length).toInt()))
+            show(at(chapter, (inside * length).toInt()))
         }
     }
 
+    /** Progress at the start of a page, from 0 to 1. */
     fun progress(page: Page): Float {
-        val length = paged[page.chapter]?.chapter?.length?.toFloat()?.coerceAtLeast(1f) ?: return 0f
+        val length = lengthOf(page.chapter)
         // The last page reads as finished.
-        val offset = if (page.chapter == weights.lastIndex && page.end > length) length else page.start.toFloat()
-        return (before[page.chapter] + weights[page.chapter] * (offset / length)) / before.last()
+        val atEnd = page.chapter == weights.lastIndex && page.end > length
+        return progress(page.chapter, if (atEnd) length else page.start)
     }
+
+    fun progress(): Float = current?.let { page ->
+        if (format?.continuous == true) progress(position.chapter.toInt(), position.offset.toInt()) else progress(page)
+    } ?: 0f
 
     /** Title of the section that contains the page. */
     fun title(page: Page): String {
-        val anchors = paged[page.chapter]?.chapter?.anchors.orEmpty()
+        val anchors = chapters[page.chapter]?.anchors.orEmpty()
         return info.toc.lastOrNull { entry ->
             val chapter = entry.chapter.toInt()
             chapter < page.chapter || chapter == page.chapter &&
@@ -130,30 +168,47 @@ class Reader(
 
     fun close() {
         loading?.cancel()
-        // After any running layout, so the book is not freed under it.
-        LAYOUT.execute { book.destroy() }
+        // Freed after any layout that is still running.
+        (book as? AutoCloseable)?.let { WORKER.execute(it::close) }
     }
 
     private fun jump(chapter: Int, anchor: String?) {
-        if (anchor == null) return show(Position(chapter))
+        if (chapter !in weights.indices) return
+        if (anchor == null) return show(at(chapter, 0))
         scope.launch {
             val anchors = withContext(worker) { chapterAt(chapter)?.anchors }.orEmpty()
-            show(Position(chapter, anchors.firstOrNull { it.id == anchor }?.offset?.toInt() ?: 0))
+            show(at(chapter, anchors.firstOrNull { it.id == anchor }?.offset?.toInt() ?: 0))
         }
     }
 
+    private fun at(chapter: Int, offset: Int) = Position(chapter.toUInt(), offset.toUInt(), "", normalizer)
+
     private fun show(target: Position) {
-        position = target
         val typesetter = typesetter ?: return
         loading?.cancel()
+        val asked = System.nanoTime()
         loading = scope.launch {
-            paged = emptyMap()
-            var chapter = target.chapter
-            var offset = target.offset
+            var place = target
+            if (outdated && target == position) {
+                val found = withContext(worker) { runCatching { book.relocate(target) }.getOrNull() }
+                place = at(target.chapter.toInt(), (found ?: target.offset).toInt())
+            }
+            outdated = false
+            position = place
+            var chapter = place.chapter.toInt()
+            var offset = place.offset.toInt()
+            var first = true
             // Skip chapters without content, such as a cover with no image.
-            while (chapter in weights.indices) {
-                val found = paginate(typesetter, chapter) { pages, _ -> showPage(pages, offset) }
-                if (found) break
+            while (chapter in weights.indices && !layOut(typesetter, chapter, offset) { page ->
+                    if (first) {
+                        first = false
+                        current = page
+                        Log.i("RectoPerf", "place ready after ${(System.nanoTime() - asked) / 1_000_000} ms")
+                        jumps++
+                        moved(chapter, if (offset in page.start until page.end) offset else page.start)
+                    }
+                }
+            ) {
                 chapter++
                 offset = 0
             }
@@ -162,107 +217,120 @@ class Reader(
         }
     }
 
-    private fun showPage(pages: List<Page>, offset: Int) {
-        val page = pages.lastOrNull { it.start <= offset } ?: pages.firstOrNull() ?: return
-        val shown = current
-        if (shown == null || shown.chapter != page.chapter || shown.start != page.start || shown !in pages) {
-            current = page
-            moved(page, keepPosition = true)
+    /**
+     * Lays out a chapter outward from [from] and publishes as it goes.
+     * [onFirst] gets the page that contains the place, once it can be shown.
+     */
+    private suspend fun layOut(typesetter: Typesetter, index: Int, from: Int, onFirst: (Page) -> Unit = {}): Boolean {
+        val chapter = withContext(worker) { chapterAt(index) } ?: return false
+        val started = System.nanoTime()
+        // Past the end, or on a block that shows nothing: use the end.
+        val start = from.coerceAtMost((chapter.length.toInt() - 1).coerceAtLeast(0))
+        val pages = typesetter.pages(index, chapter, from = start).iterator()
+        val after = ArrayList<Page>()
+        // The second page must be ready too, or the first turn would stall.
+        var batch = 2
+        do {
+            val more = withContext(worker) {
+                var count = 0
+                while (count < batch && pages.hasNext()) {
+                    after += pages.next()
+                    count++
+                }
+                pages.hasNext()
+            }
+            if (batch == 2 || !more) {
+                val known = if (start == 0) emptyList<Page>() else null
+                publish(index, Section(chapter, known, after.toList(), !more), after.firstOrNull(), onFirst)
+            }
+            batch = 24
+        } while (more)
+        if (start > 0) {
+            val earlier = withContext(worker) { typesetter.pages(index, chapter, until = after.firstOrNull()?.start ?: start).toList() }
+            publish(index, Section(chapter, earlier, after.toList(), true), after.firstOrNull() ?: earlier.lastOrNull(), onFirst)
         }
+        Log.d("RectoPerf", "chapter $index from $start: ${sections[index]?.pages?.size} pages in ${(System.nanoTime() - started) / 1_000_000} ms")
+        return sections[index]?.pages?.isNotEmpty() == true
     }
 
-    /**
-     * Lays out a chapter. [publish] gets the pages once the wanted one and its
-     * successor exist, then again when the chapter is complete.
-     */
-    private suspend fun paginate(typesetter: Typesetter, index: Int, publish: (List<Page>, Boolean) -> Unit): Boolean {
-        val wanted = if (index == position.chapter) position.offset else 0
-        val chapter = withContext(worker) { chapterAt(index) } ?: return false
-        val pages = ArrayList<Page>()
-        suspend fun deliver(complete: Boolean) {
-            val snapshot = pages.toList()
-            paged = paged + (index to Paged(chapter, snapshot, complete))
-            if (snapshot.isNotEmpty()) publish(snapshot, complete)
-        }
-        val started = System.nanoTime()
-        var early: Job? = null
-        withContext(worker) {
-            val context = coroutineContext
-            typesetter.paginate(index, chapter) { page ->
-                pages += page
-                if (early == null && page.start > wanted) {
-                    val snapshot = pages.toList()
-                    early = scope.launch {
-                        if (context.isActive && this@Reader.typesetter === typesetter && paged[index] == null) {
-                            paged = paged + (index to Paged(chapter, snapshot, false))
-                            publish(snapshot, false)
-                        }
-                    }
-                }
-                context.isActive
-            }
-        }
-        early?.join()
-        deliver(true)
-        Log.d("RectoPerf", "chapter $index: ${pages.size} pages in ${(System.nanoTime() - started) / 1_000_000} ms")
-        return pages.isNotEmpty()
+    private fun publish(index: Int, section: Section, first: Page?, onFirst: (Page) -> Unit) {
+        // A new layout replaces everything from the old one at once.
+        val outdated = sections.values.any { old -> old.pages.firstOrNull()?.let { it.format !== format } == true }
+        sections = if (outdated) mapOf(index to section) else sections + (index to section)
+        first?.let(onFirst)
     }
 
     /** Makes sure the chapters around the current page are ready. */
     private fun load() {
         val typesetter = typesetter ?: return
-        val page = current ?: return
+        val here = current?.chapter ?: return
         if (loading?.isActive == true) return
-        if (hasNeighbor(page.chapter, 1) && hasNeighbor(page.chapter, -1)) return
+        if (missing(here, 1) == null && missing(here, -1) == null) return
         loading = scope.launch { extend(typesetter) }
     }
 
     private suspend fun extend(typesetter: Typesetter) {
         while (true) {
-            val center = current?.chapter ?: return
-            val missing = missing(center, 1) ?: missing(center, -1) ?: break
-            val done = paginate(typesetter, missing) { _, _ -> }
-            if (!done && paged[missing] == null) {
+            val here = current?.chapter ?: return
+            val missing = missing(here, 1) ?: missing(here, -1) ?: break
+            if (!layOut(typesetter, missing, 0) && sections[missing] == null) {
                 // Unreadable chapter: treat it as empty and move on.
-                paged = paged + (missing to Paged(Chapter(emptyList(), emptyList(), 0u), emptyList(), true))
+                sections = sections + (missing to Section(Chapter(emptyList(), emptyList(), 0u), emptyList(), emptyList(), true))
             }
         }
-        val center = current?.chapter ?: return
-        val keep = (reach(center, -1)..reach(center, 1))
-        paged = paged.filterKeys { it in keep }
+        val here = current?.chapter ?: return
+        val keep = reach(here, -1)..reach(here, 1)
+        sections = sections.filterKeys { it in keep }
         chapters.keys.retainAll { it in keep }
     }
 
-    /** The nearest chapter with pages in that direction, or the last known. */
+    /** The nearest chapter with pages in that direction, or the first unknown. */
     private fun reach(chapter: Int, direction: Int): Int {
         var c = chapter + direction
-        while (c in weights.indices && paged[c]?.pages?.isEmpty() == true) c += direction
+        while (c in weights.indices && sections[c]?.let { it.done && it.pages.isEmpty() } == true) c += direction
         return c
     }
 
     private fun missing(chapter: Int, direction: Int) =
-        reach(chapter, direction).takeIf { it in weights.indices && paged[it] == null }
-
-    private fun hasNeighbor(chapter: Int, direction: Int) = missing(chapter, direction) == null
+        reach(chapter, direction).takeIf { it in weights.indices && sections[it] == null }
 
     private fun neighbor(direction: Int): Page? {
         val page = current ?: return null
-        val here = paged[page.chapter] ?: return null
-        here.pages.getOrNull(page.index + direction)?.let { return it }
-        if (direction > 0 && !here.complete) return null
-        val there = paged[reach(page.chapter, direction)] ?: return null
-        return if (direction > 0) there.pages.firstOrNull() else there.pages.lastOrNull().takeIf { there.complete }
+        val here = sections[page.chapter] ?: return null
+        val index = here.pages.indexOfFirst { it === page }
+        if (index < 0) return null
+        here.pages.getOrNull(index + direction)?.let { return it }
+        if (if (direction > 0) !here.afterDone else here.before == null) return null
+        val there = sections[reach(page.chapter, direction)] ?: return null
+        return when {
+            direction > 0 -> there.pages.firstOrNull().takeIf { there.before != null }
+            else -> there.pages.lastOrNull().takeIf { there.afterDone }
+        }
     }
 
-    /**
-     * After a new layout the page may start before the saved offset. Keeping
-     * the offset stops the position drifting back with every font change.
-     */
-    private fun moved(page: Page, keepPosition: Boolean = false) {
-        val inPage = position.chapter == page.chapter && position.offset in page.start until page.end
-        if (!keepPosition || !inPage) position = Position(page.chapter, page.start)
-        position = position.copy(quote = page.text.take(40), normalizer = normalizerVersion().toInt())
-        onMoved(position, progress(page))
+    private fun moved(chapter: Int, offset: Int) {
+        position = Position(chapter.toUInt(), offset.toUInt(), quote(chapter, offset), normalizer)
+        onMoved(position, progress())
+    }
+
+    /** The normalized text at a place. */
+    private fun quote(chapter: Int, offset: Int): String {
+        val blocks = chapters[chapter]?.blocks ?: return ""
+        val out = StringBuilder()
+        for (i in blocks.indexOfLast { it.start.toInt() <= offset }.coerceAtLeast(0)..blocks.lastIndex) {
+            val block = blocks[i]
+            if (out.isNotEmpty()) out.append('\n')
+            out.append(block.text, (offset - block.start.toInt()).coerceIn(0, block.text.length), block.text.length)
+            if (out.length >= QUOTE_LENGTH) break
+        }
+        return out.take(QUOTE_LENGTH).toString()
+    }
+
+    private fun lengthOf(chapter: Int) = chapters[chapter]?.length?.toInt()?.coerceAtLeast(1) ?: 1
+
+    private fun progress(chapter: Int, offset: Int): Float {
+        val inside = (offset.toFloat() / lengthOf(chapter)).coerceIn(0f, 1f)
+        return (before[chapter] + weights[chapter] * inside) / before.last()
     }
 
     private fun chapterAt(index: Int): Chapter? =
@@ -278,7 +346,9 @@ class Reader(
     }
 
     companion object {
-        private val LAYOUT = Executors.newSingleThreadExecutor { Thread(it, "recto-layout") }
+        private const val QUOTE_LENGTH = 40
+        private val WORKER = Executors.newSingleThreadExecutor { Thread(it, "recto-layout") }
+        private val LAYOUT = WORKER.asCoroutineDispatcher()
     }
 }
 

@@ -57,16 +57,34 @@ data class RuleItem(val x: Int, override val y: Int, val width: Int) : PageItem 
     override fun at(y: Int) = copy(y = y)
 }
 
-/** A page covers chapter offsets [start, end). */
+/** A page, or a tile when scrolling. It covers chapter offsets [start, end). */
 class Page(
     val chapter: Int,
-    val index: Int,
     val start: Int,
     val end: Int,
     val items: List<PageItem>,
+    /** Height of the content, including space that belongs after it. */
+    val height: Int,
+    val format: PageFormat,
     private val ink: Ink,
 ) {
     val images get() = items.filterIsInstance<ImageItem>()
+
+    /** Chapter offset of the line at height [y]. */
+    fun offsetAt(y: Int): Int {
+        val item = items.filterIsInstance<TextItem>().lastOrNull { it.y <= y } ?: return start
+        val line = item.layout.getLineForVertical(y - item.y + item.layout.getLineTop(item.firstLine))
+        return item.blockStart + item.layout.getLineStart(line.coerceIn(item.firstLine, item.endLine - 1))
+    }
+
+    /** Height at which the line containing [offset] starts. */
+    fun yOf(offset: Int): Int {
+        val item = items.filterIsInstance<TextItem>().lastOrNull {
+            it.blockStart + it.layout.getLineStart(it.firstLine) <= offset
+        } ?: return 0
+        val line = item.layout.getLineForOffset(offset - item.blockStart).coerceIn(item.firstLine, item.endLine - 1)
+        return item.y + item.layout.getLineTop(line) - item.layout.getLineTop(item.firstLine)
+    }
 
     /** What a screen reader speaks. */
     val text by lazy(LazyThreadSafetyMode.NONE) {

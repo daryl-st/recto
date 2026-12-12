@@ -1,0 +1,77 @@
+package io.github.daryl_st.recto.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+@Composable
+fun Words(
+    text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    color: Color = palette.ink,
+    maxLines: Int = Int.MAX_VALUE,
+    align: TextAlign = TextAlign.Unspecified,
+) = BasicText(text, modifier, style.copy(color = color, textAlign = align), maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+
+/** A filled pill; the one loud element on a screen. */
+@Composable
+fun PrimaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(
+        modifier
+            .clip(CircleShape)
+            .background(palette.accent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .size(width = 176.dp, height = 52.dp),
+        Alignment.Center,
+    ) { Words(text, Type.label, color = palette.onAccent) }
+}
+
+/** Icons are drawn as fine rounded strokes to match the serif type. */
+@Composable
+fun IconButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit, draw: DrawScope.(Color) -> Unit) {
+    val color = palette.ink
+    Box(
+        modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        Alignment.Center,
+    ) { Canvas(Modifier.size(22.dp)) { draw(color) } }
+}
+
+private fun DrawScope.stroke(color: Color, x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(
+    color, Offset(size.width * x1, size.height * y1), Offset(size.width * x2, size.height * y2), 1.75.dp.toPx(), StrokeCap.Round,
+)
+
+val BackIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.1f, 0.5f, 0.92f, 0.5f)
+    stroke(it, 0.1f, 0.5f, 0.42f, 0.18f)
+    stroke(it, 0.1f, 0.5f, 0.42f, 0.82f)
+}
+
+val ContentsIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.08f, 0.22f, 0.92f, 0.22f)
+    stroke(it, 0.08f, 0.5f, 0.92f, 0.5f)
+    stroke(it, 0.08f, 0.78f, 0.58f, 0.78f)
+}

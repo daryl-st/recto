@@ -12,7 +12,9 @@ Recto is at an early stage. The product, architecture and build plan are in [req
 | `ffi/` | UniFFI bridge between the core and Kotlin |
 | `android/` | Android app |
 | `corpus/` | Test books |
+| `docs/` | Measurements for each stage |
+| `tools/` | Scripts, such as the speed check |
 
 ## License
 
-AGPL-3.0-or-later. See [LICENSE](LICENSE).
+AGPL-3.0-or-later. See [LICENSE](LICENSE). The bundled Literata and Atkinson Hyperlegible fonts are under the SIL Open Font License; their license texts are in `android/app/src/main/assets/fonts/`.

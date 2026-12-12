@@ -46,6 +46,10 @@ impl Element {
 
     /// All text inside, with whitespace collapsed.
     pub fn text(&self) -> String {
+        self.raw_text().split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    pub fn raw_text(&self) -> String {
         fn collect(e: &Element, out: &mut String) {
             for n in &e.children {
                 match n {
@@ -56,7 +60,7 @@ impl Element {
         }
         let mut raw = String::new();
         collect(self, &mut raw);
-        raw.split_whitespace().collect::<Vec<_>>().join(" ")
+        raw
     }
 }
 

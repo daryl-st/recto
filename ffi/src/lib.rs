@@ -21,6 +21,8 @@ pub enum BookError {
     Protected(String),
     #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
+    Storage(String),
 }
 
 impl From<core::Error> for BookError {
@@ -32,6 +34,7 @@ impl From<core::Error> for BookError {
             core::Error::Malformed(_) | core::Error::TooLarge => Self::Malformed(message),
             core::Error::Protected => Self::Protected(message),
             core::Error::NotFound => Self::NotFound(message),
+            core::Error::Storage(_) => Self::Storage(message),
         }
     }
 }
@@ -73,9 +76,31 @@ pub struct Anchor {
 #[derive(uniffi::Record)]
 pub struct Block {
     pub kind: BlockKind,
+    pub style: BlockStyle,
     pub text: String,
     pub spans: Vec<Span>,
     pub start: u32,
+}
+
+/// The book's own styling, in em. `None` leaves it to the reader.
+#[derive(uniffi::Record)]
+pub struct BlockStyle {
+    pub align: Option<Align>,
+    pub indent: Option<f32>,
+    pub top: Option<f32>,
+    pub bottom: Option<f32>,
+    pub left: f32,
+    pub right: f32,
+    pub scale: f32,
+    pub page_break: bool,
+}
+
+#[derive(uniffi::Enum)]
+pub enum Align {
+    Start,
+    Center,
+    End,
+    Justify,
 }
 
 #[derive(uniffi::Enum)]
@@ -94,7 +119,7 @@ pub struct Span {
     pub start: u32,
     pub end: u32,
     /// Bit set: 1 bold, 2 italic, 4 underline, 8 strike, 16 superscript,
-    /// 32 subscript, 64 monospace.
+    /// 32 subscript, 64 monospace, 128 small capitals.
     pub style: u32,
     pub link: Option<String>,
 }
@@ -108,6 +133,7 @@ pub struct LinkTarget {
 #[derive(uniffi::Object)]
 pub struct Book {
     inner: Mutex<core::Book<BufReader<File>>>,
+    fingerprint: String,
 }
 
 #[uniffi::export]
@@ -119,8 +145,9 @@ impl Book {
             return Err(BookError::Io("invalid file".into()));
         }
         // SAFETY: the caller detached the descriptor and hands it over.
-        let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-        Ok(Self { inner: Mutex::new(core::Book::open(BufReader::new(file), &name)?) })
+        let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let fingerprint = core::fingerprint(&mut file)?;
+        Ok(Self { inner: Mutex::new(core::Book::open(BufReader::new(file), &name)?), fingerprint })
     }
 
     pub fn info(&self) -> BookInfo {
@@ -148,6 +175,12 @@ impl Book {
 
     pub fn chapter(&self, index: u32) -> Result<Chapter, BookError> {
         Ok(self.lock().chapter(index as usize)?.into())
+    }
+
+    /// Where a place saved by another normalizer version is now.
+    pub fn relocate(&self, position: Position) -> Result<u32, BookError> {
+        let chapter = self.lock().chapter(position.chapter as usize)?;
+        Ok(chapter.relocate(position.offset, &position.quote))
     }
 
     pub fn resource(&self, path: String) -> Result<Vec<u8>, BookError> {
@@ -189,6 +222,21 @@ impl From<core::Chapter> for Chapter {
                         core::BlockKind::Image { path, alt } => BlockKind::Image { path, alt },
                         core::BlockKind::Separator => BlockKind::Separator,
                     },
+                    style: BlockStyle {
+                        align: b.style.align.map(|a| match a {
+                            core::Align::Start => Align::Start,
+                            core::Align::Center => Align::Center,
+                            core::Align::End => Align::End,
+                            core::Align::Justify => Align::Justify,
+                        }),
+                        indent: b.style.indent,
+                        top: b.style.top,
+                        bottom: b.style.bottom,
+                        left: b.style.left,
+                        right: b.style.right,
+                        scale: b.style.scale,
+                        page_break: b.style.page_break,
+                    },
                     text: b.text,
                     spans: b
                         .spans
@@ -200,6 +248,102 @@ impl From<core::Chapter> for Chapter {
                 .collect(),
             anchors: c.anchors.into_iter().map(|a| Anchor { id: a.id, offset: a.offset }).collect(),
             length: c.length,
+        }
+    }
+}
+
+/// A place in a book. `offset` is in UTF-16 code units.
+#[derive(Clone, uniffi::Record)]
+pub struct Position {
+    pub chapter: u32,
+    pub offset: u32,
+    pub quote: String,
+    pub normalizer: u32,
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct StoredBook {
+    pub id: i64,
+    pub uri: String,
+    pub title: String,
+    pub author: String,
+    pub position: Position,
+    pub progress: f32,
+    pub opened_at: i64,
+}
+
+/// The library database.
+#[derive(uniffi::Object)]
+pub struct Store {
+    inner: Mutex<core::Store>,
+}
+
+#[uniffi::export]
+impl Store {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Self, BookError> {
+        Ok(Self { inner: Mutex::new(core::Store::open(&path)?) })
+    }
+
+    pub fn books(&self) -> Result<Vec<StoredBook>, BookError> {
+        Ok(self.lock().books()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Finds or adds the entry for an opened book, even if its file moved.
+    pub fn record_open(&self, book: &Book, author: String, uri: String, now: i64) -> Result<StoredBook, BookError> {
+        let metadata = book.lock().metadata().clone();
+        let identity = core::Identity {
+            fingerprint: book.fingerprint.clone(),
+            identifier: metadata.identifier,
+            title: metadata.title,
+            author,
+            uri,
+        };
+        Ok(self.lock().record_open(&identity, now)?.into())
+    }
+
+    pub fn save_position(&self, id: i64, position: Position, progress: f32, now: i64) -> Result<(), BookError> {
+        Ok(self.lock().save_position(id, &position.into(), progress, now)?)
+    }
+
+    /// Adds an entry from the prototype's library file.
+    pub fn import_book(&self, book: StoredBook) -> Result<i64, BookError> {
+        Ok(self.lock().import(&core::StoredBook {
+            id: book.id,
+            uri: book.uri,
+            title: book.title,
+            author: book.author,
+            position: book.position.into(),
+            progress: book.progress,
+            opened_at: book.opened_at,
+        })?)
+    }
+}
+
+impl Store {
+    fn lock(&self) -> MutexGuard<'_, core::Store> {
+        // Every change is a transaction, so a poisoned lock is safe.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl From<Position> for core::Position {
+    fn from(p: Position) -> Self {
+        Self { chapter: p.chapter, offset: p.offset, quote: p.quote, normalizer: p.normalizer }
+    }
+}
+
+impl From<core::StoredBook> for StoredBook {
+    fn from(b: core::StoredBook) -> Self {
+        let p = b.position;
+        Self {
+            id: b.id,
+            uri: b.uri,
+            title: b.title,
+            author: b.author,
+            position: Position { chapter: p.chapter, offset: p.offset, quote: p.quote, normalizer: p.normalizer },
+            progress: b.progress,
+            opened_at: b.opened_at,
         }
     }
 }

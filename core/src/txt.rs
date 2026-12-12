@@ -51,7 +51,7 @@ impl Txt {
         let mut start = 0;
         let mut blocks = Vec::with_capacity(section.len());
         for text in section {
-            blocks.push(Block { kind: BlockKind::Paragraph, text: text.clone(), spans: Vec::new(), start });
+            blocks.push(Block { kind: BlockKind::Paragraph, style: BlockStyle::default(), text: text.clone(), spans: Vec::new(), start });
             start += utf16_len(text) + 1;
         }
         Ok(Chapter { blocks, anchors: Vec::new(), length: start.saturating_sub(1) })

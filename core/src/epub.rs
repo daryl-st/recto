@@ -1,8 +1,10 @@
 use crate::model::*;
 use crate::xml::{self, Element};
-use crate::{Error, Result, content, path};
+use crate::css::StyleSheet;
+use crate::{Error, Result, content, path, text};
 use std::collections::HashMap;
 use std::io::{Read, Seek};
+use std::sync::Arc;
 use zip::ZipArchive;
 
 /// Limit for one decompressed entry, against zip bombs.
@@ -14,6 +16,7 @@ pub struct Epub<R> {
     names: HashMap<String, String>,
     spine: Vec<SpineItem>,
     chapters: HashMap<String, usize>,
+    sheets: HashMap<String, Arc<StyleSheet>>,
     pub metadata: Metadata,
     pub toc: Vec<TocEntry>,
 }
@@ -92,7 +95,7 @@ impl<R: Read + Seek> Epub<R> {
         {
             read_ncx(map, 0, &file, &chapters, &mut toc);
         }
-        Ok(Self { archive, names, spine, chapters, metadata, toc })
+        Ok(Self { archive, names, spine, chapters, sheets: HashMap::new(), metadata, toc })
     }
 
     pub fn chapter_count(&self) -> usize {
@@ -106,7 +109,33 @@ impl<R: Read + Seek> Epub<R> {
     pub fn chapter(&mut self, index: usize) -> Result<Chapter> {
         let file = self.spine.get(index).ok_or(Error::NotFound)?.path.clone();
         let bytes = read(&mut self.archive, &self.names, &file)?;
-        Ok(content::to_chapter(&xml::parse_html(&bytes), &file))
+        let root = xml::parse_html(&bytes);
+        let sheets = self.sheets(&root, &file);
+        Ok(content::to_chapter(&root, &file, &sheets))
+    }
+
+    /// Style sheets the chapter links to or contains, in order. A missing or
+    /// unreadable one is skipped, as in a browser.
+    fn sheets(&mut self, root: &Element, file: &str) -> Vec<Arc<StyleSheet>> {
+        let head = root.find(&|e| e.name == "head");
+        let mut sheets = Vec::new();
+        for element in head.into_iter().flat_map(Element::elements) {
+            if element.name == "style" {
+                sheets.push(Arc::new(StyleSheet::parse(&element.raw_text())));
+            } else if element.name == "link"
+                && element.attr("rel").is_some_and(|r| has_word(&r.to_ascii_lowercase(), "stylesheet"))
+                && let Some(href) = element.attr("href")
+            {
+                let path = path::resolve(file, href);
+                let sheet = self.sheets.get(&path).cloned().unwrap_or_else(|| {
+                    let source = read(&mut self.archive, &self.names, &path).unwrap_or_default();
+                    Arc::new(StyleSheet::parse(&text::decode(&source, None)))
+                });
+                self.sheets.insert(path, sheet.clone());
+                sheets.push(sheet);
+            }
+        }
+        sheets
     }
 
     pub fn resource(&mut self, path: &str) -> Result<Vec<u8>> {

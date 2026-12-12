@@ -112,7 +112,7 @@ The stack below reflects decisions D1 to D8. Entries without a decision number r
 | Core/UI bridge | UniFFI | JNI | Coarse, handle-based API to keep boundary cost low |
 | Storage and search | SQLite with FTS5 (rusqlite) | tantivy for search | One file, simple backup, good enough for our scale |
 | ZIP and XML | zip, quick-xml or roxmltree | n/a | Streaming access to archive entries |
-| HTML and CSS subset | html5ever plus cssparser and a small CSS subset engine (D7) | Full CSS engine | Lean subset with publisher/default styling toggle |
+| HTML and CSS subset | html5ever plus a small CSS subset engine of our own (D7) | Full CSS engine | Lean subset with publisher/default styling toggle |
 | Text layout | Platform text engine on Android (D3) | cosmic-text | Behind a layout interface |
 | File access | Storage Access Framework (D4) | All-files access | File descriptors handed to the Rust core |
 | PDF | MuPDF (D6) | pdfium | AGPL licensing, see D5 |

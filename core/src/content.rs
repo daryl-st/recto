@@ -1,18 +1,24 @@
 //! Turns an XHTML tree into document blocks.
 
+use crate::css::{self, Declarations, Raised, StyleSheet};
 use crate::model::*;
 use crate::path;
 use crate::text::utf16_len;
 use crate::xml::{Element, Node};
+use std::sync::Arc;
 
 const OBJECT: &str = "\u{FFFC}";
 
 /// `file` is the chapter's path in the archive; links resolve against it.
-pub fn to_chapter(root: &Element, file: &str) -> Chapter {
-    let mut builder = Builder { file, ..Default::default() };
+pub fn to_chapter(root: &Element, file: &str, sheets: &[Arc<StyleSheet>]) -> Chapter {
+    let mut builder = Builder { file, sheets, ..Default::default() };
     let body = if root.name == "body" { Some(root) } else { root.find(&|e| e.name == "body") };
-    builder.children(body.unwrap_or(root), &Context::default());
-    builder.flush(&Context::default());
+    let body = body.unwrap_or(root);
+    // Margins and size on the body are the reader's business.
+    let declared = css::resolve(sheets, body, &[]);
+    let context = Context { align: declared.align, indent: declared.indent, ..Default::default() };
+    builder.children(body, &context);
+    builder.flush(&context);
     builder.chapter.length = builder.offset.saturating_sub(1);
     let length = builder.chapter.length;
     // Anchors after the last block point at its end.
@@ -22,12 +28,68 @@ pub fn to_chapter(root: &Element, file: &str) -> Chapter {
     builder.chapter
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Context {
     style: Style,
     link: Option<String>,
     kind: Kind,
     list_depth: u8,
+    align: Option<Align>,
+    indent: Option<f32>,
+    left: f32,
+    right: f32,
+    scale: f32,
+}
+
+impl Default for Context {
+    fn default() -> Self {
+        Self {
+            style: Style::default(),
+            link: None,
+            kind: Kind::Paragraph,
+            list_depth: 0,
+            align: None,
+            indent: None,
+            left: 0.0,
+            right: 0.0,
+            scale: 1.0,
+        }
+    }
+}
+
+impl Context {
+    fn apply(&mut self, css: &Declarations, is_block: bool) {
+        for (value, flag) in [
+            (css.bold, Style::BOLD),
+            (css.italic, Style::ITALIC),
+            (css.small_caps, Style::SMALL_CAPS),
+        ] {
+            if let Some(on) = value {
+                self.style = self.style.set(flag, on);
+            }
+        }
+        // Decorations are drawn by the element that asked, so a child cannot
+        // switch off what it sits in.
+        if css.underline == Some(true) {
+            self.style = self.style.with(Style::UNDERLINE);
+        }
+        if css.strike == Some(true) {
+            self.style = self.style.with(Style::STRIKE);
+        }
+        if let Some(raised) = css.raised.filter(|_| !is_block) {
+            self.style = self
+                .style
+                .set(Style::SUPERSCRIPT, raised == Raised::Super)
+                .set(Style::SUBSCRIPT, raised == Raised::Sub);
+        }
+        if is_block {
+            self.align = css.align.or(self.align);
+            self.indent = css.indent.or(self.indent);
+            self.left = (self.left + css.left.unwrap_or(0.0)).min(6.0);
+            self.right = (self.right + css.right.unwrap_or(0.0)).min(6.0);
+            self.scale = (self.scale * css.scale.unwrap_or(1.0)).clamp(0.5, 2.5);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -43,6 +105,12 @@ enum Kind {
 #[derive(Default)]
 struct Builder<'a> {
     file: &'a str,
+    sheets: &'a [Arc<StyleSheet>],
+    /// Open elements from the root, for matching selectors.
+    ancestors: Vec<&'a Element>,
+    /// Top margin and page break waiting for the next block.
+    top: Option<f32>,
+    page_break: bool,
     chapter: Chapter,
     /// Chapter offset where the current block starts.
     offset: u32,
@@ -54,8 +122,9 @@ struct Builder<'a> {
     marker: Option<String>,
 }
 
-impl Builder<'_> {
-    fn children(&mut self, element: &Element, context: &Context) {
+impl<'a> Builder<'a> {
+    fn children(&mut self, element: &'a Element, context: &Context) {
+        self.ancestors.push(element);
         let mut number = element.attr("start").and_then(|s| s.parse::<i64>().ok()).unwrap_or(1);
         for node in &element.children {
             match node {
@@ -76,9 +145,14 @@ impl Builder<'_> {
                 }
             }
         }
+        self.ancestors.pop();
     }
 
-    fn element(&mut self, element: &Element, context: &Context) {
+    fn element(&mut self, element: &'a Element, context: &Context) {
+        let declared = css::resolve(self.sheets, element, &self.ancestors);
+        if declared.hidden == Some(true) || element.attr("hidden").is_some() {
+            return;
+        }
         if let Some(id) = element.attr("id").or_else(|| element.attr("name").filter(|_| element.name == "a")) {
             let pending = u32::from(self.space_pending.is_some() && self.length > 0);
             self.chapter.anchors.push(Anchor { id: id.to_owned(), offset: self.offset + self.length + pending });
@@ -145,13 +219,28 @@ impl Builder<'_> {
                 | "dl" | "dt" | "figcaption" | "figure" | "footer" | "form" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
                 | "header" | "hgroup" | "li" | "main" | "nav" | "ol" | "p" | "pre" | "section" | "summary" | "table"
                 | "tbody" | "tfoot" | "thead" | "tr" | "ul"
-        );
+        ) || declared.block == Some(true) && !matches!(element.name.as_str(), "td" | "th");
+        inner.apply(&declared, is_block);
         if is_block {
+            if element.name == "center" {
+                inner.align = Some(Align::Center);
+            }
+            if declared.align.is_none()
+                && let Some(align) = element.attr("align")
+            {
+                inner.align = Declarations::parse(&format!("text-align:{align}")).align.or(inner.align);
+            }
             self.flush(context);
+            self.top = larger(self.top, declared.top);
+            self.page_break |= declared.page_break == Some(true);
         }
+        let first = self.chapter.blocks.len();
         self.children(element, &inner);
         if is_block {
             self.flush(&inner);
+            if let Some(last) = self.chapter.blocks[first..].last_mut() {
+                last.style.bottom = larger(last.style.bottom, declared.bottom);
+            }
         }
         if element.name == "li" {
             self.marker = None;
@@ -202,8 +291,25 @@ impl Builder<'_> {
         }
     }
 
+    fn block_style(&mut self, context: &Context) -> BlockStyle {
+        // Many books set body text a little larger or smaller throughout;
+        // that is the reader's choice to make.
+        let scale = if (0.84..=1.16).contains(&context.scale) { 1.0 } else { context.scale };
+        BlockStyle {
+            align: context.align,
+            indent: context.indent,
+            top: self.top.take(),
+            bottom: None,
+            left: context.left,
+            right: context.right,
+            scale,
+            page_break: std::mem::take(&mut self.page_break) && !self.chapter.blocks.is_empty(),
+        }
+    }
+
     fn push_object(&mut self, kind: BlockKind) {
-        self.chapter.blocks.push(Block { kind, text: OBJECT.to_owned(), spans: Vec::new(), start: self.offset });
+        let style = self.block_style(&Context::default());
+        self.chapter.blocks.push(Block { kind, style, text: OBJECT.to_owned(), spans: Vec::new(), start: self.offset });
         self.offset += 2;
     }
 
@@ -231,8 +337,17 @@ impl Builder<'_> {
             Kind::Quote => BlockKind::Quote,
             Kind::Preformatted => BlockKind::Preformatted,
         };
-        self.chapter.blocks.push(Block { kind, text, spans, start: self.offset });
+        let style = self.block_style(context);
+        self.chapter.blocks.push(Block { kind, style, text, spans, start: self.offset });
         self.offset += length + 1;
+    }
+}
+
+/// Adjoining margins overlap instead of adding up.
+fn larger(a: Option<f32>, b: Option<f32>) -> Option<f32> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
     }
 }
 
@@ -241,8 +356,40 @@ mod tests {
     use super::*;
     use crate::xml;
 
+    fn styled(css: &str, body: &str) -> Vec<Block> {
+        let root = xml::parse_html(format!("<html><body>{body}</body></html>").as_bytes());
+        to_chapter(&root, "c.xhtml", &[Arc::new(StyleSheet::parse(css))]).blocks
+    }
+
+    #[test]
+    fn book_styles_reach_blocks_and_text() {
+        let css = ".c{text-align:center;margin:2em 0 1em} .i{font-style:italic} .n{font-style:normal} .x{display:none} blockquote{margin-left:1em}";
+        let blocks = styled(css, "<div class='c'><p>a</p><p>b <span class='i'>c <span class='n'>d</span></span></p></div><p class='x'>gone</p><blockquote><blockquote>q</blockquote></blockquote>");
+        assert_eq!(blocks.len(), 3);
+        assert_eq!((blocks[0].style.align, blocks[0].style.top, blocks[0].style.bottom), (Some(Align::Center), Some(2.0), None));
+        assert_eq!((blocks[1].style.top, blocks[1].style.bottom), (None, Some(1.0)));
+        assert_eq!(blocks[1].spans, [Span { start: 2, end: 4, style: Style::ITALIC, link: None }]);
+        assert_eq!(blocks[2].style.left, 2.0);
+    }
+
+    #[test]
+    fn sizes_near_body_text_are_ignored() {
+        let blocks = styled("p{font-size:.9em} .big{font-size:1.5em} body{font-size:3em}", "<p>a</p><p class='big'>b</p>");
+        assert_eq!((blocks[0].style.scale, blocks[1].style.scale), (1.0, 1.5));
+    }
+
+    #[test]
+    fn relocates_by_quote() {
+        let c = chapter("<p>one two three</p><p>new words here</p><p>one two three</p>");
+        assert_eq!(c.relocate(12, "one two three"), 0);
+        assert_eq!(c.relocate(25, "one two three"), 29);
+        assert_eq!(c.relocate(3, "new words here\none two CHANGED"), 14);
+        assert_eq!(c.relocate(999, "missing words"), c.length);
+        assert_eq!(c.relocate(5, ""), 5);
+    }
+
     fn chapter(body: &str) -> Chapter {
-        let chapter = to_chapter(&xml::parse_html(format!("<html><body>{body}</body></html>").as_bytes()), "t/c.xhtml");
+        let chapter = to_chapter(&xml::parse_html(format!("<html><body>{body}</body></html>").as_bytes()), "t/c.xhtml", &[]);
         // Every block must start where the previous one ended, plus a separator.
         let mut expected = 0;
         for block in &chapter.blocks {

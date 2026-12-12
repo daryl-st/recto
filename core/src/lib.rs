@@ -1,10 +1,12 @@
 //! Format adapters and the document model. Knows nothing about Android or UniFFI.
 
 mod content;
+mod css;
 mod epub;
 mod error;
 mod model;
 mod path;
+mod store;
 mod text;
 mod txt;
 mod xml;
@@ -13,10 +15,11 @@ use std::io::{Read, Seek, SeekFrom};
 
 pub use error::{Error, Result};
 pub use model::*;
+pub use store::{Identity, Position, Store, StoredBook, fingerprint};
 
 /// Bump whenever normalized chapter text can change for an unchanged file.
 /// Saved locators carry this so they can be re-anchored by their quote.
-pub const NORMALIZER_VERSION: u32 = 1;
+pub const NORMALIZER_VERSION: u32 = 2;
 
 enum Format<R> {
     Epub(epub::Epub<R>),

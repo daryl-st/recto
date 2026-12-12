@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "io.github.daryl_st.recto.core"
+cdylib_name = "recto"
+android = true

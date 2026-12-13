@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -41,6 +42,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
@@ -85,7 +87,10 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
                         // While leaving, the reader is gone; its paper shrinks back into the cover.
                         val reader = model.reader.takeIf { model.isReading }
                         Box(shared(model.openId).fillMaxSize()) {
-                            ReaderScreen(reader, model.settings, margins, chrome, { chrome = it }, model::close)
+                            val export = rememberExport(model, model.openId, model.reader?.info?.title.orEmpty())
+                            ReaderScreen(
+                                reader, model.marks, model.bookFinder, model.settings, margins, chrome, { chrome = it }, model::close, export,
+                            )
                         }
                     }
                 }
@@ -96,21 +101,34 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
 }
 
 @Composable
-private fun Notice(text: String, modifier: Modifier, onDone: () -> Unit) {
-    LaunchedEffect(text) {
+private fun Notice(message: Message, modifier: Modifier, onDone: () -> Unit) {
+    LaunchedEffect(message) {
         delay(5_000)
         onDone()
     }
-    Words(
-        text, Type.label,
+    Row(
         modifier
             .padding(start = 24.dp, end = 24.dp, bottom = 128.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(palette.ink)
             .clickable(onClick = onDone)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        palette.paper,
-    )
+            .padding(start = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Words(message.text, Type.label, Modifier.weight(1f, fill = false).padding(top = 14.dp, bottom = 14.dp, end = 20.dp), palette.paper)
+        if (message.action != null) {
+            Words(
+                message.action, Type.label,
+                Modifier
+                    .clickable(role = Role.Button) {
+                        message.onAction()
+                        onDone()
+                    }
+                    .padding(start = 12.dp, end = 20.dp, top = 15.dp, bottom = 15.dp),
+                palette.paper.copy(alpha = 0.75f),
+            )
+        }
+    }
 }
 
 /** Ignores whether the bars are showing, so text never shifts with them. */

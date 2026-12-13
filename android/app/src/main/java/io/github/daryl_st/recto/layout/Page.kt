@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.style.CharacterStyle
@@ -36,6 +37,8 @@ data class TextItem(
     val blockStart: Int,
     val marker: String? = null,
     val isHeading: Boolean = false,
+    /** Lines are stretched to the full width. */
+    val isJustified: Boolean = false,
 ) : PageItem {
     override fun at(y: Int) = copy(y = y)
     val height get() = layout.getLineTop(endLine) - layout.getLineTop(firstLine)
@@ -56,6 +59,9 @@ data class ImageItem(
 data class RuleItem(val x: Int, override val y: Int, val width: Int) : PageItem {
     override fun at(y: Int) = copy(y = y)
 }
+
+/** A colored stretch of text. [underline] is 0 for none. */
+class Mark(val areas: List<RectF>, val color: Int, val underline: Int = 0)
 
 /** A page, or a tile when scrolling. It covers chapter offsets [start, end). */
 class Page(
@@ -84,6 +90,69 @@ class Page(
         } ?: return 0
         val line = item.layout.getLineForOffset(offset - item.blockStart).coerceIn(item.firstLine, item.endLine - 1)
         return item.y + item.layout.getLineTop(line) - item.layout.getLineTop(item.firstLine)
+    }
+
+    /** Areas covered by the text of chapter offsets [from, to), one per line. */
+    fun areas(from: Int, to: Int): List<RectF> {
+        val out = ArrayList<RectF>()
+        if (from >= end || to <= start) return out
+        for (item in items) {
+            if (item is TextItem) item.addAreas(from - item.blockStart, to - item.blockStart, out)
+        }
+        return out
+    }
+
+    fun isRightToLeftAt(offset: Int): Boolean {
+        val item = items.filterIsInstance<TextItem>().lastOrNull { it.blockStart <= offset } ?: return false
+        return item.layout.isRtlCharAt((offset - item.blockStart).coerceIn(0, item.layout.text.length))
+    }
+
+    /** The text nearest to a point, or null on a page of pictures. */
+    private fun textNear(y: Float): TextItem? = items.filterIsInstance<TextItem>().minByOrNull {
+        when {
+            y < it.y -> it.y - y
+            y >= it.y + it.height -> y - it.y - it.height
+            else -> 0f
+        }
+    }
+
+    /** Chapter offset nearest to a point. */
+    fun offsetNear(x: Float, y: Float): Int? {
+        val item = textNear(y) ?: return null
+        return item.blockStart + item.offsetNear(x, y)
+    }
+
+    /** The word at a point, as chapter offsets, or null if there is no text. */
+    fun wordAt(x: Float, y: Float, slack: Float): IntRange? {
+        val item = items.firstOrNull { y >= it.y - slack && it is TextItem && y < it.y + it.height + slack } as? TextItem ?: return null
+        if (x < item.x - slack || x > item.x + item.layout.width + slack) return null
+        return wordNear(item, item.offsetNear(x, y))
+    }
+
+    /** The word at or before a chapter offset. */
+    fun wordAt(offset: Int): IntRange? {
+        val item = items.filterIsInstance<TextItem>().lastOrNull { it.blockStart <= offset } ?: return null
+        return wordNear(item, (offset - item.blockStart).coerceIn(0, item.layout.text.length))
+    }
+
+    private fun wordNear(item: TextItem, offset: Int): IntRange? =
+        wordIn(item.layout.text, offset, format.locale)?.let { it.first + item.blockStart..it.last + item.blockStart }
+
+    /** The target of a link at a point. */
+    fun linkAt(x: Float, y: Float): String? {
+        val item = items.firstOrNull { it is TextItem && y >= it.y && y < it.y + it.height } as? TextItem ?: return null
+        val text = item.layout.text as? android.text.Spanned ?: return null
+        // Footnote marks are tiny, so accept touches a little to either side.
+        for (nudge in intArrayOf(0, -12, 12, -24, 24)) {
+            val at = item.offsetNear(x + nudge, y)
+            val link = text.getSpans(at, at, LinkSpan::class.java).firstOrNull { span ->
+                val area = ArrayList<RectF>()
+                item.addAreas(text.getSpanStart(span), text.getSpanEnd(span), area)
+                area.any { x >= it.left - 25 && x <= it.right + 25 && y >= it.top - 25 && y <= it.bottom + 25 }
+            }
+            if (link != null) return link.target
+        }
+        return null
     }
 
     /** What a screen reader speaks. */
@@ -120,6 +189,21 @@ class Page(
         }
     }
 
+    /** Goes beneath the text, separately, as marks change while the text stays. */
+    fun drawMarks(canvas: Canvas, marks: List<Mark>) {
+        val corner = 3 * format.density
+        for (mark in marks) {
+            for (area in mark.areas) {
+                MARK_PAINT.color = mark.color
+                canvas.drawRoundRect(area, corner, corner, MARK_PAINT)
+                if (mark.underline != 0) {
+                    MARK_PAINT.color = mark.underline
+                    canvas.drawRect(area.left, area.bottom - 1.5f * format.density, area.right, area.bottom, MARK_PAINT)
+                }
+            }
+        }
+    }
+
     private fun drawText(canvas: Canvas, item: TextItem) {
         val layout = item.layout
         val top = layout.getLineTop(item.firstLine)
@@ -144,5 +228,6 @@ class Page(
     private companion object {
         val IMAGE_PAINT = Paint(Paint.FILTER_BITMAP_FLAG)
         val RULE_PAINT = Paint()
+        val MARK_PAINT = Paint(Paint.ANTI_ALIAS_FLAG)
     }
 }

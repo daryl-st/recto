@@ -2,6 +2,7 @@ package io.github.daryl_st.recto.ui
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.github.daryl_st.recto.core.Anchor
+import io.github.daryl_st.recto.core.Annotation
 import io.github.daryl_st.recto.core.Block
 import io.github.daryl_st.recto.core.BlockKind
 import io.github.daryl_st.recto.core.BlockStyle
@@ -9,6 +10,7 @@ import io.github.daryl_st.recto.core.BookException
 import io.github.daryl_st.recto.core.BookInfo
 import io.github.daryl_st.recto.core.BookInterface
 import io.github.daryl_st.recto.core.Chapter
+import io.github.daryl_st.recto.core.Found
 import io.github.daryl_st.recto.core.LinkTarget
 import io.github.daryl_st.recto.core.Position
 import io.github.daryl_st.recto.layout.Page
@@ -49,6 +51,9 @@ class ReaderTest {
         override fun info() = BookInfo("T", emptyList(), "en", null, null, emptyList(), sizes.map { 100uL })
         override fun relocate(position: Position) = 777u
         override fun resolveLink(link: String) = LinkTarget(2u, link)
+        override fun fingerprint() = "f"
+        override fun find(text: String, chapters: List<UInt>, limit: UInt) = Found(emptyList(), 0u)
+        override fun relocateAnnotations(annotations: List<Annotation>) = emptyList<Annotation>()
         override fun resource(path: String) = throw BookException.NotFound("")
     }
 
@@ -167,6 +172,61 @@ class ReaderTest {
         advanceUntilIdle()
         assertEquals(1f, reader.progress())
         assertFalse(reader.turn(1))
+    }
+
+    @Test
+    fun lookingSomethingUpKeepsTheReadingPlace() = runTest {
+        val reader = reader(FakeBook(30, 30, 30), offset = 1500)
+        val before = saved.last()
+        for (continuous in listOf(false, true)) {
+            reader.setFormat(format.copy(continuous = continuous))
+            advanceUntilIdle()
+            reader.goTo(Place(2, 2000))
+            advanceUntilIdle()
+            reader.goTo(Place(1, 2100))
+            advanceUntilIdle()
+            val page = reader.current!!
+            assertTrue(page.chapter == 1 && 2100 in page.start until page.end)
+            assertEquals(before.first, saved.last().first)
+            assertEquals(1500u, reader.origin!!.offset)
+            reader.goBack()
+            advanceUntilIdle()
+            assertEquals(0u to 1500u, reader.position.let { it.chapter to it.offset })
+            assertNull(reader.origin)
+        }
+        // Reading on from there moves the place.
+        reader.setFormat(format)
+        advanceUntilIdle()
+        reader.goTo(Place(2, 2000))
+        advanceUntilIdle()
+        reader.turn(1)
+        assertEquals(2u, saved.last().first.chapter)
+    }
+
+    @Test
+    fun opensAtASearchResultWithoutLosingThePlace() = runTest {
+        val book = FakeBook(30, 30)
+        val reader = Reader(
+            book, book.info(), Position(0u, 900u, "", 2u), 2u, this, worker = StandardTestDispatcher(testScheduler), goal = Place(1, 3000),
+        ) { position, progress -> saved += position to progress }
+        reader.setFormat(format)
+        advanceUntilIdle()
+        assertTrue(reader.current!!.let { it.chapter == 1 && 3000 in it.start until it.end })
+        assertTrue(saved.isEmpty())
+        reader.goBack()
+        advanceUntilIdle()
+        assertEquals(900u, saved.last().first.offset)
+    }
+
+    @Test
+    fun annotationsHoldTheExactText() = runTest {
+        val book = FakeBook(40)
+        val reader = reader(book)
+        val text = book.chapter(0u).blocks.joinToString("\n") { it.text }
+        val made = reader.annotate(5, 0, 150, 420)
+        assertEquals(text.substring(150, 420), made.quote)
+        assertEquals(text.substring(150, 190), reader.annotate(5, 0, 150, 150).quote)
+        assertEquals(150u to 420u, made.start to made.end)
     }
 
     @Test

@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.daryl_st.recto.core.Annotation
 import io.github.daryl_st.recto.core.BookInfo
 import io.github.daryl_st.recto.core.BookInterface
 import io.github.daryl_st.recto.core.Chapter
@@ -29,6 +30,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+/** A place in a book, as saved with annotations and search results. */
+data class Place(val chapter: Int, val offset: Int)
 
 /**
  * The pages of one chapter. Layout starts at the place being read: [after]
@@ -51,6 +55,8 @@ class Reader(
     private val scope: CoroutineScope,
     private val startedAt: Long = System.nanoTime(),
     private val worker: CoroutineDispatcher = LAYOUT,
+    /** A place to open at instead, such as a search result. */
+    goal: Place? = null,
     private val onMoved: (Position, Float) -> Unit,
 ) {
     private val weights = info.chapterWeights.map { it.toLong().coerceAtLeast(1) }
@@ -67,11 +73,26 @@ class Reader(
     private var loading: Job? = null
     private var drawn = false
 
-    /** Set while [position] comes from another version of the normalizer. */
-    private var outdated = start.normalizer != normalizer && start.quote.isNotEmpty()
+    private val resting = start.copy(chapter = start.chapter.coerceIn(0u, weights.lastIndex.toUInt()))
 
-    var position by mutableStateOf(start.copy(chapter = start.chapter.coerceIn(0u, weights.lastIndex.toUInt())))
+    /** Set while [position] comes from another version of the normalizer. */
+    private var outdated = resting.isOutdated
+
+    var position by mutableStateOf(resting)
         private set
+
+    /** Where reading stopped for a jump elsewhere, to return to. */
+    var origin by mutableStateOf<Position?>(null)
+        private set
+
+    /** Pages turned since the last jump, or since opening. */
+    private var turns = 0
+
+    /** Looking something up must not lose the reading place, so it is kept until a page is turned. */
+    private var isVisiting = false
+
+    /** Set until a [goal] given at the start has been shown. */
+    private var approaches = goal != null
 
     /** The page being read, or the tile at the top of the screen. */
     var current by mutableStateOf<Page?>(null)
@@ -99,17 +120,27 @@ class Reader(
             return out
         }
 
+    init {
+        if (goal != null && goal.chapter in weights.indices) {
+            if (resting.chapter > 0u || resting.offset > 0u) origin = resting
+            isVisiting = true
+            outdated = false
+            position = at(goal.chapter, goal.offset)
+        }
+    }
+
     fun setFormat(value: PageFormat) {
         if (value == format) return
         format = value
         typesetter = Typesetter(value, ::imageSize)
-        show(position)
+        show(position, early = approaches)
     }
 
     /** Moves one page. Returns false when there is none, or it is not ready. */
     fun turn(direction: Int): Boolean {
         val page = neighbor(direction) ?: return false
         current = page
+        onTurned()
         moved(page.chapter, page.start)
         load()
         return true
@@ -119,6 +150,7 @@ class Reader(
     fun scrolledTo(page: Page, y: Int) {
         val turned = page !== current
         current = page
+        if (turned) onTurned()
         val offset = page.offsetAt(y)
         if (position.chapter.toInt() != page.chapter || position.offset.toInt() != offset) moved(page.chapter, offset)
         if (turned) load()
@@ -130,7 +162,57 @@ class Reader(
         book.resolveLink(link)?.let { jump(it.chapter.toInt(), it.anchor) }
     }
 
+    /** Shows a place, with some of the text before it. */
+    fun goTo(place: Place) {
+        if (place.chapter !in weights.indices) return
+        depart()
+        isVisiting = true
+        val page = sections[place.chapter]?.pages?.firstOrNull { place.offset in it.start until it.end }
+        if (page != null && format?.continuous != true) {
+            current = page
+            moved(page.chapter, page.start)
+            load()
+            return
+        }
+        show(at(place.chapter, place.offset), early = true)
+    }
+
+    /** Goes back to where reading stopped. */
+    fun goBack() {
+        val target = origin ?: return
+        origin = null
+        turns = 0
+        isVisiting = false
+        outdated = target.isOutdated
+        position = target
+        show(target)
+    }
+
+    /** The start of the paragraph if it is near, or else a few lines before [offset]. */
+    private fun contextOf(chapter: Chapter, offset: Int): Int {
+        val block = chapter.blocks.lastOrNull { it.start.toInt() <= offset } ?: return offset
+        val start = block.start.toInt()
+        if (offset - start <= NEAR) return start
+        val space = block.text.indexOf(' ', (offset - start - NEAR / 2).coerceAtMost(block.text.length))
+        return if (space < 0) offset else (start + space + 1).coerceAtMost(offset)
+    }
+
+    /** Called before a jump. Several in a row lead back to the first place. */
+    private fun depart() {
+        if (origin == null || turns >= SETTLED) origin = position
+        turns = 0
+    }
+
+    private fun onTurned() {
+        turns++
+        isVisiting = false
+        // Someone who reads on has moved there for good.
+        if (turns > LEFT_BEHIND) origin = null
+    }
+
     fun seek(fraction: Float) {
+        depart()
+        isVisiting = false
         val target = (fraction.coerceIn(0f, 1f) * before.last()).toLong().coerceAtMost(before.last() - 1)
         val chapter = before.indexOfLast { it <= target }.coerceIn(weights.indices)
         val inside = (target - before[chapter]).toFloat() / weights[chapter]
@@ -152,15 +234,46 @@ class Reader(
         if (format?.continuous == true) progress(position.chapter.toInt(), position.offset.toInt()) else progress(page)
     } ?: 0f
 
+    fun progress(position: Position) = progress(position.chapter.toInt(), position.offset.toInt())
+
     /** Title of the section that contains the page. */
-    fun title(page: Page): String {
-        val anchors = chapters[page.chapter]?.anchors.orEmpty()
+    fun title(page: Page) = title(page.chapter, page.end)
+
+    /** Title of the last section that starts before [until]. */
+    fun title(chapter: Int, until: Int): String {
+        val anchors = chapters[chapter]?.anchors.orEmpty()
         return info.toc.lastOrNull { entry ->
-            val chapter = entry.chapter.toInt()
-            chapter < page.chapter || chapter == page.chapter &&
-                (entry.anchor == null || anchors.any { it.id == entry.anchor && it.offset.toInt() < page.end })
+            val other = entry.chapter.toInt()
+            other < chapter || other == chapter &&
+                (entry.anchor == null || anchors.any { it.id == entry.anchor && it.offset.toInt() < until })
         }?.title.orEmpty()
     }
+
+    /** Title for a chapter as a whole, also when it is not loaded. */
+    fun chapterTitle(chapter: Int) =
+        (info.toc.firstOrNull { it.chapter.toInt() == chapter } ?: info.toc.lastOrNull { it.chapter.toInt() < chapter })?.title.orEmpty()
+
+    /** The normalized text between two offsets of a chapter near the current page. */
+    fun text(chapter: Int, from: Int, to: Int): String {
+        val blocks = chapters[chapter]?.blocks ?: return ""
+        val out = StringBuilder()
+        for (i in blocks.indexOfLast { it.start.toInt() <= from }.coerceAtLeast(0)..blocks.lastIndex) {
+            val block = blocks[i]
+            val start = block.start.toInt()
+            if (start >= to) break
+            if (out.isNotEmpty()) out.append('\n')
+            val length = block.text.length
+            out.append(block.text, (from - start).coerceIn(0, length), (to - start).coerceIn(0, length))
+        }
+        return out.toString()
+    }
+
+    /** An unsaved annotation; a bookmark if there is nothing between the offsets. */
+    fun annotate(book: Long, chapter: Int, from: Int, to: Int) = Annotation(
+        0, book, chapter.toUInt(), from.toUInt(), to.toUInt(),
+        if (from == to) quote(chapter, from) else text(chapter, from, to), normalizer, 0u, "",
+        title(chapter, from + 1), progress(chapter, from), System.currentTimeMillis(),
+    )
 
     /** Pictures of these pages that are ready to draw. */
     fun ready(images: List<ImageItem>): Map<ImageItem, Bitmap> =
@@ -189,6 +302,8 @@ class Reader(
 
     private fun jump(chapter: Int, anchor: String?) {
         if (chapter !in weights.indices) return
+        depart()
+        isVisiting = false
         if (anchor == null) return show(at(chapter, 0))
         scope.launch {
             val anchors = withContext(worker) { chapterAt(chapter)?.anchors }.orEmpty()
@@ -196,9 +311,12 @@ class Reader(
         }
     }
 
+    private val Position.isOutdated get() = normalizer != this@Reader.normalizer && quote.isNotEmpty()
+
     private fun at(chapter: Int, offset: Int) = Position(chapter.toUInt(), offset.toUInt(), "", normalizer)
 
-    private fun show(target: Position) {
+    /** [early] starts the page somewhat before the place. */
+    private fun show(target: Position, early: Boolean = false) {
         val typesetter = typesetter ?: return
         loading?.cancel()
         val asked = System.nanoTime()
@@ -209,6 +327,11 @@ class Reader(
                 place = at(target.chapter.toInt(), (found ?: target.offset).toInt())
             }
             outdated = false
+            if (early) {
+                val chapter = withContext(worker) { chapterAt(target.chapter.toInt()) }
+                if (chapter != null) place = at(target.chapter.toInt(), contextOf(chapter, target.offset.toInt()))
+                approaches = false
+            }
             position = place
             var chapter = place.chapter.toInt()
             var offset = place.offset.toInt()
@@ -325,7 +448,7 @@ class Reader(
 
     private fun moved(chapter: Int, offset: Int) {
         position = Position(chapter.toUInt(), offset.toUInt(), quote(chapter, offset), normalizer)
-        onMoved(position, progress())
+        if (!isVisiting) onMoved(position, progress())
     }
 
     /** The normalized text at a place. */
@@ -362,6 +485,13 @@ class Reader(
 
     companion object {
         private const val QUOTE_LENGTH = 40
+
+        /** Characters that surely fit on one page before a place. */
+        private const val NEAR = 240
+
+        /** Turns after which a place counts as being read. */
+        private const val SETTLED = 4
+        private const val LEFT_BEHIND = 20
 
         /** About four full pages on a large screen. */
         private const val PICTURE_CACHE = 40 * 1024 * 1024

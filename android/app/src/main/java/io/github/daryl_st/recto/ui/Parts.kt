@@ -13,11 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,6 +30,16 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun Words(
     text: String,
+    style: TextStyle,
+    modifier: Modifier = Modifier,
+    color: Color = palette.ink,
+    maxLines: Int = Int.MAX_VALUE,
+    align: TextAlign = TextAlign.Unspecified,
+) = Words(AnnotatedString(text), style, modifier, color, maxLines, align)
+
+@Composable
+fun Words(
+    text: AnnotatedString,
     style: TextStyle,
     modifier: Modifier = Modifier,
     color: Color = palette.ink,
@@ -48,8 +62,13 @@ fun PrimaryButton(text: String, modifier: Modifier = Modifier, onClick: () -> Un
 
 /** Icons are drawn as fine rounded strokes to match the serif type. */
 @Composable
-fun IconButton(label: String, modifier: Modifier = Modifier, onClick: () -> Unit, draw: DrawScope.(Color) -> Unit) {
-    val color = palette.ink
+fun IconButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    color: Color = palette.ink,
+    onClick: () -> Unit,
+    draw: DrawScope.(Color) -> Unit,
+) {
     Box(
         modifier
             .size(48.dp)
@@ -94,3 +113,47 @@ val CloseIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.2f, 0.2f, 0.8f, 0.8f)
     stroke(it, 0.8f, 0.2f, 0.2f, 0.8f)
 }
+
+val SearchIcon: DrawScope.(Color) -> Unit = {
+    drawCircle(it, size.width * 0.31f, Offset(size.width * 0.42f, size.height * 0.42f), style = Stroke(1.75.dp.toPx()))
+    stroke(it, 0.65f, 0.65f, 0.9f, 0.9f)
+}
+
+/** Text with a line beside it, like a mark in a margin. */
+val NotesIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.14f, 0.14f, 0.14f, 0.86f)
+    stroke(it, 0.36f, 0.24f, 0.9f, 0.24f)
+    stroke(it, 0.36f, 0.5f, 0.9f, 0.5f)
+    stroke(it, 0.36f, 0.76f, 0.66f, 0.76f)
+}
+
+val BinIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.12f, 0.24f, 0.88f, 0.24f)
+    stroke(it, 0.38f, 0.1f, 0.62f, 0.1f)
+    stroke(it, 0.22f, 0.24f, 0.28f, 0.9f)
+    stroke(it, 0.78f, 0.24f, 0.72f, 0.9f)
+    stroke(it, 0.28f, 0.9f, 0.72f, 0.9f)
+}
+
+val UpIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.2f, 0.64f, 0.5f, 0.34f)
+    stroke(it, 0.5f, 0.34f, 0.8f, 0.64f)
+}
+
+val DownIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.2f, 0.36f, 0.5f, 0.66f)
+    stroke(it, 0.5f, 0.66f, 0.8f, 0.36f)
+}
+
+/** A ribbon with a notch, hanging from the top edge. */
+private fun DrawScope.ribbon() = Path().apply {
+    moveTo(size.width * 0.24f, size.height * 0.1f)
+    lineTo(size.width * 0.76f, size.height * 0.1f)
+    lineTo(size.width * 0.76f, size.height * 0.9f)
+    lineTo(size.width * 0.5f, size.height * 0.68f)
+    lineTo(size.width * 0.24f, size.height * 0.9f)
+    close()
+}
+
+val BookmarkIcon: DrawScope.(Color) -> Unit = { drawPath(ribbon(), it, style = Stroke(1.75.dp.toPx(), join = StrokeJoin.Round)) }
+val BookmarkedIcon: DrawScope.(Color) -> Unit = { drawPath(ribbon(), it) }

@@ -47,6 +47,9 @@ class Scanner(
     private var again = false
     private var lastScan = 0L
 
+    /** Called after each scan. */
+    var onFinished: () -> Unit = {}
+
     /** Set while a book is being opened, which must not wait for this. */
     val paused = MutableStateFlow(false)
 
@@ -75,6 +78,7 @@ class Scanner(
                     status = null
                 }
             } while (again)
+            onFinished()
         }
     }
 

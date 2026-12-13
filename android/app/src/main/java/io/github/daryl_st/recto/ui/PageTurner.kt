@@ -88,6 +88,8 @@ fun PageTurner(
     /** Returns true if the tap hit something on the page, such as a link. */
     onTap: (Offset) -> Boolean,
     onMiddleTap: () -> Unit,
+    /** Handles touches before the page turns. */
+    gestures: Modifier,
     modifier: Modifier = Modifier,
     content: @Composable (Page) -> Unit,
 ) {
@@ -119,7 +121,8 @@ fun PageTurner(
                 },
             )
             .pointerInput(Unit) {
-                detectTapGestures { position ->
+                // Holding is for selecting, and letting go then must not turn the page.
+                detectTapGestures(onLongPress = {}) { position ->
                     when {
                         tap(position) -> {}
                         position.x < size.width * 0.28f -> state.turn(-1, 0f, turn)
@@ -127,7 +130,8 @@ fun PageTurner(
                         else -> middleTap()
                     }
                 }
-            },
+            }
+            .then(gestures),
     ) {
         // Whole pixels only: between them, fine detail in pictures shimmers.
         // Bottom of the stack first. Keys let a page keep its drawing as it moves.

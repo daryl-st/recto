@@ -142,7 +142,7 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
                 continue
             }
             val item = TextItem(
-                layout, line, end, left, run.y, start, marker.takeIf { line == 0 }, kind is BlockKind.Heading,
+                layout, line, end, left, run.y, start, marker.takeIf { line == 0 }, kind is BlockKind.Heading, justifies(block),
             )
             run.items += item
             run.y += item.height
@@ -219,8 +219,8 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
             is BlockKind.Preformatted -> mono
             else -> if (format.bookStyle && block.style.scale != 1f) paintFor(block.style.scale.coerceIn(0.7f, 2f), false) else body
         }
-        val flows = kind is BlockKind.Paragraph || kind is BlockKind.Quote || kind is BlockKind.ListItem
-        val justify = flows && (align == null || align == Align.JUSTIFY)
+        val flows = kind.flows
+        val justify = justifies(block)
         return StaticLayout.Builder.obtain(styled(block, previous), 0, block.text.length, paint, max(width, 1))
             .setAlignment(
                 when (align) {
@@ -239,6 +239,13 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
                 if (justify) LineBreaker.JUSTIFICATION_MODE_INTER_WORD else LineBreaker.JUSTIFICATION_MODE_NONE,
             )
             .build()
+    }
+
+    private val BlockKind.flows get() = this is BlockKind.Paragraph || this is BlockKind.Quote || this is BlockKind.ListItem
+
+    private fun justifies(block: Block): Boolean {
+        val align = block.style.align.takeIf { format.bookStyle }
+        return block.kind.flows && (align == null || align == Align.JUSTIFY)
     }
 
     /** First-line indent in em. */

@@ -26,7 +26,11 @@ data class Palette(
     val accent: Color,
     val onAccent: Color,
     val isDark: Boolean,
+    /** Highlighter colors as they look on buttons. On the page they are see-through. */
+    val markers: List<Color> = listOf(Color(0xFFE5B04A), Color(0xFFD97E6A), Color(0xFF93AC6B), Color(0xFF7FA3B8)),
 )
+
+val MARKER_NAMES = listOf("Yellow", "Red", "Green", "Blue")
 
 /** Warm cream with brown-black ink and terracotta. */
 val Paper = Palette(

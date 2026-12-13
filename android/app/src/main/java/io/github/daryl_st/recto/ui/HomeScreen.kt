@@ -1,5 +1,10 @@
 package io.github.daryl_st.recto.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -120,6 +125,16 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
             ) { PrimaryButton("Add books") { sheet = HomeSheet.Add } }
         }
     }
+    AnimatedContent(
+        model.page, transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "page",
+    ) { page ->
+        val onClose = { model.page = HomePage.Shelf }
+        when (page) {
+            HomePage.Shelf -> {}
+            HomePage.Search -> LibrarySearch(model, onClose)
+            HomePage.Notebook -> Notebook(model, onClose)
+        }
+    }
     val close = { sheet = null }
     when (val open = sheet) {
         HomeSheet.Add -> AddSheet(model, { close(); onPickFile() }, { close(); onPickFolder() }, close)
@@ -174,6 +189,8 @@ private fun Header(model: AppModel, onArrange: () -> Unit) {
                 Words("On your shelf", Type.title, Modifier.semantics { heading() })
                 model.scanner.status?.let { Words(it, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1) }
             }
+            IconButton("Notes", onClick = { model.page = HomePage.Notebook }, draw = NotesIcon)
+            IconButton("Search your books", onClick = { model.page = HomePage.Search }, draw = SearchIcon)
             IconButton("Sort and filter", onClick = onArrange, draw = ArrangeIcon)
         }
         // A handful of books needs no filters.

@@ -124,3 +124,39 @@ fn damaged_files_never_panic() {
     }
     assert!(matches!(Book::open(zip(&[("a.txt", b"x".to_vec())]), ""), Err(Error::Unsupported)));
 }
+
+#[test]
+fn scans_metadata_without_reading_the_book() {
+    let opf = |metadata: &str| {
+        format!(
+            r#"<package xmlns="http://www.idpf.org/2007/opf" xmlns:opf="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:title>Emma</dc:title>{metadata}</metadata><manifest>
+            <item id="c" href="c.jpg" media-type="image/jpeg" properties="cover-image"/></manifest></package>"#
+        )
+    };
+    let scanned = |metadata: &str| {
+        let files = [("b.opf", opf(metadata).into_bytes()), ("c.jpg", b"jpg".to_vec())];
+        recto_core::scan(zip(&files), "file.epub").unwrap()
+    };
+    let epub2 = scanned(
+        r#"<dc:creator opf:file-as="Austen, J.">Jane Austen</dc:creator>
+        <meta name="calibre:series" content="Novels"/><meta name="calibre:series_index" content="4.5"/>"#,
+    );
+    assert_eq!(epub2.cover.as_deref(), Some(&b"jpg"[..]));
+    let m = epub2.metadata;
+    assert_eq!((m.title.as_str(), m.author_sort.as_str(), m.series.as_deref(), m.series_index), ("Emma", "Austen, J.", Some("Novels"), Some(4.5)));
+    let m = scanned(
+        r##"<dc:creator id="a">Jane Austen</dc:creator><meta refines="#a" property="file-as">Austen, Jane!</meta>
+        <meta property="belongs-to-collection" id="s">Box set</meta><meta refines="#s" property="collection-type">set</meta>
+        <meta property="belongs-to-collection" id="n">Novels</meta><meta refines="#n" property="group-position">4</meta>"##,
+    )
+    .metadata;
+    assert_eq!((m.author_sort.as_str(), m.series.as_deref(), m.series_index), ("Austen, Jane!", Some("Novels"), Some(4.0)));
+    let m = scanned("<dc:creator>Jane  Austen</dc:creator>").metadata;
+    assert_eq!((m.author_sort.as_str(), m.series, m.series_index), ("Austen, Jane", None, None));
+
+    let text = recto_core::scan(Cursor::new(b"Hello".to_vec()), "my_notes.txt").unwrap();
+    assert_eq!((text.metadata.title.as_str(), text.format.as_str(), text.cover), ("my notes", "TXT", None));
+    assert!(recto_core::scan(Cursor::new(b"%PDF-1.4".to_vec()), "a.epub").is_err());
+    assert!(recto_core::scan(zip(&[("a.txt", b"x".to_vec())]), "a.epub").is_err());
+}

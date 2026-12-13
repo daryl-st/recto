@@ -35,7 +35,7 @@ impl Txt {
             size += paragraph.len();
             sections.last_mut().expect("never empty").push(paragraph);
         }
-        Ok(Self { metadata: Metadata { title: title_from_name(name), ..Default::default() }, sections })
+        Ok(Self { metadata: metadata(name), sections })
     }
 
     pub fn chapter_count(&self) -> usize {
@@ -56,6 +56,10 @@ impl Txt {
         }
         Ok(Chapter { blocks, anchors: Vec::new(), length: start.saturating_sub(1) })
     }
+}
+
+pub fn metadata(name: &str) -> Metadata {
+    Metadata { title: title_from_name(name), ..Default::default() }
 }
 
 /// Files wrapped at a fixed width separate paragraphs with blank lines; others

@@ -1,7 +1,11 @@
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Metadata {
     pub title: String,
     pub authors: Vec<String>,
+    /// The first author as it should be sorted, such as "Austen, Jane".
+    pub author_sort: String,
+    pub series: Option<String>,
+    pub series_index: Option<f32>,
     pub language: Option<String>,
     /// The file's own identifier, used with the content hash for book identity.
     pub identifier: Option<String>,

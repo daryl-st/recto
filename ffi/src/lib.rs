@@ -141,11 +141,7 @@ impl Book {
     /// Takes ownership of `fd`, which must be seekable, and closes it.
     #[uniffi::constructor]
     pub fn open(fd: i32, name: String) -> Result<Self, BookError> {
-        if fd < 0 {
-            return Err(BookError::Io("invalid file".into()));
-        }
-        // SAFETY: the caller detached the descriptor and hands it over.
-        let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        let mut file = take(fd)?;
         let fingerprint = core::fingerprint(&mut file)?;
         Ok(Self { inner: Mutex::new(core::Book::open(BufReader::new(file), &name)?), fingerprint })
     }
@@ -198,6 +194,14 @@ impl Book {
         // Reading never leaves the book half-changed, so a poisoned lock is safe.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+fn take(fd: i32) -> Result<File, BookError> {
+    if fd < 0 {
+        return Err(BookError::Io("invalid file".into()));
+    }
+    // SAFETY: the caller detached the descriptor and hands it over.
+    Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
 }
 
 /// Version of the text normalizer, saved with every position.
@@ -261,15 +265,85 @@ pub struct Position {
     pub normalizer: u32,
 }
 
-#[derive(Clone, uniffi::Record)]
-pub struct StoredBook {
+/// What opening a book found in the library.
+#[derive(uniffi::Record)]
+pub struct Opened {
+    pub id: i64,
+    pub position: Position,
+}
+
+/// A book as the library shows it. Times are milliseconds since 1970.
+#[derive(uniffi::Record)]
+pub struct ShelfBook {
     pub id: i64,
     pub uri: String,
     pub title: String,
     pub author: String,
-    pub position: Position,
+    pub author_sort: String,
+    /// Empty if there is none.
+    pub series: String,
+    pub series_index: Option<f32>,
+    /// "EPUB" or "TXT"; empty until the file was looked at.
+    pub format: String,
     pub progress: f32,
+    pub finished: bool,
+    /// 0 if never opened.
     pub opened_at: i64,
+    pub added_at: i64,
+    /// Found in a library folder, rather than picked by hand.
+    pub in_folder: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct Folder {
+    pub id: i64,
+    pub uri: String,
+    pub name: String,
+    /// 0 until it was scanned completely once.
+    pub scanned_at: i64,
+    pub books: u32,
+}
+
+#[derive(uniffi::Record)]
+pub struct Collection {
+    pub id: i64,
+    pub name: String,
+    pub books: Vec<i64>,
+}
+
+#[derive(uniffi::Record)]
+pub struct FoundFile {
+    pub uri: String,
+    pub name: String,
+    pub size: i64,
+    pub modified: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct PendingFile {
+    pub uri: String,
+    pub name: String,
+}
+
+/// Metadata and cover of a file, read without opening the book.
+#[derive(uniffi::Object)]
+pub struct Scan {
+    identity: core::Identity,
+    cover: Option<Vec<u8>>,
+}
+
+#[uniffi::export]
+impl Scan {
+    /// Takes ownership of `fd`, which must be seekable, and closes it.
+    #[uniffi::constructor]
+    pub fn read(fd: i32, name: String) -> Result<Self, BookError> {
+        let scan = core::scan(BufReader::new(take(fd)?), &name)?;
+        Ok(Self { identity: (&scan).into(), cover: scan.cover })
+    }
+
+    pub fn cover(&self) -> Option<Vec<u8>> {
+        self.cover.clone()
+    }
 }
 
 /// The library database.
@@ -285,38 +359,109 @@ impl Store {
         Ok(Self { inner: Mutex::new(core::Store::open(&path)?) })
     }
 
-    pub fn books(&self) -> Result<Vec<StoredBook>, BookError> {
+    /// Most recently read first, then newest.
+    pub fn books(&self) -> Result<Vec<ShelfBook>, BookError> {
         Ok(self.lock().books()?.into_iter().map(Into::into).collect())
     }
 
+    /// Every address of a book.
+    pub fn files(&self, book: i64) -> Result<Vec<String>, BookError> {
+        Ok(self.lock().files(book)?)
+    }
+
     /// Finds or adds the entry for an opened book, even if its file moved.
-    pub fn record_open(&self, book: &Book, author: String, uri: String, now: i64) -> Result<StoredBook, BookError> {
-        let metadata = book.lock().metadata().clone();
-        let identity = core::Identity {
-            fingerprint: book.fingerprint.clone(),
-            identifier: metadata.identifier,
-            title: metadata.title,
-            author,
-            uri,
+    pub fn record_open(&self, book: &Book, uri: String, now: i64) -> Result<Opened, BookError> {
+        let identity = {
+            let inner = book.lock();
+            core::Identity::new(&book.fingerprint, inner.format(), inner.metadata())
         };
-        Ok(self.lock().record_open(&identity, now)?.into())
+        let (id, p) = self.lock().record_open(&identity, &uri, now)?;
+        Ok(Opened {
+            id,
+            position: Position { chapter: p.chapter, offset: p.offset, quote: p.quote, normalizer: p.normalizer },
+        })
     }
 
     pub fn save_position(&self, id: i64, position: Position, progress: f32, now: i64) -> Result<(), BookError> {
         Ok(self.lock().save_position(id, &position.into(), progress, now)?)
     }
 
-    /// Adds an entry from the prototype's library file.
-    pub fn import_book(&self, book: StoredBook) -> Result<i64, BookError> {
-        Ok(self.lock().import(&core::StoredBook {
-            id: book.id,
-            uri: book.uri,
-            title: book.title,
-            author: book.author,
-            position: book.position.into(),
-            progress: book.progress,
-            opened_at: book.opened_at,
-        })?)
+    pub fn set_finished(&self, id: i64, finished: bool) -> Result<(), BookError> {
+        Ok(self.lock().set_finished(id, finished)?)
+    }
+
+    /// Takes a book picked by hand off the shelf. Returns its addresses.
+    pub fn forget(&self, id: i64) -> Result<Vec<String>, BookError> {
+        Ok(self.lock().forget(id)?)
+    }
+
+    pub fn folders(&self) -> Result<Vec<Folder>, BookError> {
+        let folders = self.lock().folders()?;
+        Ok(folders
+            .into_iter()
+            .map(|f| Folder { id: f.id, uri: f.uri, name: f.name, scanned_at: f.scanned_at, books: f.books })
+            .collect())
+    }
+
+    pub fn add_folder(&self, uri: String, name: String) -> Result<i64, BookError> {
+        Ok(self.lock().add_folder(&uri, &name)?)
+    }
+
+    /// Returns the ids of books that are gone for good.
+    pub fn remove_folder(&self, id: i64) -> Result<Vec<i64>, BookError> {
+        Ok(self.lock().remove_folder(id)?)
+    }
+
+    /// Lists files found by scan number `scan`, which must be higher than any
+    /// before. Returns how many are new or changed.
+    pub fn add_files(&self, folder: i64, scan: i64, files: Vec<FoundFile>) -> Result<u32, BookError> {
+        let files: Vec<_> = files
+            .into_iter()
+            .map(|f| core::FoundFile { uri: f.uri, name: f.name, size: f.size, modified: f.modified })
+            .collect();
+        Ok(self.lock().add_files(folder, scan, &files)?)
+    }
+
+    /// Call only after the whole folder was listed.
+    pub fn finish_scan(&self, folder: i64, scan: i64) -> Result<(), BookError> {
+        Ok(self.lock().finish_scan(folder, scan)?)
+    }
+
+    /// Call once nothing is pending. Returns the ids of forgotten books.
+    pub fn drop_lost(&self) -> Result<Vec<i64>, BookError> {
+        Ok(self.lock().drop_lost()?)
+    }
+
+    pub fn pending(&self) -> Result<Vec<PendingFile>, BookError> {
+        Ok(self.lock().pending()?.into_iter().map(|f| PendingFile { uri: f.uri, name: f.name }).collect())
+    }
+
+    /// Returns the book's id, or none if the file left the library meanwhile.
+    pub fn index(&self, uri: String, scan: &Scan, now: i64) -> Result<Option<i64>, BookError> {
+        Ok(self.lock().index(&uri, &scan.identity, now)?)
+    }
+
+    /// Leaves an unreadable file under its file name until it changes.
+    pub fn skip(&self, uri: String) -> Result<(), BookError> {
+        Ok(self.lock().skip(&uri)?)
+    }
+
+    pub fn collections(&self) -> Result<Vec<Collection>, BookError> {
+        let collections = self.lock().collections()?;
+        Ok(collections.into_iter().map(|c| Collection { id: c.id, name: c.name, books: c.books }).collect())
+    }
+
+    /// Returns the existing collection if the name is taken.
+    pub fn add_collection(&self, name: String) -> Result<i64, BookError> {
+        Ok(self.lock().add_collection(&name)?)
+    }
+
+    pub fn remove_collection(&self, id: i64) -> Result<(), BookError> {
+        Ok(self.lock().remove_collection(id)?)
+    }
+
+    pub fn set_in_collection(&self, collection: i64, book: i64, member: bool) -> Result<(), BookError> {
+        Ok(self.lock().set_in_collection(collection, book, member)?)
     }
 }
 
@@ -333,17 +478,22 @@ impl From<Position> for core::Position {
     }
 }
 
-impl From<core::StoredBook> for StoredBook {
-    fn from(b: core::StoredBook) -> Self {
-        let p = b.position;
+impl From<core::ShelfBook> for ShelfBook {
+    fn from(b: core::ShelfBook) -> Self {
         Self {
             id: b.id,
             uri: b.uri,
             title: b.title,
             author: b.author,
-            position: Position { chapter: p.chapter, offset: p.offset, quote: p.quote, normalizer: p.normalizer },
+            author_sort: b.author_sort,
+            series: b.series,
+            series_index: b.series_index,
+            format: b.format,
             progress: b.progress,
+            finished: b.finished,
             opened_at: b.opened_at,
+            added_at: b.added_at,
+            in_folder: b.in_folder,
         }
     }
 }

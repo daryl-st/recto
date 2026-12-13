@@ -6,16 +6,18 @@ mod epub;
 mod error;
 mod model;
 mod path;
+mod scan;
 mod store;
 mod text;
 mod txt;
 mod xml;
 
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 pub use error::{Error, Result};
 pub use model::*;
-pub use store::{Identity, Position, Store, StoredBook, fingerprint};
+pub use scan::{FormatName, Scan, scan};
+pub use store::*;
 
 /// Bump whenever normalized chapter text can change for an unchanged file.
 /// Saved locators carry this so they can be re-anchored by their quote.
@@ -33,17 +35,18 @@ pub struct Book<R> {
 impl<R: Read + Seek> Book<R> {
     /// Detects the format from the content. `name` is only a title fallback.
     pub fn open(mut source: R, name: &str) -> Result<Self> {
-        let mut magic = Vec::with_capacity(4);
-        source.by_ref().take(4).read_to_end(&mut magic)?;
-        source.seek(SeekFrom::Start(0))?;
-        let format = if magic == b"PK\x03\x04" {
-            Format::Epub(epub::Epub::open(source, name)?)
-        } else if magic == b"%PDF" || magic == b"Rar!" {
-            return Err(Error::Unsupported);
-        } else {
-            Format::Txt(txt::Txt::open(source, name)?)
+        let format = match FormatName::detect(&mut source)? {
+            FormatName::Epub => Format::Epub(epub::Epub::open(source, name)?),
+            FormatName::Txt => Format::Txt(txt::Txt::open(source, name)?),
         };
         Ok(Self { format })
+    }
+
+    pub fn format(&self) -> FormatName {
+        match &self.format {
+            Format::Epub(_) => FormatName::Epub,
+            Format::Txt(_) => FormatName::Txt,
+        }
     }
 
     pub fn metadata(&self) -> &Metadata {

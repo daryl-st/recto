@@ -34,24 +34,9 @@ struct ManifestItem<'a> {
 
 impl<R: Read + Seek> Epub<R> {
     pub fn open(source: R, name: &str) -> Result<Self> {
-        let mut archive = ZipArchive::new(source)?;
-        let names = archive.file_names().flatten().map(|n| (n.to_lowercase(), n.into_owned())).collect();
-        let opf_path = find_package(&mut archive, &names)?;
-        let opf = xml::parse_html(&read(&mut archive, &names, &opf_path)?);
-        // The lenient parser wraps the package in html and body elements.
-        let package = if opf.name == "package" { Some(&opf) } else { opf.find(&|e| e.name == "package") };
-        let package = package.ok_or_else(|| Error::Malformed("no package element".into()))?;
-
-        let mut manifest = HashMap::new();
-        for item in package.child("manifest").into_iter().flat_map(Element::elements) {
-            if let (Some(id), Some(href)) = (item.attr("id"), item.attr("href")) {
-                manifest.insert(id, ManifestItem {
-                    path: path::resolve(&opf_path, href),
-                    media_type: item.attr("media-type").unwrap_or_default(),
-                    properties: item.attr("properties").unwrap_or_default(),
-                });
-            }
-        }
+        let (mut archive, names, opf_path, opf) = open_package(source)?;
+        let package = package(&opf)?;
+        let manifest = read_manifest(package, &opf_path);
 
         let spine_element = package.child("spine").ok_or_else(|| Error::Malformed("no spine".into()))?;
         let mut spine = Vec::new();
@@ -147,6 +132,45 @@ impl<R: Read + Seek> Epub<R> {
     }
 }
 
+/// Reads only what a library shows: the metadata and the cover image.
+pub fn peek(source: impl Read + Seek, name: &str) -> Result<(Metadata, Option<Vec<u8>>)> {
+    let (mut archive, names, opf_path, opf) = open_package(source)?;
+    let package = package(&opf)?;
+    let metadata = read_metadata(package, &read_manifest(package, &opf_path), name);
+    let cover = metadata.cover.as_ref().and_then(|path| read(&mut archive, &names, path).ok());
+    Ok((metadata, cover))
+}
+
+type Names = HashMap<String, String>;
+
+fn open_package<R: Read + Seek>(source: R) -> Result<(ZipArchive<R>, Names, String, Element)> {
+    let mut archive = ZipArchive::new(source)?;
+    let names = archive.file_names().flatten().map(|n| (n.to_lowercase(), n.into_owned())).collect();
+    let opf_path = find_package(&mut archive, &names)?;
+    let opf = xml::parse_html(&read(&mut archive, &names, &opf_path)?);
+    Ok((archive, names, opf_path, opf))
+}
+
+/// The lenient parser wraps the package in html and body elements.
+fn package(opf: &Element) -> Result<&Element> {
+    let found = if opf.name == "package" { Some(opf) } else { opf.find(&|e| e.name == "package") };
+    found.ok_or_else(|| Error::Malformed("no package element".into()))
+}
+
+fn read_manifest<'a>(package: &'a Element, opf_path: &str) -> HashMap<&'a str, ManifestItem<'a>> {
+    let mut manifest = HashMap::new();
+    for item in package.child("manifest").into_iter().flat_map(Element::elements) {
+        if let (Some(id), Some(href)) = (item.attr("id"), item.attr("href")) {
+            manifest.insert(id, ManifestItem {
+                path: path::resolve(opf_path, href),
+                media_type: item.attr("media-type").unwrap_or_default(),
+                properties: item.attr("properties").unwrap_or_default(),
+            });
+        }
+    }
+    manifest
+}
+
 fn real_name(names: &HashMap<String, String>, path: &str) -> Option<String> {
     names.get(&path.to_lowercase()).cloned()
 }
@@ -213,12 +237,56 @@ fn read_metadata(package: &Element, manifest: &HashMap<&str, ManifestItem>, name
         .or_else(|| manifest.get(cover_id?.attr("content")?))
         .filter(|i| i.media_type.starts_with("image/"))
         .map(|i| i.path.clone());
+    // EPUB 3 describes an element in separate ones that refer to its id.
+    let refined = |id: &str, property: &str| {
+        metadata
+            .elements()
+            .find(|e| {
+                e.attr("property") == Some(property) && e.attr("refines").is_some_and(|r| r.trim_start_matches('#') == id)
+            })
+            .map(Element::text)
+            .filter(|t| !t.is_empty())
+    };
+    let named = |name: &str| {
+        let meta = metadata.elements().find(|e| e.name == "meta" && e.attr("name") == Some(name))?;
+        Some(meta.attr("content")?.trim().to_owned()).filter(|t| !t.is_empty())
+    };
+    let authors = texts("creator");
+    let creator = dublin_core.elements().find(|e| e.name == "creator" || e.name == "dc:creator");
+    let author_sort = creator
+        .and_then(|c| {
+            let stated = c.attr("opf:file-as").or_else(|| c.attr("file-as")).map(|s| s.trim().to_owned());
+            stated.filter(|s| !s.is_empty()).or_else(|| refined(c.attr("id")?, "file-as"))
+        })
+        .unwrap_or_else(|| authors.first().map(|a| surname_first(a)).unwrap_or_default());
+    let collection = metadata.elements().find(|e| {
+        e.attr("property") == Some("belongs-to-collection")
+            // A "set" is an edition of works, not a series.
+            && e.attr("id").and_then(|id| refined(id, "collection-type")).is_none_or(|t| t == "series")
+    });
+    let series = named("calibre:series").or_else(|| collection.map(Element::text)).filter(|s| !s.is_empty());
+    let series_index = named("calibre:series_index")
+        .or_else(|| refined(collection?.attr("id")?, "group-position"))
+        .and_then(|i| i.parse().ok())
+        .filter(|i: &f32| i.is_finite() && series.is_some());
     Metadata {
+        author_sort,
+        series,
+        series_index,
         title: texts("title").into_iter().next().unwrap_or_else(|| title_from_name(name)),
-        authors: texts("creator"),
+        authors,
         language: texts("language").into_iter().next(),
         identifier: texts("identifier").into_iter().next(),
         cover,
+    }
+}
+
+/// "Jane Austen" becomes "Austen, Jane". Wrong for some names, but only ever
+/// used for sorting.
+fn surname_first(name: &str) -> String {
+    match name.trim().rsplit_once(' ') {
+        Some((first, last)) if !name.contains(',') => format!("{last}, {}", first.trim()),
+        _ => name.trim().to_owned(),
     }
 }
 

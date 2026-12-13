@@ -224,3 +224,5 @@ D1 to D8, D10, and D11 are decided. Stage 0 starts with the Compose spike and th
 **December 13, 2026.** Stage 1 built. Book styling uses our own small CSS engine instead of a library. Layout and reader tests run on a connected phone, because they need Android's real text engine. Results are in `docs/stage-1.md`. The low-end phone and the competitor teardown are still outstanding.
 
 **December 13, 2026.** Stage 2 built. Books are stored apart from the files they are found in, so copies are one book and a moved file keeps its place. Scanning 3,000 books through the Storage Access Framework lists them in 2 seconds, so D4 stands. Results are in `docs/stage-2.md`.
+
+**December 13, 2026.** Stage 3 built. The search index only says which chapters contain the words; exact places come from the text, so unindexed books are searched the same way. Chinese, Japanese and similar text is indexed as pairs of characters from the start, ahead of D8. Looking something up does not move the saved reading place until a page is turned. Results are in `docs/stage-3.md`.

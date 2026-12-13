@@ -1,5 +1,6 @@
 //! Format adapters and the document model. Knows nothing about Android or UniFFI.
 
+mod annotations;
 mod content;
 mod css;
 mod epub;
@@ -7,6 +8,7 @@ mod error;
 mod model;
 mod path;
 mod scan;
+mod search;
 mod store;
 mod text;
 mod txt;
@@ -14,9 +16,11 @@ mod xml;
 
 use std::io::{Read, Seek};
 
+pub use annotations::{Annotation, MarkedBook, markdown, relocate_annotations};
 pub use error::{Error, Result};
 pub use model::*;
 pub use scan::{FormatName, Scan, scan};
+pub use search::{Hit, Index, Query, SearchText, index_words};
 pub use store::*;
 
 /// Bump whenever normalized chapter text can change for an unchanged file.

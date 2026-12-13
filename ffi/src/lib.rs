@@ -183,6 +183,34 @@ impl Book {
         Ok(self.lock().resource(&path)?)
     }
 
+    /// Identifies the content, also in the search index.
+    pub fn fingerprint(&self) -> String {
+        self.fingerprint.clone()
+    }
+
+    /// Looks for `text` in these chapters. Returns at most `limit` hits, but
+    /// counts all of them.
+    pub fn find(&self, text: String, chapters: Vec<u32>, limit: u32) -> Found {
+        let mut found = Found { hits: Vec::new(), count: 0 };
+        let Some(query) = core::Query::new(&text) else { return found };
+        let mut hits = Vec::new();
+        for index in chapters {
+            // Taking turns, so that pages can be laid out meanwhile.
+            let chapter = self.lock().chapter(index as usize);
+            let Ok(chapter) = chapter else { continue };
+            let room = (limit as usize).saturating_sub(hits.len());
+            found.count += core::SearchText::new(chapter.text()).find(&query, index, room, &mut hits) as u32;
+        }
+        found.hits = hits.into_iter().map(Into::into).collect();
+        found
+    }
+
+    /// Checks where annotations are, and returns those that had to move.
+    pub fn relocate_annotations(&self, annotations: Vec<Annotation>) -> Vec<Annotation> {
+        let annotations = annotations.into_iter().map(Into::into).collect();
+        core::relocate_annotations(&mut *self.lock(), annotations).into_iter().map(Into::into).collect()
+    }
+
     pub fn resolve_link(&self, link: String) -> Option<LinkTarget> {
         let (chapter, anchor) = self.lock().resolve_link(&link)?;
         Some(LinkTarget { chapter: chapter as u32, anchor })
@@ -346,6 +374,180 @@ impl Scan {
     }
 }
 
+/// A place where the words were found.
+#[derive(uniffi::Record)]
+pub struct Hit {
+    pub chapter: u32,
+    pub start: u32,
+    pub end: u32,
+    /// Text around it, from the same paragraph.
+    pub before: String,
+    pub found: String,
+    pub after: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct Found {
+    pub hits: Vec<Hit>,
+    pub count: u32,
+}
+
+impl From<core::Hit> for Hit {
+    fn from(h: core::Hit) -> Self {
+        Self { chapter: h.chapter, start: h.start, end: h.end, before: h.before, found: h.found, after: h.after }
+    }
+}
+
+/// Whether this is enough to look for.
+#[uniffi::export]
+pub fn is_searchable(text: String) -> bool {
+    core::Query::new(&text).is_some()
+}
+
+/// A book that has every word somewhere, though perhaps not together.
+#[derive(uniffi::Record)]
+pub struct Candidate {
+    pub fingerprint: String,
+    pub chapters: Vec<u32>,
+}
+
+/// Knows which books contain which words. It can be deleted at any time.
+#[derive(uniffi::Object)]
+pub struct SearchIndex {
+    inner: Mutex<core::Index>,
+}
+
+#[uniffi::export]
+impl SearchIndex {
+    #[uniffi::constructor]
+    pub fn open(path: String) -> Result<Self, BookError> {
+        Ok(Self { inner: Mutex::new(core::Index::open(&path)?) })
+    }
+
+    /// Those that are not indexed yet, in the same order.
+    pub fn missing(&self, fingerprints: Vec<String>) -> Result<Vec<String>, BookError> {
+        Ok(self.lock().missing(fingerprints)?)
+    }
+
+    /// Forgets all other books.
+    pub fn keep(&self, fingerprints: Vec<String>) -> Result<(), BookError> {
+        Ok(self.lock().keep(&fingerprints)?)
+    }
+
+    pub fn add(&self, book: &Book) -> Result<(), BookError> {
+        // Reading the book takes the longest, and needs no database.
+        let words = core::index_words(&mut *book.lock());
+        Ok(self.lock().add(&book.fingerprint, &words)?)
+    }
+
+    pub fn search(&self, text: String) -> Result<Vec<Candidate>, BookError> {
+        let Some(query) = core::Query::new(&text) else { return Ok(Vec::new()) };
+        let found = self.lock().search(&query)?;
+        Ok(found.into_iter().map(|(fingerprint, chapters)| Candidate { fingerprint, chapters }).collect())
+    }
+
+    /// The chapters to look in, or none if the book is not indexed.
+    pub fn chapters(&self, fingerprint: String, text: String) -> Result<Option<Vec<u32>>, BookError> {
+        let Some(query) = core::Query::new(&text) else { return Ok(Some(Vec::new())) };
+        Ok(self.lock().chapters(&fingerprint, &query)?)
+    }
+}
+
+impl SearchIndex {
+    fn lock(&self) -> MutexGuard<'_, core::Index> {
+        // Every change is a transaction, so a poisoned lock is safe.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A marked place: a highlight, or a bookmark if `start` equals `end`.
+#[derive(Clone, uniffi::Record)]
+pub struct Annotation {
+    /// 0 until it is saved.
+    pub id: i64,
+    pub book: i64,
+    pub chapter: u32,
+    pub start: u32,
+    pub end: u32,
+    pub quote: String,
+    pub normalizer: u32,
+    pub color: u32,
+    pub note: String,
+    pub section: String,
+    pub progress: f32,
+    pub created_at: i64,
+}
+
+impl From<core::Annotation> for Annotation {
+    fn from(a: core::Annotation) -> Self {
+        Self {
+            id: a.id,
+            book: a.book,
+            chapter: a.chapter,
+            start: a.start,
+            end: a.end,
+            quote: a.quote,
+            normalizer: a.normalizer,
+            color: a.color,
+            note: a.note,
+            section: a.section,
+            progress: a.progress,
+            created_at: a.created_at,
+        }
+    }
+}
+
+impl From<Annotation> for core::Annotation {
+    fn from(a: Annotation) -> Self {
+        Self {
+            id: a.id,
+            book: a.book,
+            chapter: a.chapter,
+            start: a.start,
+            // Offsets come from outside; a reversed range would underflow.
+            end: a.end.max(a.start),
+            quote: a.quote,
+            normalizer: a.normalizer,
+            color: a.color,
+            note: a.note,
+            section: a.section,
+            progress: a.progress,
+            created_at: a.created_at,
+        }
+    }
+}
+
+/// Everything marked in one book, in reading order.
+#[derive(uniffi::Record)]
+pub struct MarkedBook {
+    pub id: i64,
+    pub title: String,
+    pub author: String,
+    pub annotations: Vec<Annotation>,
+}
+
+/// Annotations as a Markdown document.
+#[uniffi::export]
+pub fn markdown(books: Vec<MarkedBook>) -> String {
+    let books: Vec<_> = books
+        .into_iter()
+        .map(|b| core::MarkedBook {
+            id: b.id,
+            title: b.title,
+            author: b.author,
+            annotations: b.annotations.into_iter().map(Into::into).collect(),
+        })
+        .collect();
+    core::markdown(&books)
+}
+
+/// A book whose content is known to the library.
+#[derive(uniffi::Record)]
+pub struct KnownBook {
+    pub fingerprint: String,
+    pub id: i64,
+}
+
 /// The library database.
 #[derive(uniffi::Object)]
 pub struct Store {
@@ -444,6 +646,40 @@ impl Store {
     /// Leaves an unreadable file under its file name until it changes.
     pub fn skip(&self, uri: String) -> Result<(), BookError> {
         Ok(self.lock().skip(&uri)?)
+    }
+
+    /// Books that can be searched, most recently read first.
+    pub fn known_books(&self) -> Result<Vec<KnownBook>, BookError> {
+        let known = self.lock().fingerprints()?;
+        Ok(known.into_iter().map(|(fingerprint, id)| KnownBook { fingerprint, id }).collect())
+    }
+
+    /// In reading order.
+    pub fn annotations(&self, book: i64) -> Result<Vec<Annotation>, BookError> {
+        Ok(self.lock().annotations(book)?.into_iter().map(Into::into).collect())
+    }
+
+    /// Every book with annotations, the latest marked first.
+    pub fn marked_books(&self) -> Result<Vec<MarkedBook>, BookError> {
+        let books = self.lock().marked_books()?;
+        Ok(books
+            .into_iter()
+            .map(|b| MarkedBook {
+                id: b.id,
+                title: b.title,
+                author: b.author,
+                annotations: b.annotations.into_iter().map(Into::into).collect(),
+            })
+            .collect())
+    }
+
+    /// Adds it, or replaces the one with the same id. Returns its id.
+    pub fn save_annotation(&self, annotation: Annotation) -> Result<i64, BookError> {
+        Ok(self.lock().save_annotation(&annotation.into())?)
+    }
+
+    pub fn remove_annotation(&self, id: i64) -> Result<(), BookError> {
+        Ok(self.lock().remove_annotation(id)?)
     }
 
     pub fn collections(&self) -> Result<Vec<Collection>, BookError> {

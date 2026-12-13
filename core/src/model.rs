@@ -124,11 +124,15 @@ impl Style {
 }
 
 impl Chapter {
+    /// The normalized text that every offset refers to.
+    pub fn text(&self) -> String {
+        self.blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n")
+    }
+
     /// Finds a saved place again. `offset` is right unless the normalizer
     /// changed since; then the nearest match of `quote` wins.
     pub fn relocate(&self, offset: u32, quote: &str) -> u32 {
-        let text: Vec<u16> =
-            self.blocks.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n").encode_utf16().collect();
+        let text: Vec<u16> = self.text().encode_utf16().collect();
         let quote: Vec<u16> = quote.trim_end().encode_utf16().collect();
         // The end of a quote may cross something that changed, so a shorter
         // one gets a second chance.

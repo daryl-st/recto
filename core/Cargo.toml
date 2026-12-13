@@ -11,8 +11,10 @@ chardetng = "1.0.0"
 encoding_rs = "0.8.44"
 html5ever = "0.40.1"
 markup5ever_rcdom = "0.40.1"
+memchr = "2"
 roxmltree = "0.21.3"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 sha2 = "0.11.3"
 thiserror = "2.0.21"
+unicode-normalization = "0.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

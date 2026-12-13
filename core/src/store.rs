@@ -115,7 +115,7 @@ impl From<&Scan> for Identity {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 /// Each entry upgrades the database by one version. Never edit a released one.
@@ -182,6 +182,23 @@ const MIGRATIONS: &[&str] = &["
         PRIMARY KEY (collection_id, book_id)
     ) WITHOUT ROWID;
     CREATE INDEX collection_books_book ON collection_books (book_id);
+", "
+    -- Bookmarks, highlights and notes. A bookmark has start = end.
+    CREATE TABLE annotations (
+        id          INTEGER PRIMARY KEY,
+        book_id     INTEGER NOT NULL REFERENCES books (id) ON DELETE CASCADE,
+        chapter     INTEGER NOT NULL,
+        start       INTEGER NOT NULL,
+        end         INTEGER NOT NULL,
+        quote       TEXT NOT NULL,
+        normalizer  INTEGER NOT NULL,
+        color       INTEGER NOT NULL DEFAULT 0,
+        note        TEXT NOT NULL DEFAULT '',
+        section     TEXT NOT NULL DEFAULT '',
+        progress    REAL NOT NULL DEFAULT 0,
+        created_at  INTEGER NOT NULL
+    );
+    CREATE INDEX annotations_book ON annotations (book_id, chapter, start);
 "];
 
 impl Store {
@@ -387,6 +404,17 @@ impl Store {
             .query_map([], |r| Ok(PendingFile { uri: r.get(0)?, name: r.get(1)? }))?
             .collect::<rusqlite::Result<_>>()?;
         Ok(files)
+    }
+
+    /// Every book whose content is known, as fingerprint and id, most
+    /// recently read first.
+    pub fn fingerprints(&self) -> Result<Vec<(String, i64)>> {
+        let mut query = self.db.prepare(
+            "SELECT fingerprint, id FROM books b WHERE fingerprint IS NOT NULL
+             AND EXISTS (SELECT 1 FROM files WHERE book_id = b.id) ORDER BY opened_at DESC, added_at DESC, id DESC",
+        )?;
+        let known = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(known)
     }
 
     /// Saves what a scan found out about a file. Returns the id of its book,

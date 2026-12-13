@@ -82,3 +82,15 @@ val PlusIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.1f, 0.5f, 0.9f, 0.5f)
     stroke(it, 0.5f, 0.1f, 0.5f, 0.9f)
 }
+
+/** Lines that get shorter: order and filters. */
+val ArrangeIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.08f, 0.25f, 0.92f, 0.25f)
+    stroke(it, 0.24f, 0.5f, 0.76f, 0.5f)
+    stroke(it, 0.4f, 0.75f, 0.6f, 0.75f)
+}
+
+val CloseIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.2f, 0.2f, 0.8f, 0.8f)
+    stroke(it, 0.8f, 0.2f, 0.2f, 0.8f)
+}

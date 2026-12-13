@@ -1,8 +1,6 @@
 package io.github.daryl_st.recto.ui
 
-import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,15 +30,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -56,21 +50,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -83,8 +73,6 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import io.github.daryl_st.recto.data.ReadingStyle
 import io.github.daryl_st.recto.data.Settings
 import io.github.daryl_st.recto.data.ThemeChoice
@@ -224,10 +212,10 @@ private fun PageView(page: Page, reader: Reader, margins: PaddingValues, isCurre
 @Composable
 private fun PageContent(page: Page, reader: Reader, modifier: Modifier) {
     val colors = palette
-    var bitmaps by remember(page) { mutableStateOf(emptyMap<String, Bitmap>()) }
+    var bitmaps by remember(page) { mutableStateOf(reader.ready(page.images)) }
     LaunchedEffect(page) {
         for (image in page.images) {
-            reader.bitmap(image.path, image.width)?.let { bitmaps = bitmaps + (image.path to it) }
+            if (image !in bitmaps) reader.picture(image)?.let { bitmaps = bitmaps + (image to it) }
         }
     }
     Box(
@@ -382,112 +370,45 @@ private fun ContentsSheet(reader: Reader, onClose: () -> Unit, onChosen: () -> U
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
     val style = settings.style
     var more by rememberSaveable { mutableStateOf(false) }
-    ModalBottomSheet(
-        onDismissRequest = onClose, containerColor = palette.surface, contentColor = palette.ink,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        // Keep the page visible and unshaded, so changes can be judged live.
-        scrimColor = Color.Transparent,
-    ) {
-        // The sheet has its own window, which must follow theme changes too.
-        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        val light = !palette.isDark
-        LaunchedEffect(window, light) {
-            val bars = WindowCompat.getInsetsController(window ?: return@LaunchedEffect, window.decorView)
-            bars.isAppearanceLightStatusBars = light
-            bars.isAppearanceLightNavigationBars = light
+    // No shade over the page, so changes can be judged live.
+    BottomSheet(onClose, scrim = Color.Transparent) {
+        Stepper("Text size", "${style.textSize}", ReadingStyle.TEXT_SIZES, style.textSize) {
+            settings.choose(style.copy(textSize = it))
         }
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).padding(start = 28.dp, end = 28.dp, bottom = 20.dp),
-            Arrangement.spacedBy(20.dp),
-        ) {
-            Stepper("Text size", "${style.textSize}", ReadingStyle.TEXT_SIZES, style.textSize) {
-                settings.choose(style.copy(textSize = it))
-            }
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-                for (font in ReadingFont.entries) {
-                    val assets = LocalContext.current.assets
-                    val family = remember(font) { FontFamily(font.load(assets)) }
-                    Choice(font.label, style.font == font, palette.paper, Modifier.weight(1f), { settings.choose(style.copy(font = font)) }) {
-                        Words("Aa", Type.title.copy(fontFamily = family), Modifier.clearAndSetSemantics {})
-                    }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+            for (font in ReadingFont.entries) {
+                val assets = LocalContext.current.assets
+                val family = remember(font) { FontFamily(font.load(assets)) }
+                Choice(font.label, style.font == font, palette.paper, Modifier.weight(1f), { settings.choose(style.copy(font = font)) }) {
+                    Words("Aa", Type.title.copy(fontFamily = family), Modifier.clearAndSetSemantics {})
                 }
             }
-            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-                for (choice in ThemeChoice.entries) {
-                    val colors = paletteFor(choice)
-                    Choice(choice.name, settings.theme == choice, colors.paper, Modifier.weight(1f), { settings.choose(choice) }) {
-                        Words("Aa", Type.title, Modifier.clearAndSetSemantics {}, colors.ink)
-                    }
+        }
+        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+            for (choice in ThemeChoice.entries) {
+                val colors = paletteFor(choice)
+                Choice(choice.name, settings.theme == choice, colors.paper, Modifier.weight(1f), { settings.choose(choice) }) {
+                    Words("Aa", Type.title, Modifier.clearAndSetSemantics {}, colors.ink)
                 }
             }
-            AnimatedVisibility(more) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Stepper("Line spacing", "${style.spacing + 1}", ReadingStyle.SPACINGS, style.spacing) {
-                        settings.choose(style.copy(spacing = it))
-                    }
-                    Stepper("Margins", "${style.margins + 1}", ReadingStyle.MARGINS, style.margins) {
-                        settings.choose(style.copy(margins = it))
-                    }
-                    Toggle("Scroll instead of turning pages", style.scroll) { settings.choose(style.copy(scroll = it)) }
-                    Toggle("Keep the book's own layout", style.bookStyle) { settings.choose(style.copy(bookStyle = it)) }
+        }
+        AnimatedVisibility(more) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Stepper("Line spacing", "${style.spacing + 1}", ReadingStyle.SPACINGS, style.spacing) {
+                    settings.choose(style.copy(spacing = it))
                 }
+                Stepper("Margins", "${style.margins + 1}", ReadingStyle.MARGINS, style.margins) {
+                    settings.choose(style.copy(margins = it))
+                }
+                Toggle("Scroll instead of turning pages", style.scroll) { settings.choose(style.copy(scroll = it)) }
+                Toggle("Keep the book's own layout", style.bookStyle) { settings.choose(style.copy(bookStyle = it)) }
             }
-            Box(
-                Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .clip(CircleShape)
-                    .clickable(role = Role.Button) { more = !more }
-                    .padding(horizontal = 24.dp, vertical = 14.dp),
-            ) { Words(if (more) "Less" else "More", Type.label, color = palette.accent) }
         }
-    }
-}
-
-@Composable
-private fun Stepper(label: String, value: String, range: IntRange, current: Int, onChange: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Words(label, Type.body)
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            StepButton("$label, less", current > range.first, MinusIcon) { onChange(current - 1) }
-            Words(value, Type.label, Modifier.width(44.dp).semantics { contentDescription = "$label $value" }, align = TextAlign.Center)
-            StepButton("$label, more", current < range.last, PlusIcon) { onChange(current + 1) }
-        }
-    }
-}
-
-@Composable
-private fun StepButton(label: String, enabled: Boolean, icon: DrawScope.(Color) -> Unit, onClick: () -> Unit) {
-    val color = if (enabled) palette.ink else palette.line
-    Box(
-        Modifier
-            .size(48.dp)
-            .clip(CircleShape)
-            .background(palette.paper)
-            .clickable(enabled, role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = label },
-        Alignment.Center,
-    ) { Canvas(Modifier.size(16.dp)) { icon(color) } }
-}
-
-@Composable
-private fun Toggle(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    val knob by animateFloatAsState(if (on) 1f else 0f, tween(160), label = "toggle")
-    val colors = palette
-    Row(
-        Modifier.fillMaxWidth().height(48.dp).toggleable(on, role = Role.Switch, onValueChange = onChange),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Words(label, Type.body, Modifier.weight(1f).padding(end = 16.dp))
-        Canvas(Modifier.size(width = 46.dp, height = 28.dp)) {
-            val radius = size.height / 2
-            drawRoundRect(lerp(colors.line, colors.accent, knob), cornerRadius = CornerRadius(radius))
-            drawCircle(colors.paper, radius - 4.dp.toPx(), Offset(radius + (size.width - 2 * radius) * knob, radius))
-        }
+        TextButton(if (more) "Less" else "More", Modifier.align(Alignment.CenterHorizontally)) { more = !more }
     }
 }
 

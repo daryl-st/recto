@@ -7,44 +7,85 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.daryl_st.recto.core.Book
 import io.github.daryl_st.recto.core.BookException
+import io.github.daryl_st.recto.core.Collection
+import io.github.daryl_st.recto.core.Folder
+import io.github.daryl_st.recto.core.Opened
 import io.github.daryl_st.recto.core.Position
+import io.github.daryl_st.recto.core.ShelfBook
 import io.github.daryl_st.recto.core.Store
-import io.github.daryl_st.recto.core.StoredBook
 import java.io.File
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONException
 
-/** Books opened so far, most recent first. The database is only used on one worker. */
-class Library(private val context: Context, scope: CoroutineScope) {
+/**
+ * What is on the shelf. The database is only used on one worker; the state
+ * here is a copy for the screen, read and changed on the main thread.
+ */
+class Library(private val context: Context, private val scope: CoroutineScope) {
     private val worker = DATABASE.asCoroutineDispatcher()
-    private val covers = File(context.filesDir, "covers")
     private val store by lazy(::open)
 
-    /** Null until the database has been read. */
-    var books by mutableStateOf<List<StoredBook>?>(null)
+    /** Null until the database has been read. Most recently read first. */
+    var books by mutableStateOf<List<ShelfBook>?>(null)
         private set
+    var folders by mutableStateOf(emptyList<Folder>())
+        private set
+    var collections by mutableStateOf(emptyList<Collection>())
+        private set
+
+    /** Reading progress that [books] does not show yet. */
+    private var moved: Pair<Long, Float>? = null
 
     init {
         scope.launch { refresh() }
     }
 
-    fun coverFile(id: Long) = File(covers, "$id.jpg")
+    /** Runs [block] on the database worker. */
+    suspend fun <T> use(block: (Store) -> T): T = withContext(worker) { block(store) }
+
+    /** Changes the database, then shows the result. */
+    fun change(block: (Store) -> Unit) {
+        scope.launch {
+            try {
+                use(block)
+            } catch (e: BookException) {
+                Log.w("Recto", "could not change the library", e)
+            }
+            refresh()
+        }
+    }
+
+    suspend fun refresh() = withContext(Dispatchers.Main.immediate) {
+        try {
+            val (newBooks, newFolders, newCollections) = use { Triple(it.books(), it.folders(), it.collections()) }
+            books = newBooks
+            folders = newFolders
+            collections = newCollections
+        } catch (e: BookException) {
+            Log.w("Recto", "could not read the library", e)
+            books = books.orEmpty()
+        }
+    }
 
     /** [uri] is empty if the file cannot be opened again later. */
-    suspend fun recordOpen(book: Book, author: String, uri: String): StoredBook {
-        val entry = withContext(worker) { store.recordOpen(book, author, uri, System.currentTimeMillis()) }
-        refresh()
-        return entry
+    suspend fun recordOpen(book: Book, uri: String): Opened {
+        val opened = use { it.recordOpen(book, uri, System.currentTimeMillis()) }
+        scope.launch {
+            // Not while the shelf is still fading out.
+            delay(500)
+            refresh()
+        }
+        return opened
     }
 
     /** Safe to call on every page turn; runs even if the app is closing. */
     fun savePosition(id: Long, position: Position, progress: Float) {
-        books = books?.map { if (it.id == id) it.copy(position = position, progress = progress) else it }
+        moved = id to progress
         val now = System.currentTimeMillis()
         DATABASE.execute {
             try {
@@ -55,14 +96,21 @@ class Library(private val context: Context, scope: CoroutineScope) {
         }
     }
 
-    private suspend fun refresh() {
-        books = withContext(worker) { runCatching { store.books() }.getOrDefault(emptyList()) }
+    /** Brings [books] up to date after reading, without waiting for the database. */
+    fun settle() {
+        val (id, progress) = moved ?: return
+        moved = null
+        val list = books ?: return
+        val book = list.firstOrNull { it.id == id } ?: return
+        // The same rule as in the database.
+        val finished = if (progress >= 0.995f) true else if (progress < 0.05f) false else book.finished
+        val read = book.copy(progress = progress, finished = finished, openedAt = System.currentTimeMillis())
+        books = listOf(read) + list.filter { it.id != id }
     }
 
     private fun open(): Store {
         val file = File(context.filesDir, "library.db")
-        covers.mkdirs()
-        val store = try {
+        return try {
             Store.open(file.path)
         } catch (_: BookException.Storage) {
             // Keep the damaged database for rescue and start a new one, so
@@ -72,34 +120,6 @@ class Library(private val context: Context, scope: CoroutineScope) {
             }
             Store.open(file.path)
         }
-        importPrototype(store)
-        return store
-    }
-
-    /** The prototype kept its library in a JSON file. */
-    private fun importPrototype(store: Store) {
-        val file = File(context.filesDir, "library.json")
-        if (!file.exists()) return
-        try {
-            val array = JSONArray(file.readText())
-            for (i in 0 until array.length()) {
-                val o = array.getJSONObject(i)
-                val id = store.importBook(
-                    StoredBook(
-                        0, o.getString("uri"), o.getString("title"), o.getString("author"),
-                        Position(
-                            o.getInt("chapter").toUInt(), o.getInt("offset").toUInt(),
-                            o.getString("quote"), o.getInt("normalizer").toUInt(),
-                        ),
-                        o.getDouble("progress").toFloat(), o.getLong("openedAt"),
-                    ),
-                )
-                File(covers, "${o.getString("id")}.jpg").renameTo(coverFile(id))
-            }
-        } catch (e: JSONException) {
-            Log.w("Recto", "could not import the old library", e)
-        }
-        file.renameTo(File(context.filesDir, "library.json.imported"))
     }
 
     private companion object {

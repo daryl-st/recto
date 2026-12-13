@@ -54,7 +54,7 @@ import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun App(model: AppModel, window: Window, onPick: () -> Unit) {
+fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: () -> Unit) {
     val colors = paletteFor(model.settings.theme)
     val margins = pageMargins(model.settings.style.marginDp.dp)
     var chrome by remember(model.isReading) { mutableStateOf(false) }
@@ -80,7 +80,7 @@ fun App(model: AppModel, window: Window, onPick: () -> Unit) {
                         )
                     }
                     if (!reading) {
-                        HomeScreen(model, shared, onPick)
+                        HomeScreen(model, shared, onPickFile, onPickFolder)
                     } else {
                         // While leaving, the reader is gone; its paper shrinks back into the cover.
                         val reader = model.reader.takeIf { model.isReading }

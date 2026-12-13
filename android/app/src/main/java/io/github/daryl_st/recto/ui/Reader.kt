@@ -3,6 +3,7 @@ package io.github.daryl_st.recto.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import android.util.LruCache
 import android.util.Size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -13,13 +14,17 @@ import io.github.daryl_st.recto.core.BookInterface
 import io.github.daryl_st.recto.core.Chapter
 import io.github.daryl_st.recto.core.Position
 import io.github.daryl_st.recto.core.TocEntry
+import io.github.daryl_st.recto.layout.ImageItem
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.PageFormat
 import io.github.daryl_st.recto.layout.Typesetter
+import io.github.daryl_st.recto.layout.decodeBitmap
+import io.github.daryl_st.recto.layout.forScreen
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
@@ -52,6 +57,9 @@ class Reader(
     private val before = weights.runningFold(0L, Long::plus)
     private val imageSizes = ConcurrentHashMap<String, Size>()
     private val chapters = ConcurrentHashMap<Int, Chapter>()
+    private val pictures = object : LruCache<Triple<String, Int, Int>, Bitmap>(PICTURE_CACHE) {
+        override fun sizeOf(key: Triple<String, Int, Int>, value: Bitmap) = value.allocationByteCount
+    }
 
     private var format: PageFormat? = null
     private var typesetter: Typesetter? = null
@@ -154,10 +162,17 @@ class Reader(
         }?.title.orEmpty()
     }
 
-    suspend fun bitmap(path: String, width: Int): Bitmap? = withContext(worker) {
-        val bytes = runCatching { book.resource(path) }.getOrNull() ?: return@withContext null
-        decodeBitmap(bytes, width)
-    }
+    /** Pictures of these pages that are ready to draw. */
+    fun ready(images: List<ImageItem>): Map<ImageItem, Bitmap> =
+        images.mapNotNull { image -> pictures[image.key]?.let { image to it } }.toMap()
+
+    /** Decodes to exactly the size on the page, so drawing copies pixels. */
+    suspend fun picture(image: ImageItem): Bitmap? = pictures[image.key] ?: withContext(DECODER) {
+        val bytes = runCatching { book.resource(image.path) }.getOrNull() ?: return@withContext null
+        decodeBitmap(bytes, image.width, image.height)?.forScreen()
+    }?.also { pictures.put(image.key, it) }
+
+    private val ImageItem.key get() = Triple(path, width, height)
 
     /** Called from the first draw, to measure the time from tap to text. */
     fun onDrawn() {
@@ -347,19 +362,11 @@ class Reader(
 
     companion object {
         private const val QUOTE_LENGTH = 40
+
+        /** About four full pages on a large screen. */
+        private const val PICTURE_CACHE = 40 * 1024 * 1024
+        private val DECODER = Dispatchers.IO.limitedParallelism(2)
         private val WORKER = Executors.newSingleThreadExecutor { Thread(it, "recto-layout") }
         private val LAYOUT = WORKER.asCoroutineDispatcher()
     }
-}
-
-/** Decodes no larger than needed to fill [width] pixels. */
-fun decodeBitmap(bytes: ByteArray, width: Int): Bitmap? {
-    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
-    if (options.outWidth <= 0) return null
-    var sample = 1
-    while (options.outWidth / (sample * 2) >= width) sample *= 2
-    options.inJustDecodeBounds = false
-    options.inSampleSize = sample
-    return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) }.getOrNull()
 }

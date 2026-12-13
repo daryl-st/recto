@@ -52,6 +52,14 @@ class Settings(context: Context) {
     )
         private set
 
+    var sort by mutableStateOf(named(store.getString("sort", null), Sort.Recent))
+        private set
+
+    fun choose(sort: Sort) {
+        this.sort = sort
+        store.edit { putString("sort", sort.name) }
+    }
+
     fun choose(theme: ThemeChoice) {
         this.theme = theme
         store.edit { putString("theme", theme.name) }

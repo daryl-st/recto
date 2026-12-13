@@ -25,9 +25,21 @@ class MainActivity : ComponentActivity() {
                 uri?.let(model::open)
             }
             BackHandler(model.isReading) { model.close() }
-            App(model, window) { picker.launch(arrayOf("application/epub+zip", "text/plain")) }
-            ReportDrawnWhen { model.library.books != null }
+            val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+                tree?.let(model.scanner::add)
+            }
+            App(
+                model, window,
+                onPickFile = { picker.launch(arrayOf("application/epub+zip", "text/plain")) },
+                onPickFolder = { folderPicker.launch(null) },
+            )
+            ReportDrawnWhen { model.shelf != null }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        model.onReturn()
     }
 
     override fun onNewIntent(intent: Intent) {

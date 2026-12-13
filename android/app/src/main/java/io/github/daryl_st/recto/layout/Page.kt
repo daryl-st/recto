@@ -68,7 +68,7 @@ class Page(
     val format: PageFormat,
     private val ink: Ink,
 ) {
-    val images get() = items.filterIsInstance<ImageItem>()
+    val images = items.filterIsInstance<ImageItem>()
 
     /** Chapter offset of the line at height [y]. */
     fun offsetAt(y: Int): Int {
@@ -98,14 +98,14 @@ class Page(
     }
 
     /** Main thread only: every page of a chapter shares its paints. */
-    fun draw(canvas: Canvas, text: Int, muted: Int, accent: Int, bitmaps: Map<String, Bitmap>) {
+    fun draw(canvas: Canvas, text: Int, muted: Int, accent: Int, bitmaps: Map<ImageItem, Bitmap>) {
         ink.text = text
         ink.muted = muted
         ink.accent = accent
         for (item in items) {
             when (item) {
                 is TextItem -> drawText(canvas, item)
-                is ImageItem -> bitmaps[item.path]?.let {
+                is ImageItem -> bitmaps[item]?.let {
                     canvas.drawBitmap(
                         it, null, Rect(item.x, item.y, item.x + item.width, item.y + item.height), IMAGE_PAINT,
                     )

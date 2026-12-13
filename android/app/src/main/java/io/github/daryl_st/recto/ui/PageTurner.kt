@@ -33,6 +33,7 @@ import io.github.daryl_st.recto.layout.Page
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -128,11 +129,12 @@ fun PageTurner(
                 }
             },
     ) {
+        // Whole pixels only: between them, fine detail in pictures shimmers.
         // Bottom of the stack first. Keys let a page keep its drawing as it moves.
         for ((slot, page) in listOf(1 to next, 0 to current, -1 to previous)) {
             if (page == null) continue
             key(page) {
-                Box(Modifier.fillMaxSize().graphicsLayer { translationX = min(0f, slot * state.width + state.offset) }) {
+                Box(Modifier.fillMaxSize().graphicsLayer { translationX = min(0f, slot * state.width + state.offset).roundToInt().toFloat() }) {
                     content(page)
                 }
             }

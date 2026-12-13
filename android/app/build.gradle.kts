@@ -87,7 +87,8 @@ android {
         create("benchmark") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
-            applicationIdSuffix = ".benchmark"
+            // -Pcopy=name installs next to the real one, with its own library.
+            applicationIdSuffix = ".benchmark" + providers.gradleProperty("copy").map { ".$it" }.getOrElse("")
             matchingFallbacks += "release"
         }
     }

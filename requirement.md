@@ -222,3 +222,5 @@ D1 to D8, D10, and D11 are decided. Stage 0 starts with the Compose spike and th
 **December 12, 2026 (v0.2).** Named the app Recto. Target is ordinary phones; e-ink devices are not a target. Confirmed AGPL-3.0-or-later and distribution on Google Play and F-Droid. Strengthened saved positions, switched to layout in small runs, merged the search indexes into one rebuildable file, widened the Stage 0 spike, removed WebDAV because it needs the network permission, and recorded the folder picker limits. The interface should feel clean, warm, fast and smooth.
 
 **December 13, 2026.** Stage 1 built. Book styling uses our own small CSS engine instead of a library. Layout and reader tests run on a connected phone, because they need Android's real text engine. Results are in `docs/stage-1.md`. The low-end phone and the competitor teardown are still outstanding.
+
+**December 13, 2026.** Stage 2 built. Books are stored apart from the files they are found in, so copies are one book and a moved file keeps its place. Scanning 3,000 books through the Storage Access Framework lists them in 2 seconds, so D4 stands. Results are in `docs/stage-2.md`.

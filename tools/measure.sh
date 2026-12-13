@@ -24,10 +24,13 @@ check() { # name value budget unit
 cold=$(for _ in 1 2 3 4 5 6 7; do
     adb shell am force-stop $app
     sleep 1
-    adb shell am start -W -n $activity | awk '/TotalTime/{print $2}'
-    sleep 0.5
+    adb logcat -c
+    adb shell am start -W -n $activity >/dev/null
+    sleep 1.5
+    # "Fully drawn" means the books are visible, not just an empty window.
+    adb logcat -d | sed -nE 's/.*Fully drawn .*: \+(([0-9]+)s)?([0-9]+)ms.*/\2 \3/p' | awk '{print (NF > 1 ? $1 * 1000 + $2 : $1)}' | tail -1
 done | median)
-check "Cold start" "$cold" 300 ms
+check "Cold start to library" "$cold" 300 ms
 
 first=$(for _ in 1 2 3 4 5; do
     in_front || { echo "Recto is not in front, stopping" >&2; exit 1; }

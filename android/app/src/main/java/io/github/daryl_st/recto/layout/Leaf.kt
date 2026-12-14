@@ -81,9 +81,9 @@ class Leaf(
         else -> false
     }
 
-    override fun linkAt(x: Float, y: Float): String? {
+    override fun linkAt(x: Float, y: Float): Link? {
         fun distance(link: PageLink) =
             max(0f, max(link.left - x, x - link.right)) + max(0f, max(link.top - y, y - link.bottom))
-        return links.minByOrNull(::distance)?.takeIf { distance(it) <= abs(width) / 100 }?.target
+        return links.minByOrNull(::distance)?.takeIf { distance(it) <= abs(width) / 100 }?.let { Link(it.target) }
     }
 }

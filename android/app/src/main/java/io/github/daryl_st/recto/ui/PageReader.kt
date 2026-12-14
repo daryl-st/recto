@@ -25,6 +25,7 @@ import io.github.daryl_st.recto.core.Position
 import io.github.daryl_st.recto.core.TocEntry
 import io.github.daryl_st.recto.core.Viewport
 import io.github.daryl_st.recto.layout.Leaf
+import io.github.daryl_st.recto.layout.Link
 import io.github.daryl_st.recto.layout.Stretch
 import io.github.daryl_st.recto.layout.decodeBitmap
 import io.github.daryl_st.recto.layout.forScreen
@@ -98,6 +99,8 @@ class PageReader(
     var jumps by mutableIntStateOf(0)
         private set
     override var origin by mutableStateOf<Position?>(null)
+        private set
+    override var isAway by mutableStateOf(false)
         private set
     private var turns = 0
     private var isVisiting = false
@@ -305,16 +308,20 @@ class PageReader(
         current = page
         turns++
         isVisiting = false
+        if (turns > Reader.PASSING) isAway = false
         if (turns > LEFT_BEHIND) origin = null
         moved()
     }
 
     override fun open(entry: TocEntry) = jump(entry.chapter.toInt())
 
-    override fun follow(link: String) {
+    override fun follow(link: Link) {
         // The book may be busy drawing a page, which must not hold up the main thread.
         scope.launch {
-            attempt(WORKER) { book.resolveLink(link) }?.takeIf { !isClosed }?.let { jump(it.chapter.toInt()) }
+            attempt(WORKER) { book.resolveLink(link.target) }?.takeIf { !isClosed }?.let {
+                jump(it.chapter.toInt())
+                isAway = true
+            }
         }
     }
 
@@ -329,6 +336,7 @@ class PageReader(
     override fun goBack() {
         val target = origin ?: return
         origin = null
+        isAway = false
         turns = 0
         isVisiting = false
         current = target.chapter.toInt()
@@ -348,6 +356,7 @@ class PageReader(
     }
 
     private fun depart() {
+        isAway = false
         if (origin == null || turns >= SETTLED) origin = position
         turns = 0
     }

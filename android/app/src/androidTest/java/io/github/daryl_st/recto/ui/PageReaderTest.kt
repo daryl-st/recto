@@ -42,6 +42,7 @@ class PageReaderTest {
         override fun info() = BookInfo(
             "T", emptyList(), null, null, null, listOf(TocEntry("Part 2", 0u, 5u, null)), pages.map { 1uL }, Pages(true),
         )
+        override fun note(link: String, label: String) = null
         override fun resolveLink(link: String) = LinkTarget(2u, null)
         override fun fingerprint() = "f"
         override fun chapter(index: UInt): Chapter = Chapter(emptyList(), emptyList(), 0u)

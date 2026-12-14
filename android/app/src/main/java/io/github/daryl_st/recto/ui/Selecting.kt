@@ -19,7 +19,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,10 +42,12 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import io.github.daryl_st.recto.core.Definition
 import io.github.daryl_st.recto.layout.Sheet
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
 
 /** Selected text, as chapter offsets. [editing] is the id of the highlight it belongs to, or 0. */
 data class Selection(val chapter: Int, val start: Int, val end: Int, val editing: Long = 0)
@@ -211,6 +216,9 @@ fun SelectionLayer(
     /** Space at the top and bottom that has no text. */
     edge: Float,
     marks: Marks?,
+    /** Looks up the selected text. */
+    define: suspend (Selection) -> List<Definition>,
+    onDefine: (List<Definition>) -> Unit,
     onNote: (Selection) -> Unit,
     onCopy: (Selection) -> Unit,
     onSearch: (Selection) -> Unit,
@@ -220,6 +228,12 @@ fun SelectionLayer(
     LaunchedEffect(isHeld) { if (isHeld) state.followEdges(height, edge) }
     Handle(state, isStart = true) { marks?.resized(state) }
     Handle(state, isStart = false) { marks?.resized(state) }
+    var meaning by remember(state) { mutableStateOf<Pair<Selection, List<Definition>>?>(null) }
+    val search by rememberUpdatedState(define)
+    // Starts while the finger is still down, so that the menu appears complete.
+    LaunchedEffect(state) {
+        snapshotFlow { state.selection }.collectLatest { chosen -> meaning = chosen?.let { it to search(it) } }
+    }
     if (isHeld) return
     val selection = state.selection ?: return
     val gap = with(LocalDensity.current) { 10.dp.toPx() }
@@ -251,6 +265,7 @@ fun SelectionLayer(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val old = marks?.all?.firstOrNull { it.id == selection.editing }
+        meaning?.takeIf { it.first == selection }?.let { (_, found) -> FirstMeaning(found) { onDefine(found) } }
         Row(verticalAlignment = Alignment.CenterVertically) {
             palette.markers.forEachIndexed { index, marker ->
                 val isChosen = old?.color?.toInt() == index

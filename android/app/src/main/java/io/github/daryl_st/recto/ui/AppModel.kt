@@ -25,6 +25,7 @@ import io.github.daryl_st.recto.data.Arranger
 import io.github.daryl_st.recto.data.BookFiles
 import io.github.daryl_st.recto.data.Covers
 import io.github.daryl_st.recto.data.Library
+import io.github.daryl_st.recto.data.Lookup
 import io.github.daryl_st.recto.data.Scanner
 import io.github.daryl_st.recto.data.Search
 import io.github.daryl_st.recto.data.Settings
@@ -56,6 +57,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val files = BookFiles(application, library)
     private val search = Search(application, library, files, scanner.paused, viewModelScope)
     private val arranger = Arranger()
+
+    val lookup = Lookup(application)
 
     /** Kept here, so the results are still there after looking into a book. */
     val finder = LibraryFinder(library, search, viewModelScope)

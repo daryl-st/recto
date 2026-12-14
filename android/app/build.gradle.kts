@@ -104,6 +104,11 @@ android {
         compose = true
     }
 
+    androidResources {
+        // Already compressed, in parts that are read in place.
+        noCompress += "dict"
+    }
+
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }

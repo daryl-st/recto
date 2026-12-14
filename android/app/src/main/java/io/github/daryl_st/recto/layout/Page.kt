@@ -76,6 +76,14 @@ class Page(
 ) : Sheet {
     val images = items.filterIsInstance<ImageItem>()
 
+    /** Where the last thing on the page ends. */
+    val bottom get() = when (val last = items.lastOrNull()) {
+        is TextItem -> last.y + last.height
+        is ImageItem -> last.y + last.height
+        is RuleItem -> last.y + 2
+        null -> 0
+    }
+
     /** Chapter offset of the line at height [y]. */
     fun offsetAt(y: Int): Int {
         val item = items.filterIsInstance<TextItem>().lastOrNull { it.y <= y } ?: return start
@@ -134,7 +142,7 @@ class Page(
     private fun wordNear(item: TextItem, offset: Int): IntRange? =
         wordIn(item.layout.text, offset, format.locale)?.let { it.first + item.blockStart..it.last + item.blockStart }
 
-    override fun linkAt(x: Float, y: Float): String? {
+    override fun linkAt(x: Float, y: Float): Link? {
         val item = items.firstOrNull { it is TextItem && y >= it.y && y < it.y + it.height } as? TextItem ?: return null
         val text = item.layout.text as? android.text.Spanned ?: return null
         // Footnote marks are tiny, so accept touches a little to either side.
@@ -145,9 +153,14 @@ class Page(
                 item.addAreas(text.getSpanStart(span), text.getSpanEnd(span), area)
                 area.any { x >= it.left - 25 && x <= it.right + 25 && y >= it.top - 25 && y <= it.bottom + 25 }
             }
-            if (link != null) return link.target
+            if (link != null) return Link(link.target, text.substring(text.getSpanStart(link), text.getSpanEnd(link)))
         }
         return null
+    }
+
+    /** The picture at a point, unless it is only an ornament. */
+    fun pictureAt(x: Float, y: Float): ImageItem? = images.firstOrNull {
+        x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height && minOf(it.width, it.height) > 64 * format.density
     }
 
     /** What a screen reader speaks. */

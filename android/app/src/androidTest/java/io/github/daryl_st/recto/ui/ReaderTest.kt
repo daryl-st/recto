@@ -13,9 +13,11 @@ import io.github.daryl_st.recto.core.Chapter
 import io.github.daryl_st.recto.core.Drawing
 import io.github.daryl_st.recto.core.Found
 import io.github.daryl_st.recto.core.LinkTarget
+import io.github.daryl_st.recto.core.Note
 import io.github.daryl_st.recto.core.PageLink
 import io.github.daryl_st.recto.core.Position
 import io.github.daryl_st.recto.core.Viewport
+import io.github.daryl_st.recto.layout.Link
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.PageFormat
 import java.util.Locale
@@ -53,6 +55,12 @@ class ReaderTest {
 
         override fun info() = BookInfo("T", emptyList(), "en", null, null, emptyList(), sizes.map { 100uL }, null)
         override fun relocate(position: Position) = 777u
+        override fun note(link: String, label: String): Note? {
+            if (label != "1") return null
+            val text = chapter(2u)
+            return Note(2u, Chapter(text.blocks.subList(3, 5), emptyList(), text.length))
+        }
+
         override fun resolveLink(link: String) = LinkTarget(2u, link)
         override fun fingerprint() = "f"
         override fun find(text: String, chapters: List<UInt>, limit: UInt) = Found(emptyList(), 0u)
@@ -168,7 +176,7 @@ class ReaderTest {
     fun jumpsAndSeeks() = runTest {
         val reader = reader(FakeBook(30, 30, 30))
         val anchor = FakeBook(30, 30, 30).chapter(2u).anchors[12]
-        reader.follow(anchor.id)
+        reader.follow(Link(anchor.id, "there"))
         advanceUntilIdle()
         assertEquals(2u to anchor.offset, reader.position.let { it.chapter to it.offset })
         reader.seek(0.5f)
@@ -179,6 +187,39 @@ class ReaderTest {
         advanceUntilIdle()
         assertEquals(1f, reader.progress())
         assertFalse(reader.turn(1))
+    }
+
+    @Test
+    fun linksLeadBack() = runTest {
+        val reader = reader(FakeBook(30, 30, 30), offset = 1500)
+        val start = reader.position
+        reader.follow(Link("p0", "there"))
+        advanceUntilIdle()
+        assertTrue(reader.isAway && reader.position.chapter == 2u)
+        reader.goBack()
+        advanceUntilIdle()
+        assertFalse(reader.isAway)
+        assertEquals(start.chapter to start.offset, reader.position.let { it.chapter to it.offset })
+        // Reading on there ends the visit.
+        reader.follow(Link("p0", "there"))
+        advanceUntilIdle()
+        repeat(3) { assertTrue(reader.turn(1)) }
+        assertFalse(reader.isAway)
+        assertNotNull(reader.origin)
+    }
+
+    @Test
+    fun footnotesOpenOverThePage() = runTest {
+        val reader = reader(FakeBook(30, 30, 30), offset = 1500)
+        val page = reader.current
+        reader.follow(Link("note", "1"))
+        advanceUntilIdle()
+        val note = reader.note!!
+        assertTrue(page === reader.current && reader.origin == null)
+        assertTrue(note.tiles.first().text.startsWith("Chapter 2 paragraph 3"))
+        assertTrue(note.tiles.last().text.contains("paragraph 4"))
+        reader.closeNote()
+        assertNull(reader.note)
     }
 
     @Test

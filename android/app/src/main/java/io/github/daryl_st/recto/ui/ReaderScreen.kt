@@ -3,12 +3,14 @@ package io.github.daryl_st.recto.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -27,6 +29,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -81,9 +84,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import io.github.daryl_st.recto.core.Definition
+import io.github.daryl_st.recto.data.Lookup
 import io.github.daryl_st.recto.data.ReadingStyle
 import io.github.daryl_st.recto.data.Settings
 import io.github.daryl_st.recto.data.ThemeChoice
+import io.github.daryl_st.recto.layout.ImageItem
 import io.github.daryl_st.recto.layout.Mark
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.ReadingFont
@@ -94,7 +100,13 @@ import kotlinx.coroutines.flow.filter
 private enum class Sheet { Contents, Appearance }
 
 /** What was found or selected on the reading page. */
-class Surface(val marks: Marks?, val finder: BookFinder?, val selecting: Selecting)
+class Surface(
+    val marks: Marks?,
+    val finder: BookFinder?,
+    val selecting: Selecting,
+    /** Shows a picture on the whole screen. */
+    val onPicture: (ImageItem) -> Unit = {},
+)
 
 /** [margins] surround the text; the same values produced the page layout. */
 @Composable
@@ -102,6 +114,7 @@ fun ReaderScreen(
     open: OpenBook?,
     marks: Marks?,
     finder: BookFinder?,
+    lookup: Lookup,
     settings: Settings,
     margins: PaddingValues,
     chrome: Boolean,
@@ -116,11 +129,14 @@ fun ReaderScreen(
     val reader = open as? Reader
     val fixed = open as? PageReader
     val selecting = remember(open) { Selecting() }
-    val surface = Surface(marks, finder, selecting)
+    var picture by remember(open) { mutableStateOf<ImageItem?>(null) }
+    var defining by remember(open) { mutableStateOf<List<Definition>?>(null) }
+    val surface = Surface(marks, finder, selecting) { picture = it }
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     // A new layout moves the text away from under the handles.
     LaunchedEffect(reader?.current?.format, settings.scrollsPages) { selecting.clear() }
+    BackHandler(open?.isAway == true) { open?.goBack() }
     BackHandler(selecting.isActive) { selecting.clear() }
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
@@ -153,7 +169,12 @@ fun ReaderScreen(
                 },
                 onTap = { position -> reader.current?.let { touch(Shown(it, Offset(left, top)), position, reader, surface, chrome) } == true },
                 onMiddleTap = { onChrome(!chrome) },
-                gestures = Modifier.selecting(selecting, haptics) { onChrome(false) },
+                gestures = Modifier
+                    .pinching { point ->
+                        val image = reader.current?.pictureAt(point.x - left, point.y - top)
+                        image?.let { picture = it } != null
+                    }
+                    .selecting(selecting, haptics) { onChrome(false) },
             ) { PageView(it, reader, surface, margins, isCurrent = it === page) }
         } else if (open?.failed == true) {
             Words(
@@ -165,6 +186,10 @@ fun ReaderScreen(
             val height = LocalWindowInfo.current.containerSize.height.toFloat()
             SelectionLayer(
                 selecting, height, with(density) { (margins.calculateTopPadding() - 8.dp).toPx() }, marks,
+                define = {
+                    if (Lookup.suits(open.info.language)) lookup.find(open.text(it.chapter, it.start, it.end)) else emptyList()
+                },
+                onDefine = { defining = it },
                 onNote = { noting = it },
                 onCopy = {
                     clipboard.setPrimaryClip(ClipData.newPlainText("", open.text(it.chapter, it.start, it.end)))
@@ -177,9 +202,13 @@ fun ReaderScreen(
                 },
             )
         }
-        if (finder != null && !chrome && !selecting.isActive) {
-            FoundBar(finder, Modifier.align(Alignment.BottomCenter).padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM + 8.dp)) {
-                isSearching = true
+        if (!chrome && !selecting.isActive) {
+            val place = Modifier.align(Alignment.BottomCenter).padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM + 8.dp)
+            val origin = open?.origin
+            if (open?.isAway == true && origin != null) {
+                ReturnBar("Back to ${open.label(origin)}", place, open::goBack)
+            } else if (finder != null) {
+                FoundBar(finder, place) { isSearching = true }
             }
         }
 
@@ -228,6 +257,11 @@ fun ReaderScreen(
             }
         }
     }
+    AnimatedContent(picture, transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(140)) }, label = "picture") { image ->
+        if (image != null && reader != null) PictureView(image, reader) { picture = null }
+    }
+    reader?.note?.let { FootnoteSheet(it, reader, marks, margins) }
+    defining?.let { DefinitionSheet(it, lookup) { defining = null } }
     if (open != null && finder != null) {
         AnimatedVisibility(isSearching, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
             BookSearch(finder, open, results, onClose = { isSearching = false }) {
@@ -268,6 +302,16 @@ fun touch(shown: Shown, position: Offset, reader: OpenBook, surface: Surface, ch
     page.linkAt(point.x, point.y)?.let {
         reader.follow(it)
         return true
+    }
+    if (page is Page) {
+        val picture = page.pictureAt(point.x, point.y)
+        // The sides turn pages, and a picture that fills the page leaves the
+        // middle for the toolbars. Two fingers open it anywhere.
+        val isMiddle = point.x > page.format.width * 0.25f && point.x < page.format.width * 0.75f
+        if (picture != null && (isMiddle || page.format.continuous) && picture.height < page.format.height * 0.7f) {
+            surface.onPicture(picture)
+            return true
+        }
     }
     val offset = page.offsetNear(point.x, point.y) ?: return false
     // The nearest offset may be the one after the letter that was touched.
@@ -321,7 +365,7 @@ private fun PageView(page: Page, reader: Reader, surface: Surface, margins: Padd
 }
 
 @Composable
-private fun PageContent(page: Page, reader: Reader, surface: Surface, modifier: Modifier) {
+fun PageContent(page: Page, reader: Reader, surface: Surface, modifier: Modifier) {
     val colors = palette
     val marks = marksOn(page, surface)
     var bitmaps by remember(page) { mutableStateOf(reader.ready(page.images)) }
@@ -370,6 +414,25 @@ fun marksOn(page: io.github.daryl_st.recto.layout.Sheet, surface: Surface): List
             }
             selection?.let { add(Mark(page.areas(it.start, it.end), colors.accent.copy(alpha = 0.28f).toArgb())) }
         }
+    }
+}
+
+/** Leads back after a link, until reading goes on. */
+@Composable
+private fun ReturnBar(text: String, modifier: Modifier, onBack: () -> Unit) {
+    Row(
+        modifier
+            .clip(CircleShape)
+            .background(palette.surface)
+            .border(1.dp, palette.line, CircleShape)
+            .clickable(role = Role.Button, onClick = onBack)
+            .heightIn(min = 48.dp)
+            .padding(start = 16.dp, end = 20.dp),
+        Arrangement.spacedBy(10.dp), Alignment.CenterVertically,
+    ) {
+        val ink = palette.ink
+        Canvas(Modifier.size(18.dp)) { BackIcon(ink) }
+        Words(text, Type.label)
     }
 }
 
@@ -449,6 +512,11 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
                         val shown = viewport.visible().lastOrNull { it.origin.y <= position.y }
                         if (shown == null || !touch(shown, position, reader, latestSurface, isChrome)) onChrome(!isChrome)
                     }
+                }
+                .pinching { point ->
+                    val shown = viewport.visible().lastOrNull { it.origin.y <= point.y }
+                    val image = shown?.let { (it.page as Page).pictureAt(point.x - it.origin.x, point.y - it.origin.y) }
+                    image?.let(latestSurface.onPicture) != null
                 }
                 .selecting(surface.selecting, haptics) { onChrome(false) },
         ) {

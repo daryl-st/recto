@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
@@ -53,6 +54,7 @@ fun BottomSheet(
     onClose: () -> Unit,
     scrim: Color = BottomSheetDefaults.ScrimColor,
     spacing: Arrangement.Vertical = Arrangement.spacedBy(20.dp),
+    side: Dp = 28.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     ModalBottomSheet(
@@ -68,7 +70,7 @@ fun BottomSheet(
             bars.isAppearanceLightNavigationBars = light
         }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 28.dp, end = 28.dp, bottom = 20.dp),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = side, end = side, bottom = 20.dp),
             spacing, content = content,
         )
     }

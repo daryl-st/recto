@@ -16,11 +16,13 @@ import io.github.daryl_st.recto.core.Chapter
 import io.github.daryl_st.recto.core.Position
 import io.github.daryl_st.recto.core.TocEntry
 import io.github.daryl_st.recto.layout.ImageItem
+import io.github.daryl_st.recto.layout.Link
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.PageFormat
 import io.github.daryl_st.recto.layout.Stretch
 import io.github.daryl_st.recto.layout.Typesetter
 import io.github.daryl_st.recto.layout.decodeBitmap
+import io.github.daryl_st.recto.layout.decodeLarge
 import io.github.daryl_st.recto.layout.forScreen
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -87,6 +89,13 @@ class Reader(
 
     /** Where reading stopped for a jump elsewhere, to return to. */
     override var origin by mutableStateOf<Position?>(null)
+        private set
+
+    override var isAway by mutableStateOf(false)
+        private set
+
+    /** The footnote shown over the page. */
+    var note by mutableStateOf<Footnote?>(null)
         private set
 
     /** Pages turned since the last jump, or since opening. */
@@ -162,8 +171,31 @@ class Reader(
 
     override fun open(entry: TocEntry) = jump(entry.chapter.toInt(), entry.anchor)
 
-    override fun follow(link: String) {
-        book.resolveLink(link)?.let { jump(it.chapter.toInt(), it.anchor) }
+    /** Shows a footnote over the page, and goes anywhere else. */
+    override fun follow(link: Link) {
+        val format = format ?: return
+        scope.launch {
+            val found = withContext(worker) {
+                runCatching { book.note(link.target, link.label) }.getOrNull()?.let { note ->
+                    val small = format.copy(textSize = format.textSize * 0.94f, continuous = true)
+                    val start = note.text.blocks.first().start.toInt()
+                    Typesetter(small, ::imageSize).pages(note.chapter.toInt(), note.text, start).toList()
+                }
+            }
+            if (found.isNullOrEmpty()) visit(link) else note = Footnote(link, found)
+        }
+    }
+
+    /** Goes where a link leads, even if that is a footnote. */
+    fun visit(link: Link) {
+        scope.launch {
+            val target = withContext(worker) { runCatching { book.resolveLink(link.target) }.getOrNull() } ?: return@launch
+            jump(target.chapter.toInt(), target.anchor, isLink = true)
+        }
+    }
+
+    fun closeNote() {
+        note = null
     }
 
     /** Shows a place, with some of the text before it. */
@@ -185,6 +217,7 @@ class Reader(
     override fun goBack() {
         val target = origin ?: return
         origin = null
+        isAway = false
         turns = 0
         isVisiting = false
         outdated = target.isOutdated
@@ -203,6 +236,7 @@ class Reader(
 
     /** Called before a jump. Several in a row lead back to the first place. */
     private fun depart() {
+        isAway = false
         if (origin == null || turns >= SETTLED) origin = position
         turns = 0
     }
@@ -210,6 +244,7 @@ class Reader(
     private fun onTurned() {
         turns++
         isVisiting = false
+        if (turns > PASSING) isAway = false
         // Someone who reads on has moved there for good.
         if (turns > LEFT_BEHIND) origin = null
     }
@@ -290,6 +325,11 @@ class Reader(
         decodeBitmap(bytes, image.width, image.height)?.forScreen()
     }?.also { pictures.put(image.key, it) }
 
+    /** As detailed as the book has it, for a closer look. Not kept. */
+    suspend fun largePicture(image: ImageItem): Bitmap? = withContext(DECODER) {
+        runCatching { book.resource(image.path) }.getOrNull()?.let(::decodeLarge)?.forScreen()
+    }
+
     private val ImageItem.key get() = Triple(path, width, height)
 
     /** Called from the first draw, to measure the time from tap to text. */
@@ -305,9 +345,10 @@ class Reader(
         (book as? AutoCloseable)?.let { WORKER.execute(it::close) }
     }
 
-    private fun jump(chapter: Int, anchor: String?) {
+    private fun jump(chapter: Int, anchor: String?, isLink: Boolean = false) {
         if (chapter !in weights.indices) return
         depart()
+        isAway = isLink
         isVisiting = false
         if (anchor == null) return show(at(chapter, 0))
         scope.launch {
@@ -497,6 +538,9 @@ class Reader(
         /** Turns after which a place counts as being read. */
         private const val SETTLED = 4
         private const val LEFT_BEHIND = 20
+
+        /** Turns after which a followed link was no short visit. */
+        const val PASSING = 2
 
         /** About four full pages on a large screen. */
         private const val PICTURE_CACHE = 40 * 1024 * 1024

@@ -2,6 +2,9 @@ package io.github.daryl_st.recto.layout
 
 import android.graphics.RectF
 
+/** Where a link leads, and its text, if known. */
+data class Link(val target: String, val label: String = "")
+
 /** A stretch of a book: chapter offsets [start, end). */
 interface Stretch {
     val chapter: Int
@@ -30,6 +33,5 @@ interface Sheet : Stretch {
 
     fun isRightToLeftAt(offset: Int): Boolean
 
-    /** The target of a link at a point. */
-    fun linkAt(x: Float, y: Float): String?
+    fun linkAt(x: Float, y: Float): Link?
 }

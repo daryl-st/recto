@@ -89,7 +89,7 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
                         Box(shared(model.openId).fillMaxSize()) {
                             val export = rememberExport(model, model.openId, model.reader?.info?.title.orEmpty())
                             ReaderScreen(
-                                reader, model.marks, model.bookFinder, model.settings, margins, chrome, { chrome = it }, model::close, export,
+                                reader, model.marks, model.bookFinder, model.lookup, model.settings, margins, chrome, { chrome = it }, model::close, export,
                             )
                         }
                     }

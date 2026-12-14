@@ -61,8 +61,8 @@ class LeafTest {
     @Test
     fun touchesLinks() {
         val page = leaf("a", listOf(PageLink(10f, 10f, 50f, 20f, "#page=2"), PageLink(60f, 10f, 90f, 20f, "#page=3")))
-        assertEquals("#page=2", page.linkAt(30f, 15f))
-        assertEquals("#page=3", page.linkAt(58f, 15f))
+        assertEquals("#page=2", page.linkAt(30f, 15f)?.target)
+        assertEquals("#page=3", page.linkAt(58f, 15f)?.target)
         assertNull(page.linkAt(300f, 300f))
     }
 }

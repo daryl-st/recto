@@ -188,7 +188,7 @@ class Zoom(private val view: IntSize, private val limit: Float) {
  * themselves see the touch. With [isFree], one finger is only followed
  * sideways and never kept from the content, which scrolls by itself.
  */
-private fun Modifier.zooming(zoom: Zoom, scope: CoroutineScope, isFree: Boolean, isBusy: () -> Boolean) = pointerInput(zoom) {
+fun Modifier.zooming(zoom: Zoom, scope: CoroutineScope, isFree: Boolean, isBusy: () -> Boolean) = pointerInput(zoom) {
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         zoom.stop()
@@ -241,7 +241,7 @@ private fun Modifier.zooming(zoom: Zoom, scope: CoroutineScope, isFree: Boolean,
 }
 
 /** Two taps in the middle enlarge; only there does a single one wait for the second. */
-private class MiddleTap(private val scope: CoroutineScope, private val onSingle: () -> Unit, private val onDouble: (Offset) -> Unit) {
+class MiddleTap(private val scope: CoroutineScope, private val onSingle: () -> Unit, private val onDouble: (Offset) -> Unit) {
     private var waiting: Job? = null
 
     fun tap(point: Offset) {

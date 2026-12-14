@@ -66,6 +66,8 @@ android {
     ndkVersion = ndk
 
     defaultConfig {
+        // Libraries bring code for processors that the core is not built for.
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         applicationId = "io.github.daryl_st.recto"
         minSdk = 29
         targetSdk = 36

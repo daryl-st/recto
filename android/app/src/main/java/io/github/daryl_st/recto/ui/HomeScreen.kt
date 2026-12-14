@@ -161,7 +161,7 @@ private fun Empty(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> U
         Words(
             when {
                 status != null -> "$status…"
-                folder != null -> "There are no EPUB or TXT books in ${folder.name} yet."
+                folder != null -> "There are no books in ${folder.name} yet."
                 else -> "Choose the folder where you keep your books.\nThey stay where they are."
             },
             Type.body, color = palette.muted, align = TextAlign.Center,

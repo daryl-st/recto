@@ -52,8 +52,30 @@ class Settings(context: Context) {
     )
         private set
 
+    /** Fixed pages scroll instead of turning. Separate, as people read comics and novels differently. */
+    var scrollsPages by mutableStateOf(store.getBoolean("scrollsPages", false))
+        private set
+
+    /** PDF pages take the colors of the theme. */
+    var tintsPages by mutableStateOf(store.getBoolean("tintsPages", true))
+        private set
+
     var sort by mutableStateOf(named(store.getString("sort", null), Sort.Recent))
         private set
+
+    fun choosePages(scroll: Boolean = scrollsPages, tint: Boolean = tintsPages) {
+        scrollsPages = scroll
+        tintsPages = tint
+        store.edit {
+            putBoolean("scrollsPages", scroll)
+            putBoolean("tintsPages", tint)
+        }
+    }
+
+    /** What was chosen for a comic, as many do not say that they are read from right to left. */
+    fun isRightToLeft(fingerprint: String, default: Boolean) = store.getBoolean("rightToLeft $fingerprint", default)
+
+    fun chooseDirection(fingerprint: String, rightToLeft: Boolean) = store.edit { putBoolean("rightToLeft $fingerprint", rightToLeft) }
 
     fun choose(sort: Sort) {
         this.sort = sort

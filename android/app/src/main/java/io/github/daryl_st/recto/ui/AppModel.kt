@@ -16,6 +16,7 @@ import io.github.daryl_st.recto.core.Book
 import io.github.daryl_st.recto.core.BookException
 import io.github.daryl_st.recto.core.BookInfo
 import io.github.daryl_st.recto.core.MarkedBook
+import io.github.daryl_st.recto.core.Position
 import io.github.daryl_st.recto.core.ShelfBook
 import io.github.daryl_st.recto.core.Store
 import io.github.daryl_st.recto.core.markdown
@@ -81,7 +82,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** The book on screen, or 0 while it is not known yet. */
     var openId by mutableLongStateOf(0)
         private set
-    var reader by mutableStateOf<Reader?>(null)
+    var reader by mutableStateOf<OpenBook?>(null)
         private set
     var marks by mutableStateOf<Marks?>(null)
         private set
@@ -124,7 +125,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun updateFormat(value: PageFormat) {
         format = value
-        reader?.let { it.setFormat(value.inLanguageOf(it.info)) }
+        (reader as? Reader)?.let { it.setFormat(value.inLanguageOf(it.info)) }
     }
 
     /** Optionally at a [place] instead of where reading stopped, with [found] marked. */
@@ -160,10 +161,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 val opened = book ?: return@launch
                 val entry = library.recordOpen(opened, if (lasting) address.toString() else "")
                 openId = entry.id
-                val reader = Reader(opened, info, entry.position, normalizerVersion(), viewModelScope, started, goal = place) { position, progress ->
-                    library.savePosition(entry.id, position, progress)
+                val onMoved = { position: Position, progress: Float -> library.savePosition(entry.id, position, progress) }
+                val pages = info.pages
+                val reader = if (pages != null) {
+                    val key = opened.fingerprint()
+                    PageReader(
+                        opened, info, entry.position, normalizerVersion(), viewModelScope, started, place,
+                        settings.isRightToLeft(key, pages.rightToLeft), { settings.chooseDirection(key, it) }, onMoved,
+                    )
+                } else {
+                    Reader(opened, info, entry.position, normalizerVersion(), viewModelScope, started, goal = place, onMoved = onMoved).also { reader ->
+                        format?.let { reader.setFormat(it.inLanguageOf(info)) }
+                    }
                 }
-                format?.let { reader.setFormat(it.inLanguageOf(info)) }
                 book = null
                 this@AppModel.reader = reader
                 marks = Marks(library, entry.id, opened, reader, viewModelScope, ::remove, ::storageFailed)
@@ -271,6 +281,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private fun reason(error: Exception) = when (error) {
         is BookException.Protected -> "This book is protected by DRM, so Recto can't open it."
+        is BookException.Password -> "This file needs a password, and Recto can't open those yet."
         is BookException.Unsupported -> "Recto can't read this kind of file yet."
         is BookException.Malformed -> "This book is damaged and can't be opened."
         is BookException.Storage -> "Recto can't save to your library. Your phone may be out of space."

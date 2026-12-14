@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -86,18 +87,19 @@ import io.github.daryl_st.recto.data.ThemeChoice
 import io.github.daryl_st.recto.layout.Mark
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.ReadingFont
+import io.github.daryl_st.recto.layout.Stretch
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 
 private enum class Sheet { Contents, Appearance }
 
 /** What was found or selected on the reading page. */
-private class Surface(val marks: Marks?, val finder: BookFinder?, val selecting: Selecting)
+class Surface(val marks: Marks?, val finder: BookFinder?, val selecting: Selecting)
 
 /** [margins] surround the text; the same values produced the page layout. */
 @Composable
 fun ReaderScreen(
-    reader: Reader?,
+    open: OpenBook?,
     marks: Marks?,
     finder: BookFinder?,
     settings: Settings,
@@ -111,18 +113,23 @@ fun ReaderScreen(
     var isSearching by remember { mutableStateOf(false) }
     var noting by remember { mutableStateOf<Selection?>(null) }
     val results = rememberLazyListState()
-    val selecting = remember(reader) { Selecting() }
+    val reader = open as? Reader
+    val fixed = open as? PageReader
+    val selecting = remember(open) { Selecting() }
     val surface = Surface(marks, finder, selecting)
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     // A new layout moves the text away from under the handles.
-    LaunchedEffect(reader?.current?.format) { selecting.clear() }
+    LaunchedEffect(reader?.current?.format, settings.scrollsPages) { selecting.clear() }
     BackHandler(selecting.isActive) { selecting.clear() }
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     Box(Modifier.fillMaxSize().background(palette.paper)) {
         val page = reader?.current
-        if (reader != null && page?.format?.continuous == true) {
+        val here = open?.here
+        if (fixed != null && !fixed.failed) {
+            PagesView(fixed, surface, settings, margins, chrome, onChrome)
+        } else if (reader != null && page?.format?.continuous == true) {
             ScrollView(reader, surface, margins, chrome, onChrome)
         } else if (reader != null && page != null) {
             val left = with(density) { margins.calculateStartPadding(direction).toPx() }
@@ -144,27 +151,27 @@ fun ReaderScreen(
                     onChrome(false)
                     reader.turn(it)
                 },
-                onTap = { position -> reader.current?.let { touch(it, position - Offset(left, top), reader, surface, chrome) } == true },
+                onTap = { position -> reader.current?.let { touch(Shown(it, Offset(left, top)), position, reader, surface, chrome) } == true },
                 onMiddleTap = { onChrome(!chrome) },
                 gestures = Modifier.selecting(selecting, haptics) { onChrome(false) },
             ) { PageView(it, reader, surface, margins, isCurrent = it === page) }
-        } else if (reader?.failed == true) {
+        } else if (open?.failed == true) {
             Words(
                 "There is nothing to read in this book.", Type.body, Modifier.align(Alignment.Center), palette.muted,
             )
         }
 
-        if (page != null) {
-            val height = with(density) { margins.calculateTopPadding().toPx() + page.format.height + margins.calculateBottomPadding().toPx() }
+        if (open != null && here != null) {
+            val height = LocalWindowInfo.current.containerSize.height.toFloat()
             SelectionLayer(
                 selecting, height, with(density) { (margins.calculateTopPadding() - 8.dp).toPx() }, marks,
                 onNote = { noting = it },
                 onCopy = {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("", reader.text(it.chapter, it.start, it.end)))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("", open.text(it.chapter, it.start, it.end)))
                     selecting.clear()
                 },
                 onSearch = {
-                    finder?.look(reader.text(it.chapter, it.start, it.end).lineSequence().first().take(100))
+                    finder?.look(open.text(it.chapter, it.start, it.end).lineSequence().first().take(100))
                     selecting.clear()
                     isSearching = true
                 },
@@ -177,7 +184,7 @@ fun ReaderScreen(
         }
 
         AnimatedVisibility(
-            chrome || reader?.failed == true, Modifier.align(Alignment.TopCenter),
+            chrome || open?.failed == true, Modifier.align(Alignment.TopCenter),
             enter = fadeIn(tween(160)) + slideInVertically(tween(220)) { -it / 4 },
             exit = fadeOut(tween(120)) + slideOutVertically(tween(180)) { -it / 4 },
         ) {
@@ -191,14 +198,14 @@ fun ReaderScreen(
             ) {
                 IconButton("Back to library", onClick = onBack, draw = BackIcon)
                 Words(
-                    reader?.info?.title.orEmpty(), Type.label, Modifier.weight(1f).padding(horizontal = 8.dp),
+                    open?.info?.title.orEmpty(), Type.label, Modifier.weight(1f).padding(horizontal = 8.dp),
                     maxLines = 1, align = TextAlign.Center,
                 )
-                if (page != null) {
-                    IconButton("Search this book", onClick = { isSearching = true }, draw = SearchIcon)
+                if (here != null) {
+                    if (open.hasText) IconButton("Search this book", onClick = { isSearching = true }, draw = SearchIcon)
                     IconButton("Contents, highlights and bookmarks", onClick = { sheet = Sheet.Contents }, draw = ContentsIcon)
                 }
-                Box(
+                if (fixed != null) IconButton("Pages and theme", onClick = { sheet = Sheet.Appearance }, draw = LookIcon) else Box(
                     Modifier
                         .size(48.dp)
                         .clip(CircleShape)
@@ -208,22 +215,22 @@ fun ReaderScreen(
                 ) { Words("Aa", Type.title, Modifier.clearAndSetSemantics {}) }
             }
         }
-        if (reader != null && page != null) {
+        if (open != null && here != null) {
             AnimatedVisibility(
                 chrome, Modifier.align(Alignment.BottomCenter),
                 enter = fadeIn(tween(160)) + slideInVertically(tween(220)) { it / 4 },
                 exit = fadeOut(tween(120)) + slideOutVertically(tween(180)) { it / 4 },
             ) {
                 Scrubber(
-                    reader, page, marks,
+                    open, here, marks,
                     Modifier.padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM),
                 )
             }
         }
     }
-    if (reader != null && finder != null) {
+    if (open != null && finder != null) {
         AnimatedVisibility(isSearching, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
-            BookSearch(finder, reader, results, onClose = { isSearching = false }) {
+            BookSearch(finder, open, results, onClose = { isSearching = false }) {
                 isSearching = false
                 onChrome(false)
             }
@@ -231,17 +238,17 @@ fun ReaderScreen(
     }
     noting?.let { selection ->
         val old = marks?.all?.firstOrNull { it.id == selection.editing }
-        NoteSheet(old?.quote ?: reader?.text(selection.chapter, selection.start, selection.end).orEmpty(), old?.note.orEmpty()) { note ->
+        NoteSheet(old?.quote ?: open?.text(selection.chapter, selection.start, selection.end).orEmpty(), old?.note.orEmpty()) { note ->
             if (note.isNotBlank() || old != null) marks?.highlight(selection, note = note)
             noting = null
             selecting.clear()
         }
     }
     when (sheet) {
-        Sheet.Contents -> reader?.let {
+        Sheet.Contents -> open?.let {
             ContentsSheet(it, marks, onExport, onClose = { sheet = null }, onChosen = { sheet = null; onChrome(false) })
         }
-        Sheet.Appearance -> AppearanceSheet(settings) { sheet = null }
+        Sheet.Appearance -> if (fixed != null) PagesSheet(fixed, settings) { sheet = null } else AppearanceSheet(settings) { sheet = null }
         null -> {}
     }
 }
@@ -250,7 +257,9 @@ fun ReaderScreen(
 private const val HOLD = 30
 
 /** Returns true if the tap meant something on the page, rather than the page itself. */
-private fun touch(page: Page, point: Offset, reader: Reader, surface: Surface, chrome: Boolean): Boolean {
+fun touch(shown: Shown, position: Offset, reader: OpenBook, surface: Surface, chrome: Boolean): Boolean {
+    val page = shown.page
+    val point = shown.inside(position)
     if (surface.selecting.selection != null) {
         surface.selecting.clear()
         return true
@@ -337,7 +346,7 @@ private fun PageContent(page: Page, reader: Reader, surface: Surface, modifier: 
 
 /** Bottom to top: highlights, what was searched for, and the selection. */
 @Composable
-private fun marksOn(page: Page, surface: Surface): List<Mark> {
+fun marksOn(page: io.github.daryl_st.recto.layout.Sheet, surface: Surface): List<Mark> {
     val colors = palette
     val highlights = surface.marks?.on(page).orEmpty().filter { !it.isBookmark }
     val hits = surface.finder?.on(page).orEmpty()
@@ -366,7 +375,7 @@ private fun marksOn(page: Page, surface: Surface): List<Mark> {
 
 /** Hangs over the top edge of a bookmarked page. */
 @Composable
-private fun Ribbon(modifier: Modifier, height: Dp) {
+fun Ribbon(modifier: Modifier, height: Dp) {
     val color = palette.accent
     Canvas(modifier.size(width = 14.dp, height = height)) {
         val notch = size.width / 2
@@ -438,7 +447,7 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
                 .pointerInput(viewport) {
                     detectTapGestures(onLongPress = {}) { position ->
                         val shown = viewport.visible().lastOrNull { it.origin.y <= position.y }
-                        if (shown == null || !touch(shown.page, position - shown.origin, reader, latestSurface, isChrome)) onChrome(!isChrome)
+                        if (shown == null || !touch(shown, position, reader, latestSurface, isChrome)) onChrome(!isChrome)
                     }
                 }
                 .selecting(surface.selecting, haptics) { onChrome(false) },
@@ -472,9 +481,9 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
 private val Page.key get() = "$chapter:$start"
 
 @Composable
-private fun Scrubber(reader: Reader, page: Page, marks: Marks?, modifier: Modifier) {
+private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, modifier: Modifier) {
     val progress = reader.progress()
-    val title = reader.title(page)
+    val title = reader.title()
     val onSeek = reader::seek
     var dragged by remember { mutableFloatStateOf(-1f) }
     val shown = if (dragged >= 0) dragged else progress
@@ -482,7 +491,7 @@ private fun Scrubber(reader: Reader, page: Page, marks: Marks?, modifier: Modifi
     Column(Modifier.fillMaxWidth().background(colors.surface).then(modifier).padding(horizontal = 28.dp, vertical = 12.dp)) {
         Row(Modifier.padding(top = 4.dp)) {
             Words(title, Type.small, Modifier.weight(1f).padding(end = 16.dp), colors.muted, maxLines = 1)
-            Words(percent(shown), Type.small, color = colors.muted)
+            Words(reader.label(shown), Type.small, color = colors.muted)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Canvas(
@@ -527,7 +536,7 @@ private fun Scrubber(reader: Reader, page: Page, marks: Marks?, modifier: Modifi
             )
         }
         reader.origin?.let { origin ->
-            TextButton("Back to where you were, ${percent(reader.progress(origin))}", Modifier.align(Alignment.CenterHorizontally), reader::goBack)
+            TextButton("Back to where you were, ${reader.label(origin)}", Modifier.align(Alignment.CenterHorizontally), reader::goBack)
         }
     }
 }
@@ -550,14 +559,7 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
                 }
             }
         }
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-            for (choice in ThemeChoice.entries) {
-                val colors = paletteFor(choice)
-                Choice(choice.name, settings.theme == choice, colors.paper, Modifier.weight(1f), { settings.choose(choice) }) {
-                    Words("Aa", Type.title, Modifier.clearAndSetSemantics {}, colors.ink)
-                }
-            }
-        }
+        Themes(settings)
         AnimatedVisibility(more) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Stepper("Line spacing", "${style.spacing + 1}", ReadingStyle.SPACINGS, style.spacing) {
@@ -571,6 +573,34 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
             }
         }
         TextButton(if (more) "Less" else "More", Modifier.align(Alignment.CenterHorizontally)) { more = !more }
+    }
+}
+
+@Composable
+private fun Themes(settings: Settings) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+    for (choice in ThemeChoice.entries) {
+        val colors = paletteFor(choice)
+        Choice(choice.name, settings.theme == choice, colors.paper, Modifier.weight(1f), { settings.choose(choice) }) {
+            Words("Aa", Type.title, Modifier.clearAndSetSemantics {}, colors.ink)
+        }
+    }
+}
+
+/** The few choices that make sense for fixed pages. */
+@Composable
+private fun PagesSheet(reader: PageReader, settings: Settings, onClose: () -> Unit) {
+    BottomSheet(onClose, scrim = Color.Transparent) {
+        Themes(settings)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!reader.isStrip) Toggle("Scroll instead of turning pages", settings.scrollsPages) { settings.choosePages(scroll = it) }
+            if (reader.isStrip) {
+                // Scrolling down has no direction to choose.
+            } else if (reader.isComic) {
+                Toggle("Turn pages from right to left", reader.isRightToLeft, reader::choose)
+            } else {
+                Toggle("Color pages like the theme", settings.tintsPages) { settings.choosePages(tint = it) }
+            }
+        }
     }
 }
 

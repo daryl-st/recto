@@ -18,6 +18,7 @@ import io.github.daryl_st.recto.core.TocEntry
 import io.github.daryl_st.recto.layout.ImageItem
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.PageFormat
+import io.github.daryl_st.recto.layout.Stretch
 import io.github.daryl_st.recto.layout.Typesetter
 import io.github.daryl_st.recto.layout.decodeBitmap
 import io.github.daryl_st.recto.layout.forScreen
@@ -44,12 +45,12 @@ private class Section(val chapter: Chapter, val before: List<Page>?, val after: 
 }
 
 /**
- * One open book. State is read and changed on the main thread; parsing and
+ * One open book with flowing text. State is read and changed on the main thread; parsing and
  * layout run on one worker, whatever is on screen first.
  */
 class Reader(
     private val book: BookInterface,
-    val info: BookInfo,
+    override val info: BookInfo,
     start: Position,
     private val normalizer: UInt,
     private val scope: CoroutineScope,
@@ -58,7 +59,10 @@ class Reader(
     /** A place to open at instead, such as a search result. */
     goal: Place? = null,
     private val onMoved: (Position, Float) -> Unit,
-) {
+) : OpenBook {
+    override val hasText get() = true
+    override val here: Stretch? get() = current
+
     private val weights = info.chapterWeights.map { it.toLong().coerceAtLeast(1) }
     private val before = weights.runningFold(0L, Long::plus)
     private val imageSizes = ConcurrentHashMap<String, Size>()
@@ -78,11 +82,11 @@ class Reader(
     /** Set while [position] comes from another version of the normalizer. */
     private var outdated = resting.isOutdated
 
-    var position by mutableStateOf(resting)
+    override var position by mutableStateOf(resting)
         private set
 
     /** Where reading stopped for a jump elsewhere, to return to. */
-    var origin by mutableStateOf<Position?>(null)
+    override var origin by mutableStateOf<Position?>(null)
         private set
 
     /** Pages turned since the last jump, or since opening. */
@@ -97,7 +101,7 @@ class Reader(
     /** The page being read, or the tile at the top of the screen. */
     var current by mutableStateOf<Page?>(null)
         private set
-    var failed by mutableStateOf(false)
+    override var failed by mutableStateOf(false)
         private set
 
     /** Changes when the reader jumps, and scrolling must start over there. */
@@ -156,14 +160,14 @@ class Reader(
         if (turned) load()
     }
 
-    fun open(entry: TocEntry) = jump(entry.chapter.toInt(), entry.anchor)
+    override fun open(entry: TocEntry) = jump(entry.chapter.toInt(), entry.anchor)
 
-    fun follow(link: String) {
+    override fun follow(link: String) {
         book.resolveLink(link)?.let { jump(it.chapter.toInt(), it.anchor) }
     }
 
     /** Shows a place, with some of the text before it. */
-    fun goTo(place: Place) {
+    override fun goTo(place: Place) {
         if (place.chapter !in weights.indices) return
         depart()
         isVisiting = true
@@ -178,7 +182,7 @@ class Reader(
     }
 
     /** Goes back to where reading stopped. */
-    fun goBack() {
+    override fun goBack() {
         val target = origin ?: return
         origin = null
         turns = 0
@@ -210,7 +214,7 @@ class Reader(
         if (turns > LEFT_BEHIND) origin = null
     }
 
-    fun seek(fraction: Float) {
+    override fun seek(fraction: Float) {
         depart()
         isVisiting = false
         val target = (fraction.coerceIn(0f, 1f) * before.last()).toLong().coerceAtMost(before.last() - 1)
@@ -230,11 +234,15 @@ class Reader(
         return progress(page.chapter, if (atEnd) length else page.start)
     }
 
-    fun progress(): Float = current?.let { page ->
+    override fun progress(): Float = current?.let { page ->
         if (format?.continuous == true) progress(position.chapter.toInt(), position.offset.toInt()) else progress(page)
     } ?: 0f
 
-    fun progress(position: Position) = progress(position.chapter.toInt(), position.offset.toInt())
+    override fun label(position: Position) = percent(progress(position.chapter.toInt(), position.offset.toInt()))
+
+    override fun label(progress: Float) = percent(progress)
+
+    override fun title() = current?.let(::title).orEmpty()
 
     /** Title of the section that contains the page. */
     fun title(page: Page) = title(page.chapter, page.end)
@@ -249,12 +257,10 @@ class Reader(
         }?.title.orEmpty()
     }
 
-    /** Title for a chapter as a whole, also when it is not loaded. */
-    fun chapterTitle(chapter: Int) =
+    override fun chapterTitle(chapter: Int) =
         (info.toc.firstOrNull { it.chapter.toInt() == chapter } ?: info.toc.lastOrNull { it.chapter.toInt() < chapter })?.title.orEmpty()
 
-    /** The normalized text between two offsets of a chapter near the current page. */
-    fun text(chapter: Int, from: Int, to: Int): String {
+    override fun text(chapter: Int, from: Int, to: Int): String {
         val blocks = chapters[chapter]?.blocks ?: return ""
         val out = StringBuilder()
         for (i in blocks.indexOfLast { it.start.toInt() <= from }.coerceAtLeast(0)..blocks.lastIndex) {
@@ -268,8 +274,7 @@ class Reader(
         return out.toString()
     }
 
-    /** An unsaved annotation; a bookmark if there is nothing between the offsets. */
-    fun annotate(book: Long, chapter: Int, from: Int, to: Int) = Annotation(
+    override fun annotate(book: Long, chapter: Int, from: Int, to: Int) = Annotation(
         0, book, chapter.toUInt(), from.toUInt(), to.toUInt(),
         if (from == to) quote(chapter, from) else text(chapter, from, to), normalizer, 0u, "",
         title(chapter, from + 1), progress(chapter, from), System.currentTimeMillis(),
@@ -294,7 +299,7 @@ class Reader(
         Log.i("RectoPerf", "first page after ${(System.nanoTime() - startedAt) / 1_000_000} ms")
     }
 
-    fun close() {
+    override fun close() {
         loading?.cancel()
         // Freed after any layout that is still running.
         (book as? AutoCloseable)?.let { WORKER.execute(it::close) }

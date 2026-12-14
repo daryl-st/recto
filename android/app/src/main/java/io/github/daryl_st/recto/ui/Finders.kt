@@ -12,7 +12,7 @@ import io.github.daryl_st.recto.core.isSearchable
 import io.github.daryl_st.recto.data.BookHits
 import io.github.daryl_st.recto.data.Library
 import io.github.daryl_st.recto.data.Search
-import io.github.daryl_st.recto.layout.Page
+import io.github.daryl_st.recto.layout.Stretch
 import java.text.Normalizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +30,7 @@ private fun millisSince(start: Long) = (System.nanoTime() - start) / 1_000_000
 private const val TYPING = 140L
 
 /** Search inside the open book. */
-class BookFinder(private val book: Book, private val search: Search, private val reader: Reader, private val scope: CoroutineScope) {
+class BookFinder(private val book: Book, private val search: Search, private val reader: OpenBook, private val scope: CoroutineScope) {
     var query by mutableStateOf("")
         private set
     var hits by mutableStateOf(emptyList<Hit>())
@@ -95,7 +95,7 @@ class BookFinder(private val book: Book, private val search: Search, private val
         job?.cancel()
     }
 
-    fun on(page: Page): List<Hit> = if (current < 0) emptyList() else {
+    fun on(page: Stretch): List<Hit> = if (current < 0) emptyList() else {
         hits.filter { it.chapter.toInt() == page.chapter && it.start.toInt() < page.end && it.end.toInt() > page.start }
     }
 }

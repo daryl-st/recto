@@ -59,15 +59,20 @@ private enum class Tab(val label: String) { Contents("Contents"), Highlights("Hi
 /** The table of contents and everything marked in the book. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ContentsSheet(reader: Reader, marks: Marks?, onExport: () -> Unit, onClose: () -> Unit, onChosen: () -> Unit) {
+fun ContentsSheet(reader: OpenBook, marks: Marks?, onExport: () -> Unit, onClose: () -> Unit, onChosen: () -> Unit) {
     val toc = reader.info.toc
-    var tab by rememberSaveable { mutableStateOf(if (toc.isEmpty()) Tab.Highlights else Tab.Contents) }
-    val here = reader.current?.let(reader::title)
+    var tab by rememberSaveable { mutableStateOf(if (toc.isNotEmpty()) Tab.Contents else if (reader.hasText) Tab.Highlights else Tab.Bookmarks) }
+    val here = reader.title()
     val active = toc.indexOfFirst { it.title == here }
     ModalBottomSheet(onDismissRequest = onClose, containerColor = palette.surface, contentColor = palette.ink) {
         Row(Modifier.padding(horizontal = 24.dp), Arrangement.spacedBy(8.dp)) {
             for (choice in Tab.entries) {
-                if (choice != Tab.Contents || toc.isNotEmpty()) Chip(choice.label, tab == choice) { tab = choice }
+                val isUseful = when (choice) {
+                    Tab.Contents -> toc.isNotEmpty()
+                    Tab.Highlights -> reader.hasText
+                    Tab.Bookmarks -> true
+                }
+                if (isUseful) Chip(choice.label, tab == choice) { tab = choice }
             }
         }
         val open: (Annotation) -> Unit = { reader.goTo(it.place); onChosen() }
@@ -125,7 +130,8 @@ private fun Marked(annotation: Annotation, onOpen: () -> Unit, onRemove: () -> U
             Box(Modifier.width(3.dp).fillMaxHeight().background(color, RoundedCornerShape(2.dp)))
             Column(Modifier.padding(start = 14.dp)) {
                 val quote = annotation.quote.replace('\n', ' ').replace("￼", "").trim()
-                Words(
+                // Pages without text are known by their number.
+                if (quote.isNotEmpty()) Words(
                     if (annotation.isBookmark) "$quote…" else quote, Type.body.copy(fontFamily = Type.title.fontFamily),
                     maxLines = if (annotation.isBookmark) 2 else 4,
                 )

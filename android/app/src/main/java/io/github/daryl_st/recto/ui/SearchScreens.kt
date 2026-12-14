@@ -114,7 +114,7 @@ private fun Snippet(hit: Hit, modifier: Modifier) {
 
 /** Search inside the open book. [list] keeps its place between visits. */
 @Composable
-fun BookSearch(finder: BookFinder, reader: Reader, list: LazyListState, onClose: () -> Unit, onChosen: () -> Unit) {
+fun BookSearch(finder: BookFinder, reader: OpenBook, list: LazyListState, onClose: () -> Unit, onChosen: () -> Unit) {
     BackHandler(onBack = onClose)
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {

@@ -65,15 +65,15 @@ class Mark(val areas: List<RectF>, val color: Int, val underline: Int = 0)
 
 /** A page, or a tile when scrolling. It covers chapter offsets [start, end). */
 class Page(
-    val chapter: Int,
-    val start: Int,
-    val end: Int,
+    override val chapter: Int,
+    override val start: Int,
+    override val end: Int,
     val items: List<PageItem>,
     /** Height of the content, including space that belongs after it. */
-    val height: Int,
+    override val height: Int,
     val format: PageFormat,
     private val ink: Ink,
-) {
+) : Sheet {
     val images = items.filterIsInstance<ImageItem>()
 
     /** Chapter offset of the line at height [y]. */
@@ -92,8 +92,7 @@ class Page(
         return item.y + item.layout.getLineTop(line) - item.layout.getLineTop(item.firstLine)
     }
 
-    /** Areas covered by the text of chapter offsets [from, to), one per line. */
-    fun areas(from: Int, to: Int): List<RectF> {
+    override fun areas(from: Int, to: Int): List<RectF> {
         val out = ArrayList<RectF>()
         if (from >= end || to <= start) return out
         for (item in items) {
@@ -102,7 +101,7 @@ class Page(
         return out
     }
 
-    fun isRightToLeftAt(offset: Int): Boolean {
+    override fun isRightToLeftAt(offset: Int): Boolean {
         val item = items.filterIsInstance<TextItem>().lastOrNull { it.blockStart <= offset } ?: return false
         return item.layout.isRtlCharAt((offset - item.blockStart).coerceIn(0, item.layout.text.length))
     }
@@ -116,21 +115,18 @@ class Page(
         }
     }
 
-    /** Chapter offset nearest to a point. */
-    fun offsetNear(x: Float, y: Float): Int? {
+    override fun offsetNear(x: Float, y: Float): Int? {
         val item = textNear(y) ?: return null
         return item.blockStart + item.offsetNear(x, y)
     }
 
-    /** The word at a point, as chapter offsets, or null if there is no text. */
-    fun wordAt(x: Float, y: Float, slack: Float): IntRange? {
+    override fun wordAt(x: Float, y: Float, slack: Float): IntRange? {
         val item = items.firstOrNull { y >= it.y - slack && it is TextItem && y < it.y + it.height + slack } as? TextItem ?: return null
         if (x < item.x - slack || x > item.x + item.layout.width + slack) return null
         return wordNear(item, item.offsetNear(x, y))
     }
 
-    /** The word at or before a chapter offset. */
-    fun wordAt(offset: Int): IntRange? {
+    override fun wordAt(offset: Int): IntRange? {
         val item = items.filterIsInstance<TextItem>().lastOrNull { it.blockStart <= offset } ?: return null
         return wordNear(item, (offset - item.blockStart).coerceIn(0, item.layout.text.length))
     }
@@ -138,8 +134,7 @@ class Page(
     private fun wordNear(item: TextItem, offset: Int): IntRange? =
         wordIn(item.layout.text, offset, format.locale)?.let { it.first + item.blockStart..it.last + item.blockStart }
 
-    /** The target of a link at a point. */
-    fun linkAt(x: Float, y: Float): String? {
+    override fun linkAt(x: Float, y: Float): String? {
         val item = items.firstOrNull { it is TextItem && y >= it.y && y < it.y + it.height } as? TextItem ?: return null
         val text = item.layout.text as? android.text.Spanned ?: return null
         // Footnote marks are tiny, so accept touches a little to either side.

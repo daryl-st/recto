@@ -39,7 +39,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import io.github.daryl_st.recto.layout.Page
+import io.github.daryl_st.recto.layout.Sheet
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -47,8 +47,14 @@ import kotlin.math.roundToInt
 /** Selected text, as chapter offsets. [editing] is the id of the highlight it belongs to, or 0. */
 data class Selection(val chapter: Int, val start: Int, val end: Int, val editing: Long = 0)
 
-/** A page and where its content starts on the screen. */
-class Shown(val page: Page, val origin: Offset)
+/** A page, where its content starts on the screen, and how much it is enlarged there. */
+class Shown(val page: Sheet, val origin: Offset, val scale: Float = 1f) {
+    val height get() = page.height * scale
+    fun inside(point: Offset) = (point - origin) / scale
+    fun areas(from: Int, to: Int) = page.areas(from, to).map {
+        Rect(it.left * scale, it.top * scale, it.right * scale, it.bottom * scale).translate(origin)
+    }
+}
 
 /** One end of the selection: the bottom corner of a letter, and whether the handle hangs to the left of it. */
 class End(val point: Offset, val isLeft: Boolean)
@@ -85,9 +91,9 @@ class Selecting {
 
     /** Selects the word at a point. */
     fun begin(point: Offset, slack: Float): Boolean {
-        val shown = viewport?.visible()?.firstOrNull { point.y >= it.origin.y && point.y < it.origin.y + it.page.height } ?: return false
-        val local = point - shown.origin
-        anchor = shown.page.wordAt(local.x, local.y, slack) ?: return false
+        val shown = viewport?.visible()?.firstOrNull { point.y >= it.origin.y && point.y < it.origin.y + it.height } ?: return false
+        val local = shown.inside(point)
+        anchor = shown.page.wordAt(local.x, local.y, slack / shown.scale) ?: return false
         selection = Selection(shown.page.chapter, anchor.first, anchor.last)
         part = Part.Words
         finger = point
@@ -105,12 +111,12 @@ class Selecting {
         val current = selection ?: return
         val pages = viewport?.visible()?.filter { it.page.chapter == current.chapter }.orEmpty()
         val shown = pages.lastOrNull { it.origin.y <= point.y } ?: pages.firstOrNull() ?: return
-        val local = point - shown.origin
+        val local = shown.inside(point)
         val offset = shown.page.offsetNear(local.x, local.y) ?: return
         extend(shown.page, offset)
     }
 
-    private fun extend(page: Page, offset: Int) {
+    private fun extend(page: Sheet, offset: Int) {
         val current = selection ?: return
         selection = when (part) {
             Part.Words -> {
@@ -140,21 +146,17 @@ class Selecting {
             val page = shown.page
             if (page.chapter != current.chapter || offset < page.start || offset >= page.end) continue
             // Only a space at the end of a line has no area of its own.
-            val area = page.areas(offset, offset + 1).firstOrNull()
-                ?: page.areas(current.start, current.end).let { if (isStart) it.firstOrNull() else it.lastOrNull() } ?: continue
+            val area = shown.areas(offset, offset + 1).firstOrNull()
+                ?: shown.areas(current.start, current.end).let { if (isStart) it.firstOrNull() else it.lastOrNull() } ?: continue
             val isLeft = isStart != page.isRightToLeftAt(offset)
-            return End(shown.origin + Offset(if (isLeft) area.left else area.right, area.bottom), isLeft)
+            return End(Offset(if (isLeft) area.left else area.right, area.bottom), isLeft)
         }
         return null
     }
 
     private fun areas(): List<Rect> {
         val current = selection ?: return emptyList()
-        return viewport?.visible().orEmpty().filter { it.page.chapter == current.chapter }.flatMap { shown ->
-            shown.page.areas(current.start, current.end).map {
-                Rect(it.left, it.top, it.right, it.bottom).translate(shown.origin)
-            }
-        }
+        return viewport?.visible().orEmpty().filter { it.page.chapter == current.chapter }.flatMap { it.areas(current.start, current.end) }
     }
 
     /** Runs while a finger is down. */

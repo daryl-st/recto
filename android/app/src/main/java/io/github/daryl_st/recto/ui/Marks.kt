@@ -8,7 +8,7 @@ import io.github.daryl_st.recto.core.Annotation
 import io.github.daryl_st.recto.core.Book
 import io.github.daryl_st.recto.core.BookException
 import io.github.daryl_st.recto.data.Library
-import io.github.daryl_st.recto.layout.Page
+import io.github.daryl_st.recto.layout.Stretch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -24,7 +24,7 @@ class Marks(
     private val library: Library,
     private val bookId: Long,
     book: Book,
-    private val reader: Reader,
+    private val reader: OpenBook,
     private val scope: CoroutineScope,
     private val onRemoved: (Annotation, quietly: Boolean) -> Unit,
     private val onError: () -> Unit,
@@ -55,14 +55,14 @@ class Marks(
         }
     }
 
-    fun on(page: Page) = all.filter { it.chapter.toInt() == page.chapter && it.start.toInt() < page.end && it.end.toInt() >= page.start }
+    fun on(page: Stretch) = all.filter { it.chapter.toInt() == page.chapter && it.start.toInt() < page.end && it.end.toInt() >= page.start }
 
     fun highlightAt(chapter: Int, offset: Int) =
         all.lastOrNull { !it.isBookmark && it.chapter.toInt() == chapter && offset >= it.start.toInt() && offset < it.end.toInt() }
 
-    fun bookmarksOn(page: Page) = on(page).filter { it.isBookmark && it.start.toInt() >= page.start }
+    fun bookmarksOn(page: Stretch) = on(page).filter { it.isBookmark && it.start.toInt() >= page.start }
 
-    fun toggleBookmark(page: Page) {
+    fun toggleBookmark(page: Stretch) {
         val there = bookmarksOn(page)
         if (there.isNotEmpty()) {
             // Tapping again brings it back, so there is nothing to offer.

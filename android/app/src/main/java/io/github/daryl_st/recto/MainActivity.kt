@@ -13,6 +13,14 @@ import androidx.activity.viewModels
 import io.github.daryl_st.recto.ui.App
 import io.github.daryl_st.recto.ui.AppModel
 
+/** File managers do not know most book formats and call them plain data, so that has to be allowed too. */
+private val BOOK_TYPES = arrayOf(
+    "application/epub+zip", "text/*", "application/pdf", "application/x-mobipocket-ebook", "application/vnd.amazon.ebook",
+    "application/vnd.amazon.mobi8-ebook", "application/x-fictionbook+xml", "application/x-fictionbook", "application/vnd.comicbook+zip",
+    "application/vnd.comicbook-rar", "application/x-cbz", "application/x-cbr", "application/zip", "application/x-rar-compressed",
+    "application/vnd.rar", "application/octet-stream",
+)
+
 class MainActivity : ComponentActivity() {
     private val model by viewModels<AppModel>()
 
@@ -30,7 +38,7 @@ class MainActivity : ComponentActivity() {
             }
             App(
                 model, window,
-                onPickFile = { picker.launch(arrayOf("application/epub+zip", "text/plain")) },
+                onPickFile = { picker.launch(BOOK_TYPES) },
                 onPickFolder = { folderPicker.launch(null) },
             )
             ReportDrawnWhen { model.shelf != null }

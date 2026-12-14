@@ -95,6 +95,13 @@ val ContentsIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.08f, 0.78f, 0.58f, 0.78f)
 }
 
+/** A disc, half light and half dark: how pages look. */
+val LookIcon: DrawScope.(Color) -> Unit = {
+    val inset = size.width * 0.1f
+    drawCircle(it, size.width / 2 - inset, style = Stroke(1.75.dp.toPx()))
+    drawArc(it, 90f, 180f, true, Offset(inset, inset), androidx.compose.ui.geometry.Size(size.width - 2 * inset, size.height - 2 * inset))
+}
+
 val MinusIcon: DrawScope.(Color) -> Unit = { stroke(it, 0.1f, 0.5f, 0.9f, 0.5f) }
 
 val PlusIcon: DrawScope.(Color) -> Unit = {

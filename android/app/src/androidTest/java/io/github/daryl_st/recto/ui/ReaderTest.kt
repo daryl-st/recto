@@ -10,9 +10,12 @@ import io.github.daryl_st.recto.core.BookException
 import io.github.daryl_st.recto.core.BookInfo
 import io.github.daryl_st.recto.core.BookInterface
 import io.github.daryl_st.recto.core.Chapter
+import io.github.daryl_st.recto.core.Drawing
 import io.github.daryl_st.recto.core.Found
 import io.github.daryl_st.recto.core.LinkTarget
+import io.github.daryl_st.recto.core.PageLink
 import io.github.daryl_st.recto.core.Position
+import io.github.daryl_st.recto.core.Viewport
 import io.github.daryl_st.recto.layout.Page
 import io.github.daryl_st.recto.layout.PageFormat
 import java.util.Locale
@@ -48,13 +51,17 @@ class ReaderTest {
             return Chapter(blocks, blocks.map { Anchor("p${it.start}", it.start) }, (start - 1).coerceAtLeast(0).toUInt())
         }
 
-        override fun info() = BookInfo("T", emptyList(), "en", null, null, emptyList(), sizes.map { 100uL })
+        override fun info() = BookInfo("T", emptyList(), "en", null, null, emptyList(), sizes.map { 100uL }, null)
         override fun relocate(position: Position) = 777u
         override fun resolveLink(link: String) = LinkTarget(2u, link)
         override fun fingerprint() = "f"
         override fun find(text: String, chapters: List<UInt>, limit: UInt) = Found(emptyList(), 0u)
         override fun relocateAnnotations(annotations: List<Annotation>) = emptyList<Annotation>()
         override fun resource(path: String) = throw BookException.NotFound("")
+        override fun page(index: UInt) = throw BookException.NotFound("")
+        override fun renderPage(index: UInt, view: Viewport, address: ULong, length: ULong, drawing: Drawing) = throw BookException.NotFound("")
+        override fun pageText(index: UInt) = throw BookException.NotFound("")
+        override fun pageLinks(index: UInt) = emptyList<PageLink>()
     }
 
     private val saved = ArrayList<Pair<Position, Float>>()

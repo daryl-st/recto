@@ -29,7 +29,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import io.github.daryl_st.recto.layout.Page
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -80,10 +79,10 @@ private class TurnerState(private val scope: CoroutineScope) {
 }
 
 @Composable
-fun PageTurner(
-    previous: Page?,
-    current: Page,
-    next: Page?,
+fun <T : Any> PageTurner(
+    previous: T?,
+    current: T,
+    next: T?,
     onTurn: (Int) -> Boolean,
     /** Returns true if the tap hit something on the page, such as a link. */
     onTap: (Offset) -> Boolean,
@@ -91,7 +90,7 @@ fun PageTurner(
     /** Handles touches before the page turns. */
     gestures: Modifier,
     modifier: Modifier = Modifier,
-    content: @Composable (Page) -> Unit,
+    content: @Composable (T) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val fling = with(LocalDensity.current) { 400.dp.toPx() }

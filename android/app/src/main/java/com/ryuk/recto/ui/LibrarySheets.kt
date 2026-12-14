@@ -39,7 +39,9 @@ import com.ryuk.recto.data.Sort
 
 /** Where books come from. */
 @Composable
-fun AddSheet(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onClose: () -> Unit) {
+fun AddSheet(
+    model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onBackUp: () -> Unit, onRestore: () -> Unit, onClose: () -> Unit,
+) {
     val folders = model.library.folders
     BottomSheet(onClose, spacing = Arrangement.spacedBy(6.dp)) {
         ActionRow("Add a folder", "Every book in it joins your shelf, and so will new ones. $DOWNLOADS_NOTE", onClick = onPickFolder)
@@ -56,6 +58,11 @@ fun AddSheet(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, 
             }
             ActionRow("Look for new books", model.scanner.status, onClick = model.scanner::scan)
         }
+        SectionTitle("Backup")
+        if (!model.library.books.isNullOrEmpty()) {
+            ActionRow("Save a backup", "Reading places, notes, collections and settings, in one file.", onClick = onBackUp)
+        }
+        ActionRow("Restore a backup", "It adds to what is here and deletes nothing.", onClick = onRestore)
     }
 }
 

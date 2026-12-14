@@ -1,5 +1,7 @@
 package com.ryuk.recto.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -57,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import com.ryuk.recto.core.ShelfBook
 import com.ryuk.recto.data.Show
 import com.ryuk.recto.data.Sort
+import java.time.LocalDate
 
 val CoverShape = RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp)
 
@@ -136,8 +139,15 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
         }
     }
     val close = { sheet = null }
+    val backUp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(model::backUp) }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::restore) }
     when (val open = sheet) {
-        HomeSheet.Add -> AddSheet(model, { close(); onPickFile() }, { close(); onPickFolder() }, close)
+        HomeSheet.Add -> AddSheet(
+            model, { close(); onPickFile() }, { close(); onPickFolder() },
+            { close(); backUp.launch("Recto backup ${LocalDate.now()}.json") },
+            // File managers disagree about what kind of file this is.
+            { close(); restore.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }, close,
+        )
         HomeSheet.Arrange -> ArrangeSheet(model, close)
         is HomeSheet.About -> {
             val book = model.library.books?.firstOrNull { it.id == open.book }
@@ -170,6 +180,7 @@ private fun Empty(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> U
         Spacer(Modifier.height(32.dp))
         if (folder == null) PrimaryButton("Choose a folder", onClick = onPickFolder) else PrimaryButton("Add books", onClick = onManage)
         TextButton("Open a single book", Modifier.padding(top = 8.dp), onPickFile)
+        if (folder == null) TextButton("Restore a backup", onClick = onManage)
         if (folder == null) {
             Words(DOWNLOADS_NOTE, Type.small, Modifier.padding(top = 20.dp), palette.muted, align = TextAlign.Center)
         }

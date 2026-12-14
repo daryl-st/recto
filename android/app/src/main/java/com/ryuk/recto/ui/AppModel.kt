@@ -32,8 +32,10 @@ import com.ryuk.recto.data.Settings
 import com.ryuk.recto.data.Shelf
 import com.ryuk.recto.data.ShelfView
 import com.ryuk.recto.layout.PageFormat
+import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -255,16 +257,56 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Writes the annotations of one book, or of all if [book] is 0, as Markdown. */
-    fun export(to: Uri, book: Long) {
+    fun export(to: Uri, book: Long) = save(to, "Saved") {
+        val marked = library.use { store -> store.markedBooks().filter { book == 0L || it.id == book } }
+        withContext(Dispatchers.IO) { markdown(marked) }
+    }
+
+    fun backUp(to: Uri) = save(to, "Backup saved") {
+        val chosen = settings.export()
+        library.use { it.backup(chosen, System.currentTimeMillis()) }
+    }
+
+    /** Adds what a backup holds to the library. */
+    fun restore(from: Uri) {
         viewModelScope.launch {
             message = try {
-                val marked = library.use { store -> store.markedBooks().filter { book == 0L || it.id == book } }
+                val text = withContext(Dispatchers.IO) {
+                    val source = getApplication<Application>().contentResolver.openInputStream(from) ?: throw FileNotFoundException()
+                    val bytes = source.use { it.readAtMost(MAX_BACKUP + 1) }
+                    if (bytes.size > MAX_BACKUP) throw BookException.Malformed("too large")
+                    bytes.decodeToString()
+                }
+                val restored = withContext(NonCancellable) { library.use { it.restore(text) } }
+                settings.restore(restored.settings)
+                view = view.copy(sort = settings.sort)
+                library.refresh()
+                val known = library.books.orEmpty().isNotEmpty()
+                val books = if (restored.books == 1u) "1 book" else "${restored.books} books"
+                Message(if (known) "Restored $books" else "Restored $books. Now add the folder where you keep them.")
+            } catch (e: BookException.Malformed) {
+                Message("This file isn't a Recto backup.")
+            } catch (e: BookException.Unsupported) {
+                Message("This backup was made by a newer Recto.")
+            } catch (e: BookException) {
+                Log.w("Recto", "could not restore", e)
+                Message("Recto can't save to your library. Your phone may be out of space.")
+            } catch (e: Exception) {
+                if (e !is IOException && e !is SecurityException) throw e
+                Message("Recto can't read that file.")
+            }
+        }
+    }
+
+    private fun save(to: Uri, done: String, text: suspend () -> String) {
+        viewModelScope.launch {
+            message = try {
+                val text = text()
                 withContext(Dispatchers.IO) {
-                    val text = markdown(marked)
                     val out = getApplication<Application>().contentResolver.openOutputStream(to, "wt") ?: throw FileNotFoundException()
                     out.use { it.write(text.toByteArray()) }
                 }
-                Message("Saved")
+                Message(done)
             } catch (e: Exception) {
                 if (e !is BookException && e !is IOException && e !is SecurityException) throw e
                 Log.w("Recto", "could not export", e)
@@ -304,4 +346,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val language = info.language?.let(Locale::forLanguageTag)?.takeIf { it.language.isNotEmpty() }
         return if (language == null) this else copy(locale = language)
     }
+}
+
+/** As large as the core accepts. */
+private const val MAX_BACKUP = 64 shl 20
+
+/** Like readNBytes, which Android only has from version 13. */
+private fun InputStream.readAtMost(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (out.size() < limit) {
+        val count = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (count < 0) break
+        out.write(buffer, 0, count)
+    }
+    return out.toByteArray()
 }

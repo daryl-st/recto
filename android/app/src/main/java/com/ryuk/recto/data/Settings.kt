@@ -6,6 +6,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import com.ryuk.recto.layout.ReadingFont
+import org.json.JSONException
+import org.json.JSONObject
 
 enum class ThemeChoice { Auto, Paper, Sepia, Dusk, Night }
 
@@ -37,19 +39,10 @@ class Settings(context: Context) {
     private val store = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     private val defaults = ReadingStyle()
 
-    var theme by mutableStateOf(named(store.getString("theme", null), ThemeChoice.Auto))
+    var theme by mutableStateOf(savedTheme())
         private set
 
-    var style by mutableStateOf(
-        ReadingStyle(
-            store.getInt("textSize", defaults.textSize).coerceIn(ReadingStyle.TEXT_SIZES),
-            named(store.getString("font", null), defaults.font),
-            store.getInt("spacing", defaults.spacing).coerceIn(ReadingStyle.SPACINGS),
-            store.getInt("margins", defaults.margins).coerceIn(ReadingStyle.MARGINS),
-            store.getBoolean("scroll", defaults.scroll),
-            store.getBoolean("bookStyle", defaults.bookStyle),
-        ),
-    )
+    var style by mutableStateOf(savedStyle())
         private set
 
     /** Fixed pages scroll instead of turning. Separate, as people read comics and novels differently. */
@@ -60,7 +53,7 @@ class Settings(context: Context) {
     var tintsPages by mutableStateOf(store.getBoolean("tintsPages", true))
         private set
 
-    var sort by mutableStateOf(named(store.getString("sort", null), Sort.Recent))
+    var sort by mutableStateOf(savedSort())
         private set
 
     fun choosePages(scroll: Boolean = scrollsPages, tint: Boolean = tintsPages) {
@@ -102,6 +95,52 @@ class Settings(context: Context) {
             putBoolean("scroll", safe.scroll)
             putBoolean("bookStyle", safe.bookStyle)
         }
+    }
+
+    /** Everything chosen so far, for a backup. */
+    fun export(): String = JSONObject(store.all).toString()
+
+    /** Takes over the settings of a backup, as far as they make sense. */
+    fun restore(json: String) {
+        val saved = try {
+            JSONObject(json)
+        } catch (_: JSONException) {
+            return
+        }
+        store.edit {
+            for (key in saved.keys()) {
+                val value = saved.get(key)
+                when {
+                    key in WORDS && value is String -> putString(key, value)
+                    key in NUMBERS && value is Int -> putInt(key, value)
+                    (key in SWITCHES || key.startsWith("rightToLeft ")) && value is Boolean -> putBoolean(key, value)
+                }
+            }
+        }
+        theme = savedTheme()
+        style = savedStyle()
+        sort = savedSort()
+        scrollsPages = store.getBoolean("scrollsPages", false)
+        tintsPages = store.getBoolean("tintsPages", true)
+    }
+
+    private fun savedTheme() = named(store.getString("theme", null), ThemeChoice.Auto)
+
+    private fun savedSort() = named(store.getString("sort", null), Sort.Recent)
+
+    private fun savedStyle() = ReadingStyle(
+        store.getInt("textSize", defaults.textSize).coerceIn(ReadingStyle.TEXT_SIZES),
+        named(store.getString("font", null), defaults.font),
+        store.getInt("spacing", defaults.spacing).coerceIn(ReadingStyle.SPACINGS),
+        store.getInt("margins", defaults.margins).coerceIn(ReadingStyle.MARGINS),
+        store.getBoolean("scroll", defaults.scroll),
+        store.getBoolean("bookStyle", defaults.bookStyle),
+    )
+
+    private companion object {
+        val WORDS = setOf("theme", "font", "sort")
+        val NUMBERS = setOf("textSize", "spacing", "margins")
+        val SWITCHES = setOf("scroll", "bookStyle", "scrollsPages", "tintsPages")
     }
 
     private inline fun <reified T : Enum<T>> named(name: String?, default: T) =

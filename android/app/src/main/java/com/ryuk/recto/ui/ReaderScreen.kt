@@ -95,7 +95,8 @@ import com.ryuk.recto.data.ThemeChoice
 import com.ryuk.recto.layout.ImageItem
 import com.ryuk.recto.layout.Mark
 import com.ryuk.recto.layout.Page
-import com.ryuk.recto.layout.ReadingFont
+import com.ryuk.recto.layout.BundledFont
+import com.ryuk.recto.layout.OwnFont
 import com.ryuk.recto.layout.Stretch
 import com.ryuk.recto.speech.Narrator
 import com.ryuk.recto.speech.ReadAloud
@@ -106,6 +107,11 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
 private enum class Sheet { Contents, Appearance }
@@ -118,6 +124,7 @@ class Surface(
     /** Pages to turn without a touch: 1 for the next, -1 for the previous. */
     val turns: Flow<Int> = emptyFlow(),
     val narrator: Narrator? = null,
+    val auto: AutoScroll = AutoScroll(),
     /** Shows a picture on the whole screen. */
     val onPicture: (ImageItem) -> Unit = {},
 )
@@ -147,7 +154,8 @@ fun ReaderScreen(
     val selecting = remember(open) { Selecting() }
     var picture by remember(open) { mutableStateOf<ImageItem?>(null) }
     var defining by remember(open) { mutableStateOf<List<Definition>?>(null) }
-    val surface = Surface(marks, finder, selecting, keys.turns, aloud.narrator) { picture = it }
+    val auto = remember(open) { AutoScroll(settings::scrollSpeed) }
+    val surface = Surface(marks, finder, selecting, keys.turns, aloud.narrator, auto) { picture = it }
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     // A new layout moves the text away from under the handles.
@@ -160,6 +168,10 @@ fun ReaderScreen(
     // Sheets have their own window and get the keys first.
     SideEffect { keys.isListening = open?.here != null && !isSearching && picture == null }
     DisposableEffect(keys) { onDispose { keys.isListening = false } }
+    SideEffect {
+        auto.isCovered = chrome || isSearching || picture != null || defining != null || reader?.note != null || sheet != null || selecting.isActive
+        if (open?.isPaged != false) auto.stop()
+    }
     // The page must stay while something on it is being selected.
     LaunchedEffect(selecting.isActive) { if (selecting.isActive) aloud.pause() }
     var isDimming by remember { mutableStateOf(false) }
@@ -238,6 +250,7 @@ fun ReaderScreen(
                     FoundBar(finder, Modifier) { isSearching = true }
                 }
                 if (aloud.narrator.isActive) AloudBar(aloud, settings.speed)
+                if (auto.isOn) ScrollBar(auto, settings)
             }
         }
 
@@ -280,7 +293,7 @@ fun ReaderScreen(
                 exit = fadeOut(tween(120)) + slideOutVertically(tween(180)) { it / 4 },
             ) {
                 Scrubber(
-                    open, here, marks, aloud, { onChrome(false) },
+                    open, here, marks, aloud, auto, { onChrome(false) },
                     Modifier.padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM),
                 )
             }
@@ -471,6 +484,23 @@ private fun AloudBar(aloud: ReadAloud, speed: Float) {
     }
 }
 
+@Composable
+private fun ScrollBar(auto: AutoScroll, settings: Settings) {
+    val step = settings.scrollSpeed
+    Row(
+        Modifier.clip(CircleShape).background(palette.surface).border(1.dp, palette.line, CircleShape).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(if (auto.isPaused) "Go on" else "Pause", onClick = auto::toggle, draw = if (auto.isPaused) PlayIcon else PauseIcon)
+        val isSlowest = step == AutoScroll.SPEEDS.first
+        val isFastest = step == AutoScroll.SPEEDS.last
+        IconButton("Slower", color = if (isSlowest) palette.line else palette.ink, onClick = { if (!isSlowest) settings.chooseScrollSpeed(step - 1) }, draw = MinusIcon)
+        Words("$step", Type.label, Modifier.width(28.dp).semantics { contentDescription = "Speed $step" }, align = TextAlign.Center)
+        IconButton("Faster", color = if (isFastest) palette.line else palette.ink, onClick = { if (!isFastest) settings.chooseScrollSpeed(step + 1) }, draw = PlusIcon)
+        IconButton("Stop scrolling", onClick = auto::stop, draw = CloseIcon)
+    }
+}
+
 /** Leads back after a link, until reading goes on. */
 @Composable
 private fun ReturnBar(text: String, modifier: Modifier, onBack: () -> Unit) {
@@ -535,6 +565,7 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
         LaunchedEffect(state) {
             snapshotFlow { state.isScrollInProgress }.filter { it }.collect { onChrome(false) }
         }
+        Scrolling(surface.auto, state)
         LaunchedEffect(state, surface.turns) {
             // Each in its own coroutine, as a touch cancels it.
             surface.turns.collect { launch { state.animateScrollBy(it * state.layoutInfo.viewportSize.height * SCREENFUL) } }
@@ -629,7 +660,7 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
 private val Page.key get() = "$chapter:$start"
 
 @Composable
-private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, aloud: ReadAloud, onAloud: () -> Unit, modifier: Modifier) {
+private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, aloud: ReadAloud, auto: AutoScroll, onStart: () -> Unit, modifier: Modifier) {
     val progress = reader.progress()
     val title = reader.title()
     val onSeek = reader::seek
@@ -648,12 +679,24 @@ private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, aloud: Read
                     if (isPlaying) "Stop reading aloud" else "Read aloud", Modifier.padding(end = 12.dp).offset(x = (-12).dp),
                     color = if (isPlaying) colors.accent else colors.ink,
                     onClick = {
+                        auto.stop()
                         if (isPlaying) aloud.stop() else aloud.start(reader)
-                        onAloud()
+                        onStart()
                     },
                     draw = AloudIcon,
                 )
             }
+            if (!reader.isPaged) IconButton(
+                if (auto.isOn) "Stop scrolling by itself" else "Scroll by itself",
+                if (reader.hasText) Modifier.padding(end = 4.dp).offset(x = (-20).dp) else Modifier.padding(end = 12.dp).offset(x = (-12).dp),
+                color = if (auto.isOn) colors.accent else colors.ink,
+                onClick = {
+                    aloud.stop()
+                    if (auto.isOn) auto.stop() else auto.start()
+                    onStart()
+                },
+                draw = ScrollIcon,
+            )
             Canvas(
                 Modifier
                     .weight(1f)
@@ -705,20 +748,30 @@ private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, aloud: Read
 private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
     val style = settings.style
     var more by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val resolver = LocalContext.current.contentResolver
+    // Bold and italic are often files of their own, so several can be picked at once.
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { files ->
+        if (files.isNotEmpty()) scope.launch { settings.fonts.add(resolver, files)?.let { settings.choose(settings.style.copy(font = it)) } }
+    }
     // No shade over the page, so changes can be judged live.
     BottomSheet(onClose, scrim = Color.Transparent) {
         Stepper("Text size", "${style.textSize}", ReadingStyle.TEXT_SIZES, style.textSize) {
             settings.choose(style.copy(textSize = it))
         }
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
-            for (font in ReadingFont.entries) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+            for (font in BundledFont.entries + settings.fonts.all) {
                 val assets = LocalContext.current.assets
                 val family = remember(font) { FontFamily(font.load(assets)) }
-                Choice(font.label, style.font == font, palette.paper, Modifier.weight(1f), { settings.choose(style.copy(font = font)) }) {
+                // Narrow enough that the next one looks out from the edge.
+                Choice(font.label, style.font == font, palette.paper, Modifier.width(72.dp), { settings.choose(style.copy(font = font)) }) {
                     Words("Aa", Type.title.copy(fontFamily = family), Modifier.clearAndSetSemantics {})
                 }
             }
+            val ink = palette.ink
+            Choice("Add", false, palette.paper, Modifier.width(72.dp), { picker.launch(FONT_FILES) }) { Canvas(Modifier.size(16.dp)) { PlusIcon(ink) } }
         }
+        settings.fonts.problem?.let { Words(it, Type.small, color = palette.muted) }
         Themes(settings)
         AnimatedVisibility(more) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -730,12 +783,19 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
                 }
                 Toggle("Scroll instead of turning pages", style.scroll) { settings.choose(style.copy(scroll = it)) }
                 Toggle("Keep the book's own layout", style.bookStyle) { settings.choose(style.copy(bookStyle = it)) }
+                Toggle("Use this look for this book only", settings.hasOwnStyle, settings::separate)
+                (style.font as? OwnFont)?.let { font -> ActionRow("Remove the font ${font.label}") { settings.remove(font) } }
                 Controls(settings, turns = !style.scroll)
             }
         }
         TextButton(if (more) "Less" else "More", Modifier.align(Alignment.CenterHorizontally)) { more = !more }
     }
 }
+
+/** File managers disagree about what kind of file a font is. */
+private val FONT_FILES = arrayOf(
+    "font/*", "application/x-font-ttf", "application/x-font-otf", "application/font-sfnt", "application/vnd.ms-opentype", "application/octet-stream",
+)
 
 @Composable
 private fun Themes(settings: Settings) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {

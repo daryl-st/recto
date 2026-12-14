@@ -97,6 +97,15 @@ class Library(private val context: Context, private val scope: CoroutineScope) {
         }
     }
 
+    /** Safe to call for every small change. Empty if the book has no style of its own. */
+    fun saveStyle(id: Long, style: String) = DATABASE.execute {
+        try {
+            store.setStyle(id, style)
+        } catch (e: BookException) {
+            Log.w("Recto", "could not save the style", e)
+        }
+    }
+
     fun addReading(id: Long, seconds: Long) {
         val day = LocalDate.now().toEpochDay()
         DATABASE.execute {

@@ -531,6 +531,7 @@ private fun ScrollingPages(
                 slices.getOrNull(if (atEnd) slices.lastIndex else item.index)?.let { reader.scrolledTo(it.page) }
             }
         }
+        Scrolling(surface.auto, state) { zoom.scale }
         LaunchedEffect(surface.turns) {
             surface.turns.collect { launch { state.animateScrollBy(it * size.height * SCREENFUL / zoom.scale) } }
         }

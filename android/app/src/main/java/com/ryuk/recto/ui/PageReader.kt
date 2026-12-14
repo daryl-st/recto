@@ -315,7 +315,7 @@ class PageReader(
     }
 
     /** Set by whoever shows the pages. */
-    override var isPaged = true
+    override var isPaged by mutableStateOf(true)
     override val readingFrom get() = Place(current, 0)
 
     override fun shows(chapter: Int, from: Int, to: Int) = chapter == current

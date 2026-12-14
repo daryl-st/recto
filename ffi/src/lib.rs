@@ -454,6 +454,23 @@ fn take(fd: i32) -> Result<File, BookError> {
 }
 
 /// Version of the text normalizer, saved with every position.
+/// What a font file says about itself.
+#[derive(uniffi::Record)]
+pub struct FontInfo {
+    pub family: String,
+    /// From 1 to 1000; regular is 400 and bold is 700.
+    pub weight: u16,
+    pub italic: bool,
+    /// One file that contains every weight.
+    pub variable: bool,
+}
+
+#[uniffi::export]
+pub fn font_info(data: Vec<u8>) -> Result<FontInfo, BookError> {
+    let core::FontInfo { family, weight, italic, variable } = core::font_info(&data)?;
+    Ok(FontInfo { family, weight, italic, variable })
+}
+
 #[uniffi::export]
 pub fn normalizer_version() -> u32 {
     core::NORMALIZER_VERSION

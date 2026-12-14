@@ -5,7 +5,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.edit
+import com.ryuk.recto.layout.BundledFont
+import com.ryuk.recto.layout.OwnFont
 import com.ryuk.recto.layout.ReadingFont
+import java.io.File
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -15,7 +18,7 @@ enum class ThemeChoice { Auto, Paper, Sepia, Dusk, Night }
 data class ReadingStyle(
     /** Body text size in sp. */
     val textSize: Int = 18,
-    val font: ReadingFont = ReadingFont.Classic,
+    val font: ReadingFont = BundledFont.Classic,
     /** Steps from tight to loose, and from narrow to wide. */
     val spacing: Int = 2,
     val margins: Int = 1,
@@ -42,8 +45,16 @@ class Settings(context: Context) {
     var theme by mutableStateOf(savedTheme())
         private set
 
-    var style by mutableStateOf(savedStyle())
-        private set
+    val fonts = OwnFonts(File(context.filesDir, "fonts"))
+    private var general by mutableStateOf(savedStyle())
+
+    /** The style of the open book, if it has its own. */
+    private var own by mutableStateOf<ReadingStyle?>(null)
+    private var saveOwn: (String) -> Unit = {}
+    val hasOwnStyle get() = own != null
+
+    /** How to show the open book. */
+    val style get() = own ?: general
 
     /** Fixed pages scroll instead of turning. Separate, as people read comics and novels differently. */
     var scrollsPages by mutableStateOf(store.getBoolean("scrollsPages", false))
@@ -54,7 +65,11 @@ class Settings(context: Context) {
         private set
 
     /** Of the voice that reads aloud. */
-    var speed by mutableStateOf(store.getFloat("speed", 1f).coerceIn(0.5f, 3f))
+    var speed by mutableStateOf(savedSpeed())
+        private set
+
+    /** One of [com.ryuk.recto.ui.AutoScroll.SPEEDS]. */
+    var scrollSpeed by mutableStateOf(savedScrollSpeed())
         private set
 
     var volumeKeys by mutableStateOf(store.getBoolean("volumeKeys", false))
@@ -73,6 +88,32 @@ class Settings(context: Context) {
     var sort by mutableStateOf(savedSort())
         private set
 
+    /** Uses the style that was saved for a book, and gives changes to [save]. Empty if it has none. */
+    fun enter(saved: String, save: (String) -> Unit) {
+        own = if (saved.isEmpty()) null else styleFrom(saved)
+        saveOwn = save
+    }
+
+    fun leave() {
+        own = null
+        saveOwn = {}
+    }
+
+    /** Whether the open book keeps its style for itself. */
+    fun separate(isOwn: Boolean) {
+        if (isOwn == hasOwnStyle) return
+        own = if (isOwn) general else null
+        saveOwn(own?.write().orEmpty())
+    }
+
+    /** Takes a font away. Books that used it go back to the usual one. */
+    fun remove(font: OwnFont) {
+        val next = style.copy(font = defaults.font)
+        if (style.font == font) choose(next)
+        if (general.font == font) saveGeneral(general.copy(font = defaults.font))
+        fonts.remove(font)
+    }
+
     fun choosePages(scroll: Boolean = scrollsPages, tint: Boolean = tintsPages) {
         scrollsPages = scroll
         tintsPages = tint
@@ -85,6 +126,11 @@ class Settings(context: Context) {
     fun chooseSpeed(value: Float) {
         speed = value
         store.edit { putFloat("speed", value) }
+    }
+
+    fun chooseScrollSpeed(value: Int) {
+        scrollSpeed = value
+        store.edit { putInt("scrollSpeed", value) }
     }
 
     fun chooseControls(volumeKeys: Boolean = this.volumeKeys, tapsForward: Boolean = this.tapsForward, edgeBrightness: Boolean = this.edgeBrightness) {
@@ -126,16 +172,47 @@ class Settings(context: Context) {
             spacing = style.spacing.coerceIn(ReadingStyle.SPACINGS),
             margins = style.margins.coerceIn(ReadingStyle.MARGINS),
         )
-        this.style = safe
+        if (own == null) return saveGeneral(safe)
+        own = safe
+        saveOwn(safe.write())
+    }
+
+    private fun saveGeneral(style: ReadingStyle) {
+        general = style
         store.edit {
-            putInt("textSize", safe.textSize)
-            putString("font", safe.font.name)
-            putInt("spacing", safe.spacing)
-            putInt("margins", safe.margins)
-            putBoolean("scroll", safe.scroll)
-            putBoolean("bookStyle", safe.bookStyle)
+            putInt("textSize", style.textSize)
+            putString("font", style.font.key)
+            putInt("spacing", style.spacing)
+            putInt("margins", style.margins)
+            putBoolean("scroll", style.scroll)
+            putBoolean("bookStyle", style.bookStyle)
         }
     }
+
+    private fun ReadingStyle.write(): String = JSONObject()
+        .put("textSize", textSize).put("font", font.key).put("spacing", spacing).put("margins", margins).put("scroll", scroll).put("bookStyle", bookStyle)
+        .toString()
+
+    /** Null if it makes no sense. What is missing is as usual. */
+    private fun styleFrom(json: String): ReadingStyle? {
+        val saved = try {
+            JSONObject(json)
+        } catch (_: JSONException) {
+            return null
+        }
+        return ReadingStyle(
+            saved.optInt("textSize", general.textSize).coerceIn(ReadingStyle.TEXT_SIZES),
+            font(saved.optString("font")),
+            saved.optInt("spacing", general.spacing).coerceIn(ReadingStyle.SPACINGS),
+            saved.optInt("margins", general.margins).coerceIn(ReadingStyle.MARGINS),
+            saved.optBoolean("scroll", general.scroll),
+            saved.optBoolean("bookStyle", general.bookStyle),
+        )
+    }
+
+    /** A font that is gone is replaced by the usual one. */
+    private fun font(key: String?): ReadingFont =
+        BundledFont.entries.firstOrNull { it.key == key } ?: fonts.all.firstOrNull { it.key == key } ?: defaults.font
 
     /** Everything chosen so far, for a backup. */
     fun export(): String = JSONObject(store.all).toString()
@@ -153,13 +230,16 @@ class Settings(context: Context) {
                 when {
                     key in WORDS && value is String -> putString(key, value)
                     key in NUMBERS && value is Int -> putInt(key, value)
+                    key == "speed" && value is Number -> putFloat(key, value.toFloat())
                     (key in SWITCHES || key.startsWith("rightToLeft ")) && value is Boolean -> putBoolean(key, value)
                 }
             }
         }
         theme = savedTheme()
-        style = savedStyle()
+        general = savedStyle()
         sort = savedSort()
+        speed = savedSpeed()
+        scrollSpeed = savedScrollSpeed()
         scrollsPages = store.getBoolean("scrollsPages", false)
         tintsPages = store.getBoolean("tintsPages", true)
         volumeKeys = store.getBoolean("volumeKeys", false)
@@ -167,13 +247,17 @@ class Settings(context: Context) {
         edgeBrightness = store.getBoolean("edgeBrightness", false)
     }
 
+    private fun savedSpeed() = store.getFloat("speed", 1f).coerceIn(0.5f, 3f)
+
+    private fun savedScrollSpeed() = store.getInt("scrollSpeed", 4).coerceIn(1, 12)
+
     private fun savedTheme() = named(store.getString("theme", null), ThemeChoice.Auto)
 
     private fun savedSort() = named(store.getString("sort", null), Sort.Recent)
 
     private fun savedStyle() = ReadingStyle(
         store.getInt("textSize", defaults.textSize).coerceIn(ReadingStyle.TEXT_SIZES),
-        named(store.getString("font", null), defaults.font),
+        font(store.getString("font", null)),
         store.getInt("spacing", defaults.spacing).coerceIn(ReadingStyle.SPACINGS),
         store.getInt("margins", defaults.margins).coerceIn(ReadingStyle.MARGINS),
         store.getBoolean("scroll", defaults.scroll),
@@ -182,7 +266,7 @@ class Settings(context: Context) {
 
     private companion object {
         val WORDS = setOf("theme", "font", "sort")
-        val NUMBERS = setOf("textSize", "spacing", "margins")
+        val NUMBERS = setOf("textSize", "spacing", "margins", "scrollSpeed")
         val SWITCHES = setOf("scroll", "bookStyle", "scrollsPages", "tintsPages", "volumeKeys", "tapsForward", "edgeBrightness")
     }
 

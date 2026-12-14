@@ -187,6 +187,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     library.savePosition(entry.id, position, progress)
                 }
                 val pages = info.pages
+                // Fixed pages have no text to style.
+                val style = if (pages == null) library.use { it.style(entry.id) } else ""
+                settings.enter(style) { library.saveStyle(entry.id, it) }
                 val reader = if (pages != null) {
                     val key = opened.fingerprint()
                     PageReader(
@@ -195,7 +198,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     )
                 } else {
                     Reader(opened, info, entry.position, normalizerVersion(), viewModelScope, started, goal = place, onMoved = onMoved).also { reader ->
-                        format?.let { reader.setFormat(it.inLanguageOf(info)) }
+                        // With a style of its own, the right format follows at once. Using this one first would be seen.
+                        if (!settings.hasOwnStyle) format?.let { reader.setFormat(it.inLanguageOf(info)) }
                     }
                 }
                 book = null
@@ -226,6 +230,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         opening?.cancel()
         clock.stop()
         aloud.stop()
+        settings.leave()
         bookFinder?.close()
         bookFinder = null
         marks = null

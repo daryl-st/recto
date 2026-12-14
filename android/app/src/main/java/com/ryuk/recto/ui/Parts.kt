@@ -102,6 +102,14 @@ val AloudIcon: DrawScope.(Color) -> Unit = {
     }
 }
 
+/** An arrow down between two lines: text that moves by itself. */
+val ScrollIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.14f, 0.1f, 0.86f, 0.1f)
+    stroke(it, 0.5f, 0.3f, 0.5f, 0.88f)
+    stroke(it, 0.5f, 0.88f, 0.26f, 0.64f)
+    stroke(it, 0.5f, 0.88f, 0.74f, 0.64f)
+}
+
 val PauseIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.34f, 0.18f, 0.34f, 0.82f)
     stroke(it, 0.66f, 0.18f, 0.66f, 0.82f)

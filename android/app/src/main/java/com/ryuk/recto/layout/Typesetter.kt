@@ -48,7 +48,7 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
     private val mono = paint(0.85f, Typeface.MONOSPACE)
 
     /** Fonts differ in built-in height; this gives them all the same spacing. */
-    private val evenness = paint(1f, Typeface.SERIF).lineHeight() / body.lineHeight()
+    private val evenness = (paint(1f, Typeface.SERIF).lineHeight() / body.lineHeight()).takeIf { it in 0.3f..3f } ?: 1f
     private val scaled = HashMap<Pair<Float, Boolean>, TextPaint>()
 
     /**

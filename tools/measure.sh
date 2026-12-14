@@ -17,6 +17,10 @@ in_front() { adb shell dumpsys window | grep mCurrentFocus | grep -q "$app/"; }
 median() { sort -n | awk '{v[NR]=$1} END{print v[int((NR+1)/2)]}'; }
 check() { # name value budget unit
     local verdict=ok
+    if [[ -z $2 ]]; then
+        echo "$1: nothing measured; is the phone unlocked?" >&2
+        exit 1
+    fi
     if (($2 > $3)); then verdict=MISSED; failed=1; fi
     printf '%-28s %6s %s  (budget %s)  %s\n' "$1" "$2" "$4" "$3" "$verdict"
 }

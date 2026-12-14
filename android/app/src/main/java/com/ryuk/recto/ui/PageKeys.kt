@@ -14,6 +14,12 @@ class PageKeys(private val usesVolume: () -> Boolean) {
     /** True while a page is on screen with nothing over it. */
     var isListening = false
 
+    /** False while the app is not on the screen. */
+    var isVisible = true
+
+    /** Slides to the next page. Returns false if nobody would see it. */
+    fun slide() = isListening && isVisible && requests.tryEmit(1)
+
     /** Returns true if the key is taken, so the volume stays as it is. */
     fun onKey(code: Int, isDown: Boolean, repeat: Int): Boolean {
         if (!isListening) return false

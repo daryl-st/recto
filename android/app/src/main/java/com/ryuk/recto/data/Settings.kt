@@ -53,6 +53,10 @@ class Settings(context: Context) {
     var tintsPages by mutableStateOf(store.getBoolean("tintsPages", true))
         private set
 
+    /** Of the voice that reads aloud. */
+    var speed by mutableStateOf(store.getFloat("speed", 1f).coerceIn(0.5f, 3f))
+        private set
+
     var volumeKeys by mutableStateOf(store.getBoolean("volumeKeys", false))
         private set
 
@@ -76,6 +80,11 @@ class Settings(context: Context) {
             putBoolean("scrollsPages", scroll)
             putBoolean("tintsPages", tint)
         }
+    }
+
+    fun chooseSpeed(value: Float) {
+        speed = value
+        store.edit { putFloat("speed", value) }
     }
 
     fun chooseControls(volumeKeys: Boolean = this.volumeKeys, tapsForward: Boolean = this.tapsForward, edgeBrightness: Boolean = this.edgeBrightness) {

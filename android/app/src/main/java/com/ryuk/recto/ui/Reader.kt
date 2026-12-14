@@ -24,6 +24,7 @@ import com.ryuk.recto.layout.Typesetter
 import com.ryuk.recto.layout.decodeBitmap
 import com.ryuk.recto.layout.decodeLarge
 import com.ryuk.recto.layout.forScreen
+import com.ryuk.recto.speech.Passage
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineDispatcher
@@ -114,7 +115,7 @@ class Reader(
         private set
 
     /** Changes when the reader jumps, and scrolling must start over there. */
-    var jumps by mutableIntStateOf(0)
+    override var jumps by mutableIntStateOf(0)
         private set
 
     val previous get() = neighbor(-1)
@@ -167,6 +168,37 @@ class Reader(
         val offset = page.offsetAt(y)
         if (position.chapter.toInt() != page.chapter || position.offset.toInt() != offset) moved(page.chapter, offset)
         if (turned) load()
+    }
+
+    override val isPaged get() = format?.continuous != true
+    override val readingFrom get() = current.let { page ->
+        if (isPaged && page != null) Place(page.chapter, page.start) else Place(position.chapter.toInt(), position.offset.toInt())
+    }
+
+    override fun shows(chapter: Int, from: Int, to: Int) = current?.let { it.chapter == chapter && from < it.end && to > it.start } == true
+
+    override suspend fun prose(chapter: Int): List<Passage> = withContext(worker) { chapterAt(chapter) }?.blocks.orEmpty().map { block ->
+        val text = StringBuilder(block.text)
+        for (span in block.spans) {
+            // Nobody wants to hear the numbers of footnotes.
+            val (from, to) = span.start.toInt() to span.end.toInt()
+            if (span.link != null && NOTE.matches(block.text.substring(from, to))) for (i in from until to) text[i] = ' '
+        }
+        Passage(block.start.toInt(), text.toString())
+    }
+
+    override fun readOn(place: Place, slide: () -> Boolean) {
+        val after = next
+        if (isPaged && after != null && after.chapter == place.chapter && place.offset in after.start until after.end) {
+            if (!slide()) turn(1)
+            return
+        }
+        val page = sections[place.chapter]?.pages?.firstOrNull { place.offset in it.start until it.end }
+            ?: return show(at(place.chapter, place.offset))
+        if (page !== current) onTurned()
+        current = page
+        moved(page.chapter, if (isPaged) page.start else place.offset)
+        load()
     }
 
     override fun open(entry: TocEntry) = jump(entry.chapter.toInt(), entry.anchor)
@@ -531,6 +563,7 @@ class Reader(
 
     companion object {
         private const val QUOTE_LENGTH = 40
+        private val NOTE = Regex("""\s*[\[(]?(\d{1,4}|[*†‡§]+)[])]?\s*""")
 
         /** Characters that surely fit on one page before a place. */
         private const val NEAR = 240

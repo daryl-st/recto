@@ -6,6 +6,7 @@ import com.ryuk.recto.core.Position
 import com.ryuk.recto.core.TocEntry
 import com.ryuk.recto.layout.Link
 import com.ryuk.recto.layout.Stretch
+import com.ryuk.recto.speech.Passage
 
 /** What every open book can do, whether its text flows or its pages are fixed. */
 interface OpenBook {
@@ -26,6 +27,24 @@ interface OpenBook {
 
     /** What is on screen, or null while nothing is. */
     val here: Stretch?
+
+    /** Pages are turned, not scrolled. */
+    val isPaged: Boolean
+
+    /** Changes whenever the reader moves to another place in one go. */
+    val jumps: Int
+
+    /** Where someone who starts reading now would begin. */
+    val readingFrom: Place
+
+    /** Whether any of this text is on the page being read. */
+    fun shows(chapter: Int, from: Int, to: Int): Boolean
+
+    /** The running text of a chapter, for reading it aloud. Empty if there is none. */
+    suspend fun prose(chapter: Int): List<Passage>
+
+    /** Moves on to a place that is being read aloud. [slide] turns one page visibly, if it can. */
+    fun readOn(place: Place, slide: () -> Boolean)
 
     fun open(entry: TocEntry)
     fun follow(link: Link)

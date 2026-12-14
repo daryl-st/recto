@@ -1,6 +1,7 @@
 package com.ryuk.recto.ui
 
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.runtime.SideEffect
 import android.graphics.Bitmap
 import android.graphics.BlendMode as AndroidBlendMode
 import android.graphics.ColorMatrix
@@ -89,6 +90,7 @@ import kotlinx.coroutines.launch
 fun PagesView(reader: PageReader, surface: Surface, settings: Settings, margins: PaddingValues, chrome: Boolean, onChrome: (Boolean) -> Unit) {
     val size = LocalWindowInfo.current.containerSize
     if (size.width <= 0 || size.height <= 0) return
+    SideEffect { reader.isPaged = !settings.scrollsPages && !reader.isStrip }
     val colors = palette
     val tint = if (reader.isComic || !settings.tintsPages) null else remember(colors) { tintOf(colors) }
     // A new size lays everything out again.

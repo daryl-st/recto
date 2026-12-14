@@ -97,7 +97,12 @@ import com.ryuk.recto.layout.Mark
 import com.ryuk.recto.layout.Page
 import com.ryuk.recto.layout.ReadingFont
 import com.ryuk.recto.layout.Stretch
+import com.ryuk.recto.speech.Narrator
+import com.ryuk.recto.speech.ReadAloud
+import com.ryuk.recto.speech.Sentence
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
@@ -112,6 +117,7 @@ class Surface(
     val selecting: Selecting,
     /** Pages to turn without a touch: 1 for the next, -1 for the previous. */
     val turns: Flow<Int> = emptyFlow(),
+    val narrator: Narrator? = null,
     /** Shows a picture on the whole screen. */
     val onPicture: (ImageItem) -> Unit = {},
 )
@@ -125,6 +131,7 @@ fun ReaderScreen(
     lookup: Lookup,
     settings: Settings,
     keys: PageKeys,
+    aloud: ReadAloud,
     margins: PaddingValues,
     chrome: Boolean,
     onChrome: (Boolean) -> Unit,
@@ -140,7 +147,7 @@ fun ReaderScreen(
     val selecting = remember(open) { Selecting() }
     var picture by remember(open) { mutableStateOf<ImageItem?>(null) }
     var defining by remember(open) { mutableStateOf<List<Definition>?>(null) }
-    val surface = Surface(marks, finder, selecting, keys.turns) { picture = it }
+    val surface = Surface(marks, finder, selecting, keys.turns, aloud.narrator) { picture = it }
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     // A new layout moves the text away from under the handles.
@@ -153,6 +160,8 @@ fun ReaderScreen(
     // Sheets have their own window and get the keys first.
     SideEffect { keys.isListening = open?.here != null && !isSearching && picture == null }
     DisposableEffect(keys) { onDispose { keys.isListening = false } }
+    // The page must stay while something on it is being selected.
+    LaunchedEffect(selecting.isActive) { if (selecting.isActive) aloud.pause() }
     var isDimming by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(palette.paper).brightnessEdge(settings, context) { isDimming = it }) {
         val page = reader?.current
@@ -222,10 +231,13 @@ fun ReaderScreen(
         if (!chrome && !selecting.isActive) {
             val place = Modifier.align(Alignment.BottomCenter).padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM + 8.dp)
             val origin = open?.origin
-            if (open?.isAway == true && origin != null) {
-                ReturnBar("Back to ${open.label(origin)}", place, open::goBack)
-            } else if (finder != null) {
-                FoundBar(finder, place) { isSearching = true }
+            Column(place, Arrangement.spacedBy(10.dp), Alignment.CenterHorizontally) {
+                if (open?.isAway == true && origin != null) {
+                    ReturnBar("Back to ${open.label(origin)}", Modifier, open::goBack)
+                } else if (finder != null) {
+                    FoundBar(finder, Modifier) { isSearching = true }
+                }
+                if (aloud.narrator.isActive) AloudBar(aloud, settings.speed)
             }
         }
 
@@ -268,7 +280,7 @@ fun ReaderScreen(
                 exit = fadeOut(tween(120)) + slideOutVertically(tween(180)) { it / 4 },
             ) {
                 Scrubber(
-                    open, here, marks,
+                    open, here, marks, aloud, { onChrome(false) },
                     Modifier.padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM),
                 )
             }
@@ -419,7 +431,10 @@ fun marksOn(page: com.ryuk.recto.layout.Sheet, surface: Surface): List<Mark> {
     val selection by remember(page, surface.selecting) {
         derivedStateOf { surface.selecting.selection?.takeIf { it.chapter == page.chapter && it.start < page.end && it.end > page.start } }
     }
-    return remember(page, colors, highlights, hits, current, selection) {
+    val spoken by remember(page, surface.narrator) {
+        derivedStateOf { surface.narrator?.spoken?.takeIf { it.chapter == page.chapter && it.start < page.end && it.end > page.start } }
+    }
+    return remember(page, colors, highlights, hits, current, selection, spoken) {
         val strength = if (colors.isDark) 0.36f else 0.42f
         buildList {
             for (highlight in highlights) {
@@ -432,8 +447,27 @@ fun marksOn(page: com.ryuk.recto.layout.Sheet, surface: Surface): List<Mark> {
                 val areas = page.areas(hit.start.toInt(), hit.end.toInt())
                 add(Mark(areas, colors.accent.copy(alpha = if (hit === current) 0.4f else 0.16f).toArgb()))
             }
+            spoken?.let { add(Mark(page.areas(it.start, it.end), colors.accent.copy(alpha = 0.18f).toArgb())) }
             selection?.let { add(Mark(page.areas(it.start, it.end), colors.accent.copy(alpha = 0.28f).toArgb())) }
         }
+    }
+}
+
+/** Small, as the page is what matters, and always there while a voice is reading. */
+@Composable
+private fun AloudBar(aloud: ReadAloud, speed: Float) {
+    val isPlaying = aloud.narrator.isPlaying
+    Row(
+        Modifier.clip(CircleShape).background(palette.surface).border(1.dp, palette.line, CircleShape).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(if (isPlaying) "Pause" else "Go on", onClick = aloud::toggle, draw = if (isPlaying) PauseIcon else PlayIcon)
+        Box(
+            Modifier.heightIn(min = 48.dp).clip(CircleShape).clickable(role = Role.Button, onClickLabel = "Change the speed", onClick = aloud::nextSpeed)
+                .padding(horizontal = 14.dp),
+            Alignment.Center,
+        ) { Words("${if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()}×", Type.label) }
+        IconButton("Stop reading aloud", onClick = aloud::stop, draw = CloseIcon)
     }
 }
 
@@ -505,6 +539,28 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
             // Each in its own coroutine, as a touch cancels it.
             surface.turns.collect { launch { state.animateScrollBy(it * state.layoutInfo.viewportSize.height * SCREENFUL) } }
         }
+        LaunchedEffect(state, surface.narrator) {
+            val narrator = surface.narrator ?: return@LaunchedEffect
+            /** Distance from the top of the screen, or null if it is not near. */
+            fun heightOf(sentence: Sentence): Int? = state.layoutInfo.let { info ->
+                info.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                    latest.firstOrNull { it.key == item.key && it.chapter == sentence.chapter && sentence.start in it.start until it.end }
+                        ?.let { item.offset - info.viewportStartOffset + it.yOf(sentence.start) }
+                }
+            }
+            var last: Sentence? = null
+            snapshotFlow { narrator.spoken }.filterNotNull().collectLatest { sentence ->
+                val room = state.layoutInfo.viewportSize.height
+                // Whoever scrolled away to look at something else is left alone.
+                val wasSeen = last?.let { before -> heightOf(before)?.let { it > -room / 3 && it < room } == true } != false
+                last = sentence
+                val y = heightOf(sentence)
+                if (!wasSeen || y != null && y > 0 && y < room * 0.7f) return@collectLatest
+                if (y != null) return@collectLatest state.animateScrollBy(y - room * 0.14f).let {}
+                val index = latest.indexOfFirst { it.chapter == sentence.chapter && sentence.start in it.start until it.end }
+                if (index >= 0) state.scrollToItem(index, (latest[index].yOf(sentence.start) - room * 0.14f).toInt())
+            }
+        }
         val isChrome by rememberUpdatedState(chrome)
         val left = margins.calculateStartPadding(LocalLayoutDirection.current)
         val leftPixels = with(density) { left.toPx() }
@@ -573,7 +629,7 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
 private val Page.key get() = "$chapter:$start"
 
 @Composable
-private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, modifier: Modifier) {
+private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, aloud: ReadAloud, onAloud: () -> Unit, modifier: Modifier) {
     val progress = reader.progress()
     val title = reader.title()
     val onSeek = reader::seek
@@ -586,6 +642,18 @@ private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, modifier: M
             Words(reader.label(shown), Type.small, color = colors.muted)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (reader.hasText) {
+                val isPlaying = aloud.narrator.isPlaying
+                IconButton(
+                    if (isPlaying) "Stop reading aloud" else "Read aloud", Modifier.padding(end = 12.dp).offset(x = (-12).dp),
+                    color = if (isPlaying) colors.accent else colors.ink,
+                    onClick = {
+                        if (isPlaying) aloud.stop() else aloud.start(reader)
+                        onAloud()
+                    },
+                    draw = AloudIcon,
+                )
+            }
             Canvas(
                 Modifier
                     .weight(1f)

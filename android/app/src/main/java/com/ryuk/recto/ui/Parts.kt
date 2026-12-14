@@ -83,6 +83,40 @@ private fun DrawScope.stroke(color: Color, x1: Float, y1: Float, x2: Float, y2: 
     color, Offset(size.width * x1, size.height * y1), Offset(size.width * x2, size.height * y2), 1.75.dp.toPx(), StrokeCap.Round,
 )
 
+/** A loudspeaker: reading aloud. */
+val AloudIcon: DrawScope.(Color) -> Unit = {
+    val width = 1.75.dp.toPx()
+    val horn = Path().apply {
+        moveTo(size.width * 0.08f, size.height * 0.38f)
+        lineTo(size.width * 0.26f, size.height * 0.38f)
+        lineTo(size.width * 0.5f, size.height * 0.16f)
+        lineTo(size.width * 0.5f, size.height * 0.84f)
+        lineTo(size.width * 0.26f, size.height * 0.62f)
+        lineTo(size.width * 0.08f, size.height * 0.62f)
+        close()
+    }
+    drawPath(horn, it, style = Stroke(width, join = StrokeJoin.Round))
+    for (reach in listOf(0.2f, 0.4f)) {
+        val wave = androidx.compose.ui.geometry.Size(size.width * reach * 2, size.height * reach * 2)
+        drawArc(it, -42f, 84f, false, Offset(size.width * (0.52f - reach), size.height * (0.5f - reach)), wave, style = Stroke(width, cap = StrokeCap.Round))
+    }
+}
+
+val PauseIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.34f, 0.18f, 0.34f, 0.82f)
+    stroke(it, 0.66f, 0.18f, 0.66f, 0.82f)
+}
+
+val PlayIcon: DrawScope.(Color) -> Unit = {
+    val shape = Path().apply {
+        moveTo(size.width * 0.28f, size.height * 0.16f)
+        lineTo(size.width * 0.82f, size.height * 0.5f)
+        lineTo(size.width * 0.28f, size.height * 0.84f)
+        close()
+    }
+    drawPath(shape, it, style = Stroke(1.75.dp.toPx(), join = StrokeJoin.Round))
+}
+
 val BackIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.1f, 0.5f, 0.92f, 0.5f)
     stroke(it, 0.1f, 0.5f, 0.42f, 0.18f)

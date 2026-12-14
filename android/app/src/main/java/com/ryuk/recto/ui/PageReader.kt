@@ -29,6 +29,7 @@ import com.ryuk.recto.layout.Link
 import com.ryuk.recto.layout.Stretch
 import com.ryuk.recto.layout.decodeBitmap
 import com.ryuk.recto.layout.forScreen
+import com.ryuk.recto.speech.Passage
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
 import java.util.Locale
@@ -96,7 +97,7 @@ class PageReader(
         private set
 
     /** Changes when the reader jumps, and scrolling must start over there. */
-    var jumps by mutableIntStateOf(0)
+    override var jumps by mutableIntStateOf(0)
         private set
     override var origin by mutableStateOf<Position?>(null)
         private set
@@ -311,6 +312,27 @@ class PageReader(
         if (turns > Reader.PASSING) isAway = false
         if (turns > LEFT_BEHIND) origin = null
         moved()
+    }
+
+    /** Set by whoever shows the pages. */
+    override var isPaged = true
+    override val readingFrom get() = Place(current, 0)
+
+    override fun shows(chapter: Int, from: Int, to: Int) = chapter == current
+
+    override suspend fun prose(chapter: Int): List<Passage> {
+        readText(chapter)
+        val text = leaves[chapter]?.text.orEmpty()
+        return if (text.isEmpty()) emptyList() else listOf(Passage(0, text))
+    }
+
+    override fun readOn(place: Place, slide: () -> Boolean) {
+        if (isPaged && place.chapter == current + 1) {
+            if (!slide()) turn(1)
+            return
+        }
+        scrolledTo(place.chapter)
+        if (!isPaged) jumps++
     }
 
     override fun open(entry: TocEntry) = jump(entry.chapter.toInt())

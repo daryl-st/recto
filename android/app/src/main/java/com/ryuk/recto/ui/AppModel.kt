@@ -35,6 +35,8 @@ import com.ryuk.recto.data.Settings
 import com.ryuk.recto.data.Shelf
 import com.ryuk.recto.data.ShelfView
 import com.ryuk.recto.layout.PageFormat
+import com.ryuk.recto.speech.ReadAloud
+import com.ryuk.recto.speech.Silence
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -64,7 +66,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val arranger = Arranger()
 
     val lookup = Lookup(application)
-    val keys = PageKeys { settings.volumeKeys }
+    /** While a voice is reading, the volume keys are for its volume. */
+    val keys: PageKeys = PageKeys { settings.volumeKeys && !aloud.narrator.isPlaying }
+    val aloud: ReadAloud = ReadAloud(application, viewModelScope, settings, keys::slide, ::onSilence)
     private val clock = ReadingClock(SystemClock::elapsedRealtime, library::addReading)
 
     /** Kept here, so the results are still there after looking into a book. */
@@ -124,10 +128,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         view = value
     }
 
-    fun onLeave() = clock.pause()
+    fun onLeave() {
+        keys.isVisible = false
+        clock.pause()
+    }
 
     fun onReturn() {
         clock.resume()
+        keys.isVisible = true
         if (shelf != null) scanner.scanIfStale()
     }
 
@@ -217,6 +225,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun close() {
         opening?.cancel()
         clock.stop()
+        aloud.stop()
         bookFinder?.close()
         bookFinder = null
         marks = null
@@ -333,6 +342,20 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 Log.w("Recto", "could not export", e)
                 Message("Recto couldn't save the file there.")
             }
+        }
+    }
+
+    private fun onSilence(why: Silence, locale: Locale) {
+        val settings = { ->
+            runCatching {
+                getApplication<Application>().startActivity(Intent("com.android.settings.TTS_SETTINGS").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            Unit
+        }
+        message = when (why) {
+            Silence.NoEngine -> Message("Your phone has no voice for reading aloud.", "Settings", settings)
+            Silence.NoVoice -> Message("Your phone has no offline voice for ${locale.getDisplayLanguage(Locale.ENGLISH)}.", "Settings", settings)
+            Silence.NothingToRead -> Message("There is no text to read aloud from here.")
         }
     }
 

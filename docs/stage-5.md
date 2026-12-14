@@ -47,10 +47,11 @@ Parts of the arm64 APK: the core 9.8 MB, the dictionary 7.5 MB, Kotlin code 2.8 
 
 69 unit and 6 integration tests of the core, and 42 tests on the phone, all pass. The merged manifest does not ask for INTERNET. Footnotes were also checked against every link in 67 test books; chapter numbers in capitals and links back from notes are not mistaken for notes.
 
+A real comic, "The Yellow Kid" volume 1, arrived after these measurements: a compressed RAR 5 archive of 32 MB with 68 pages. It opens in 14 ms on the PC, every page unpacks exactly as it does with libarchive, and 200 rounds of random damage cause no crash. It was not opened on the phone yet.
+
 ## Not done yet
 
 - Opening a picture with two fingers was not tried by script, as `adb` has no second finger
 - Looking up words in a PDF, and all of this in scroll mode, were not tried by hand on the phone
-- A real CBR file: the download was still running
 - Dictionaries for other languages, and StarDict files
 - Measurements on a low-end phone

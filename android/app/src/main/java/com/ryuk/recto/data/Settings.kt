@@ -53,6 +53,19 @@ class Settings(context: Context) {
     var tintsPages by mutableStateOf(store.getBoolean("tintsPages", true))
         private set
 
+    var volumeKeys by mutableStateOf(store.getBoolean("volumeKeys", false))
+        private set
+
+    /** Touching either side of a page goes forward; swiping still goes both ways. */
+    var tapsForward by mutableStateOf(store.getBoolean("tapsForward", false))
+        private set
+    var edgeBrightness by mutableStateOf(store.getBoolean("edgeBrightness", false))
+        private set
+
+    /** While reading, from 0 to 1. Null follows the phone. Not part of a backup, as screens differ. */
+    var brightness by mutableStateOf(store.getFloat("brightness", -1f).takeIf { it in 0f..1f })
+        private set
+
     var sort by mutableStateOf(savedSort())
         private set
 
@@ -63,6 +76,24 @@ class Settings(context: Context) {
             putBoolean("scrollsPages", scroll)
             putBoolean("tintsPages", tint)
         }
+    }
+
+    fun chooseControls(volumeKeys: Boolean = this.volumeKeys, tapsForward: Boolean = this.tapsForward, edgeBrightness: Boolean = this.edgeBrightness) {
+        this.volumeKeys = volumeKeys
+        this.tapsForward = tapsForward
+        this.edgeBrightness = edgeBrightness
+        if (!edgeBrightness) dim(null)
+        store.edit {
+            putBoolean("volumeKeys", volumeKeys)
+            putBoolean("tapsForward", tapsForward)
+            putBoolean("edgeBrightness", edgeBrightness)
+        }
+    }
+
+    /** Saved only when [isFinal], as it changes with every move of the finger. */
+    fun dim(level: Float?, isFinal: Boolean = true) {
+        brightness = level
+        if (isFinal) store.edit { putFloat("brightness", level ?: -1f) }
     }
 
     /** What was chosen for a comic, as many do not say that they are read from right to left. */
@@ -122,6 +153,9 @@ class Settings(context: Context) {
         sort = savedSort()
         scrollsPages = store.getBoolean("scrollsPages", false)
         tintsPages = store.getBoolean("tintsPages", true)
+        volumeKeys = store.getBoolean("volumeKeys", false)
+        tapsForward = store.getBoolean("tapsForward", false)
+        edgeBrightness = store.getBoolean("edgeBrightness", false)
     }
 
     private fun savedTheme() = named(store.getString("theme", null), ThemeChoice.Auto)
@@ -140,7 +174,7 @@ class Settings(context: Context) {
     private companion object {
         val WORDS = setOf("theme", "font", "sort")
         val NUMBERS = setOf("textSize", "spacing", "margins")
-        val SWITCHES = setOf("scroll", "bookStyle", "scrollsPages", "tintsPages")
+        val SWITCHES = setOf("scroll", "bookStyle", "scrollsPages", "tintsPages", "volumeKeys", "tapsForward", "edgeBrightness")
     }
 
     private inline fun <reified T : Enum<T>> named(name: String?, default: T) =

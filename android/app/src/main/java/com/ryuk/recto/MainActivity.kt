@@ -2,6 +2,7 @@ package com.ryuk.recto
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
@@ -49,6 +50,17 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         model.onReturn()
     }
+
+    override fun onStop() {
+        super.onStop()
+        model.onLeave()
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent) =
+        model.keys.onKey(keyCode, isDown = true, event.repeatCount) || super.onKeyDown(keyCode, event)
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent) =
+        model.keys.onKey(keyCode, isDown = false, 0) || super.onKeyUp(keyCode, event)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)

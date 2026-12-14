@@ -1,5 +1,8 @@
 package com.ryuk.recto.ui
 
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.gestures.animateScrollBy
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.activity.compose.BackHandler
@@ -94,8 +97,11 @@ import com.ryuk.recto.layout.Mark
 import com.ryuk.recto.layout.Page
 import com.ryuk.recto.layout.ReadingFont
 import com.ryuk.recto.layout.Stretch
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
 
 private enum class Sheet { Contents, Appearance }
 
@@ -104,6 +110,8 @@ class Surface(
     val marks: Marks?,
     val finder: BookFinder?,
     val selecting: Selecting,
+    /** Pages to turn without a touch: 1 for the next, -1 for the previous. */
+    val turns: Flow<Int> = emptyFlow(),
     /** Shows a picture on the whole screen. */
     val onPicture: (ImageItem) -> Unit = {},
 )
@@ -116,6 +124,7 @@ fun ReaderScreen(
     finder: BookFinder?,
     lookup: Lookup,
     settings: Settings,
+    keys: PageKeys,
     margins: PaddingValues,
     chrome: Boolean,
     onChrome: (Boolean) -> Unit,
@@ -131,7 +140,7 @@ fun ReaderScreen(
     val selecting = remember(open) { Selecting() }
     var picture by remember(open) { mutableStateOf<ImageItem?>(null) }
     var defining by remember(open) { mutableStateOf<List<Definition>?>(null) }
-    val surface = Surface(marks, finder, selecting) { picture = it }
+    val surface = Surface(marks, finder, selecting, keys.turns) { picture = it }
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     // A new layout moves the text away from under the handles.
@@ -140,7 +149,12 @@ fun ReaderScreen(
     BackHandler(selecting.isActive) { selecting.clear() }
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    Box(Modifier.fillMaxSize().background(palette.paper)) {
+    val context = LocalContext.current
+    // Sheets have their own window and get the keys first.
+    SideEffect { keys.isListening = open?.here != null && !isSearching && picture == null }
+    DisposableEffect(keys) { onDispose { keys.isListening = false } }
+    var isDimming by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize().background(palette.paper).brightnessEdge(settings, context) { isDimming = it }) {
         val page = reader?.current
         val here = open?.here
         if (fixed != null && !fixed.failed) {
@@ -175,6 +189,8 @@ fun ReaderScreen(
                         image?.let { picture = it } != null
                     }
                     .selecting(selecting, haptics) { onChrome(false) },
+                turns = keys.turns,
+                left = if (settings.tapsForward) 1 else -1,
             ) { PageView(it, reader, surface, margins, isCurrent = it === page) }
         } else if (open?.failed == true) {
             Words(
@@ -202,6 +218,7 @@ fun ReaderScreen(
                 },
             )
         }
+        BrightnessLevel(isDimming, settings.brightness ?: 0f, Modifier.align(Alignment.CenterStart).padding(start = 48.dp))
         if (!chrome && !selecting.isActive) {
             val place = Modifier.align(Alignment.BottomCenter).padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM + 8.dp)
             val origin = open?.origin
@@ -286,6 +303,9 @@ fun ReaderScreen(
         null -> {}
     }
 }
+
+/** How far a key scrolls: a few lines stay to find the place again. */
+const val SCREENFUL = 0.86f
 
 /** Frames at the edge before a held selection turns the page. */
 private const val HOLD = 30
@@ -481,6 +501,10 @@ private fun ScrollView(reader: Reader, surface: Surface, margins: PaddingValues,
         LaunchedEffect(state) {
             snapshotFlow { state.isScrollInProgress }.filter { it }.collect { onChrome(false) }
         }
+        LaunchedEffect(state, surface.turns) {
+            // Each in its own coroutine, as a touch cancels it.
+            surface.turns.collect { launch { state.animateScrollBy(it * state.layoutInfo.viewportSize.height * SCREENFUL) } }
+        }
         val isChrome by rememberUpdatedState(chrome)
         val left = margins.calculateStartPadding(LocalLayoutDirection.current)
         val leftPixels = with(density) { left.toPx() }
@@ -638,6 +662,7 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
                 }
                 Toggle("Scroll instead of turning pages", style.scroll) { settings.choose(style.copy(scroll = it)) }
                 Toggle("Keep the book's own layout", style.bookStyle) { settings.choose(style.copy(bookStyle = it)) }
+                Controls(settings, turns = !style.scroll)
             }
         }
         TextButton(if (more) "Less" else "More", Modifier.align(Alignment.CenterHorizontally)) { more = !more }
@@ -668,8 +693,18 @@ private fun PagesSheet(reader: PageReader, settings: Settings, onClose: () -> Un
             } else {
                 Toggle("Color pages like the theme", settings.tintsPages) { settings.choosePages(tint = it) }
             }
+            Controls(settings, turns = !reader.isStrip && !settings.scrollsPages)
         }
     }
+}
+
+/** How to turn pages without swiping, and the brightness. */
+@Composable
+private fun Controls(settings: Settings, turns: Boolean) {
+    Toggle("Turn pages with the volume keys", settings.volumeKeys) { settings.chooseControls(volumeKeys = it) }
+    if (turns) Toggle("Touch either side to go forward", settings.tapsForward) { settings.chooseControls(tapsForward = it) }
+    Toggle("Slide along the left edge for brightness", settings.edgeBrightness) { settings.chooseControls(edgeBrightness = it) }
+    if (settings.brightness != null) TextButton("Use the phone's brightness") { settings.dim(null) }
 }
 
 /** One of a row of samples, with its name below. */

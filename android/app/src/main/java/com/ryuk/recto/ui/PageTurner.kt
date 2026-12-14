@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -35,6 +36,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -90,6 +93,11 @@ fun <T : Any> PageTurner(
     /** Handles touches before the page turns. */
     gestures: Modifier,
     modifier: Modifier = Modifier,
+    /** Pages to turn without a touch: 1 slides the page away to the left, -1 back. */
+    turns: Flow<Int> = emptyFlow(),
+    /** Which way touching each side turns. */
+    left: Int = -1,
+    right: Int = 1,
     content: @Composable (T) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -100,6 +108,8 @@ fun <T : Any> PageTurner(
     val turn by rememberUpdatedState(onTurn)
     val tap by rememberUpdatedState(onTap)
     val middleTap by rememberUpdatedState(onMiddleTap)
+    val sides by rememberUpdatedState(left to right)
+    LaunchedEffect(turns) { turns.collect { state.turn(it, 0f, turn) } }
 
     Box(
         modifier
@@ -124,8 +134,8 @@ fun <T : Any> PageTurner(
                 detectTapGestures(onLongPress = {}) { position ->
                     when {
                         tap(position) -> {}
-                        position.x < size.width * 0.28f -> state.turn(-1, 0f, turn)
-                        position.x > size.width * 0.72f -> state.turn(1, 0f, turn)
+                        position.x < size.width * 0.28f -> state.turn(sides.first, 0f, turn)
+                        position.x > size.width * 0.72f -> state.turn(sides.second, 0f, turn)
                         else -> middleTap()
                     }
                 }

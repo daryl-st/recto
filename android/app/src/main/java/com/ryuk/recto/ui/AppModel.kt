@@ -3,6 +3,7 @@ package com.ryuk.recto.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -17,6 +18,7 @@ import com.ryuk.recto.core.BookException
 import com.ryuk.recto.core.BookInfo
 import com.ryuk.recto.core.MarkedBook
 import com.ryuk.recto.core.Position
+import com.ryuk.recto.core.ReadingDay
 import com.ryuk.recto.core.ShelfBook
 import com.ryuk.recto.core.Store
 import com.ryuk.recto.core.markdown
@@ -26,6 +28,7 @@ import com.ryuk.recto.data.BookFiles
 import com.ryuk.recto.data.Covers
 import com.ryuk.recto.data.Library
 import com.ryuk.recto.data.Lookup
+import com.ryuk.recto.data.ReadingClock
 import com.ryuk.recto.data.Scanner
 import com.ryuk.recto.data.Search
 import com.ryuk.recto.data.Settings
@@ -61,6 +64,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val arranger = Arranger()
 
     val lookup = Lookup(application)
+    val keys = PageKeys { settings.volumeKeys }
+    private val clock = ReadingClock(SystemClock::elapsedRealtime, library::addReading)
 
     /** Kept here, so the results are still there after looking into a book. */
     val finder = LibraryFinder(library, search, viewModelScope)
@@ -119,7 +124,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         view = value
     }
 
+    fun onLeave() = clock.pause()
+
     fun onReturn() {
+        clock.resume()
         if (shelf != null) scanner.scanIfStale()
     }
 
@@ -166,7 +174,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 val opened = book ?: return@launch
                 val entry = library.recordOpen(opened, if (lasting) address.toString() else "")
                 openId = entry.id
-                val onMoved = { position: Position, progress: Float -> library.savePosition(entry.id, position, progress) }
+                val onMoved = { position: Position, progress: Float -> 
+                    clock.tick()
+                    library.savePosition(entry.id, position, progress)
+                }
                 val pages = info.pages
                 val reader = if (pages != null) {
                     val key = opened.fingerprint()
@@ -181,6 +192,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 }
                 book = null
                 this@AppModel.reader = reader
+                clock.start(entry.id)
                 marks = Marks(library, entry.id, opened, reader, viewModelScope, ::remove, ::storageFailed)
                 bookFinder = BookFinder(opened, search, reader, viewModelScope).also { if (found.isNotEmpty()) it.look(found, place) }
                 // A book that was not on the shelf before can now be found there.
@@ -204,6 +216,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun close() {
         opening?.cancel()
+        clock.stop()
         bookFinder?.close()
         bookFinder = null
         marks = null
@@ -219,6 +232,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() = close()
+
+    /** Days with reading since [since], in one book or in all if [book] is 0. */
+    suspend fun reading(book: Long = 0, since: Long = 0): List<ReadingDay> = try {
+        library.use { it.reading(book, since) }
+    } catch (e: BookException) {
+        Log.w("Recto", "could not read the reading time", e)
+        emptyList()
+    }
 
     fun readNotebook() {
         viewModelScope.launch {

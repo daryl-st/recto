@@ -14,6 +14,7 @@ import com.ryuk.recto.core.Position
 import com.ryuk.recto.core.ShelfBook
 import com.ryuk.recto.core.Store
 import java.io.File
+import java.time.LocalDate
 import java.util.concurrent.Executors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +93,17 @@ class Library(private val context: Context, private val scope: CoroutineScope) {
                 store.savePosition(id, position, progress, now)
             } catch (e: BookException) {
                 Log.w("Recto", "could not save the position", e)
+            }
+        }
+    }
+
+    fun addReading(id: Long, seconds: Long) {
+        val day = LocalDate.now().toEpochDay()
+        DATABASE.execute {
+            try {
+                store.addReading(id, day, seconds)
+            } catch (e: BookException) {
+                Log.w("Recto", "could not save the reading time", e)
             }
         }
     }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,12 +100,13 @@ fun ArrangeSheet(model: AppModel, onClose: () -> Unit) {
 @Composable
 fun AboutSheet(book: ShelfBook, model: AppModel, onClose: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
+    val seconds by produceState(0L, book.id) { value = model.reading(book.id).sumOf { it.seconds } }
     BottomSheet(onClose, spacing = Arrangement.spacedBy(2.dp)) {
         Words(book.title, Type.title, Modifier.semantics { heading() }, maxLines = 3)
         val series = book.series.takeIf { it.isNotEmpty() }?.let { name ->
             book.seriesIndex?.let { "$name, book ${if (it % 1f == 0f) it.toInt().toString() else it.toString()}" } ?: name
         }
-        val details = listOf(book.author, series.orEmpty(), book.format).filter { it.isNotEmpty() }
+        val details = listOf(book.author, series.orEmpty(), book.format, if (seconds >= 60) "${duration(seconds)} read" else "").filter { it.isNotEmpty() }
         Words(details.joinToString("  ·  "), Type.small, Modifier.padding(top = 4.dp, bottom = 10.dp), palette.muted, maxLines = 3)
         Toggle("Finished", book.finished) { finished -> model.library.change { it.setFinished(book.id, finished) } }
         SectionTitle("Collections")

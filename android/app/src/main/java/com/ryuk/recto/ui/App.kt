@@ -61,6 +61,7 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
     val margins = pageMargins(model.settings.style.marginDp.dp)
     var chrome by remember(model.isReading) { mutableStateOf(false) }
     UpdateFormat(model, margins)
+    ScreenBrightness(window, model.settings.brightness.takeIf { model.isReading })
     SystemBars(window, visible = !model.isReading || chrome, dark = colors.isDark)
 
     RectoTheme(colors) {
@@ -89,7 +90,7 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
                         Box(shared(model.openId).fillMaxSize()) {
                             val export = rememberExport(model, model.openId, model.reader?.info?.title.orEmpty())
                             ReaderScreen(
-                                reader, model.marks, model.bookFinder, model.lookup, model.settings, margins, chrome, { chrome = it }, model::close, export,
+                                reader, model.marks, model.bookFinder, model.lookup, model.settings, model.keys, margins, chrome, { chrome = it }, model::close, export,
                             )
                         }
                     }

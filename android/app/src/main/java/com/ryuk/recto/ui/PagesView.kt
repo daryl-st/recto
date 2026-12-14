@@ -1,5 +1,6 @@
 package com.ryuk.recto.ui
 
+import androidx.compose.foundation.gestures.animateScrollBy
 import android.graphics.Bitmap
 import android.graphics.BlendMode as AndroidBlendMode
 import android.graphics.ColorMatrix
@@ -80,6 +81,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Fixed pages, turning or scrolling, with pinching to enlarge them. */
@@ -92,7 +94,7 @@ fun PagesView(reader: PageReader, surface: Surface, settings: Settings, margins:
     // A new size lays everything out again.
     key(size) {
         if (settings.scrollsPages || reader.isStrip) ScrollingPages(reader, surface, size, tint, margins, chrome, onChrome)
-        else TurningPages(reader, surface, size, tint, margins, chrome, onChrome)
+        else TurningPages(reader, surface, settings.tapsForward, size, tint, margins, chrome, onChrome)
     }
 }
 
@@ -267,7 +269,7 @@ private class Detail(val piece: Piece, val bitmap: Bitmap)
 
 @Composable
 private fun TurningPages(
-    reader: PageReader, surface: Surface, size: IntSize, tint: ColorMatrixColorFilter?, margins: PaddingValues, chrome: Boolean, onChrome: (Boolean) -> Unit,
+    reader: PageReader, surface: Surface, tapsForward: Boolean, size: IntSize, tint: ColorMatrixColorFilter?, margins: PaddingValues, chrome: Boolean, onChrome: (Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
@@ -312,6 +314,9 @@ private fun TurningPages(
             },
             onMiddleTap = { middle.tap(tapped) },
             gestures = Modifier.selecting(surface.selecting, haptics) { onChrome(false) },
+            turns = remember(surface.turns, forward) { surface.turns.map { it * forward } },
+            left = if (tapsForward) forward else -1,
+            right = if (tapsForward) forward else 1,
         ) { page -> PageSheet(reader, page, zoomOf(page), surface, size, tint, margins, isCurrent = page == current) }
     }
 }
@@ -523,6 +528,9 @@ private fun ScrollingPages(
                 val atEnd = !state.canScrollForward
                 slices.getOrNull(if (atEnd) slices.lastIndex else item.index)?.let { reader.scrolledTo(it.page) }
             }
+        }
+        LaunchedEffect(surface.turns) {
+            surface.turns.collect { launch { state.animateScrollBy(it * size.height * SCREENFUL / zoom.scale) } }
         }
         LaunchedEffect(Unit) {
             snapshotFlow { state.isScrollInProgress }.filter { it }.collect { onChrome(false) }

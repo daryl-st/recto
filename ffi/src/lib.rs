@@ -334,12 +334,111 @@ impl Book {
         let (chapter, anchor) = self.lock().resolve_link(&link)?;
         Some(LinkTarget { chapter: chapter as u32, anchor })
     }
+
+    /// The footnote that a link with this text leads to, if it is one.
+    pub fn note(&self, link: String, label: String) -> Option<Note> {
+        let (chapter, text) = self.lock().note(&link, &label)?;
+        Some(Note { chapter: chapter as u32, text: text.into() })
+    }
 }
 
 impl Book {
     fn lock(&self) -> MutexGuard<'_, core::Book> {
         // Reading never leaves the book half-changed, so a poisoned lock is safe.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct Note {
+    pub chapter: u32,
+    /// Only the note, with offsets of the chapter it is in.
+    pub text: Chapter,
+}
+
+/// A dictionary that is part of a larger file, such as the app itself.
+#[derive(uniffi::Object)]
+pub struct Dictionary(Mutex<core::dictionary::Dictionary<Section>>);
+
+#[uniffi::export]
+impl Dictionary {
+    /// Takes ownership of the descriptor.
+    #[uniffi::constructor]
+    pub fn open(fd: i32, start: u64, length: u64) -> Result<Self, BookError> {
+        let section = Section { file: take(fd)?, start, length, at: 0 };
+        Ok(Self(Mutex::new(core::dictionary::Dictionary::open(section)?)))
+    }
+
+    /// Everything about a word in any of its forms; nothing if it is unknown.
+    pub fn look_up(&self, text: String) -> Result<Vec<Definition>, BookError> {
+        let entries = self.0.lock().unwrap_or_else(|e| e.into_inner()).look_up(&text)?;
+        Ok(entries.into_iter().map(Into::into).collect())
+    }
+}
+
+/// One word as one part of speech.
+#[derive(uniffi::Record)]
+pub struct Definition {
+    pub word: String,
+    /// Such as "noun", or empty for words like "although".
+    pub part: String,
+    pub senses: Vec<Sense>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Sense {
+    pub meaning: String,
+    pub examples: Vec<String>,
+    /// Other words with this meaning.
+    pub synonyms: Vec<String>,
+}
+
+impl From<core::dictionary::Entry> for Definition {
+    fn from(entry: core::dictionary::Entry) -> Self {
+        use core::dictionary::Part;
+        let part = match entry.part {
+            Part::Noun => "noun",
+            Part::Verb => "verb",
+            Part::Adjective => "adjective",
+            Part::Adverb => "adverb",
+            Part::Other => "",
+        };
+        let senses = entry.senses.into_iter().map(|s| Sense {
+            meaning: s.meaning,
+            examples: s.examples,
+            synonyms: s.words.into_iter().filter(|w| *w != entry.word).collect(),
+        });
+        Self { senses: senses.collect(), part: part.into(), word: entry.word }
+    }
+}
+
+/// A stretch of a file. Reads name their place, as the descriptor is shared.
+struct Section {
+    file: File,
+    start: u64,
+    length: u64,
+    at: u64,
+}
+
+impl std::io::Read for Section {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let room = self.length.saturating_sub(self.at).min(out.len() as u64) as usize;
+        let count = self.file.read_at(&mut out[..room], self.start.saturating_add(self.at))?;
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
+impl std::io::Seek for Section {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        let at = match to {
+            std::io::SeekFrom::Start(n) => Some(n),
+            std::io::SeekFrom::Current(n) => self.at.checked_add_signed(n),
+            std::io::SeekFrom::End(n) => self.length.checked_add_signed(n),
+        };
+        self.at = at.ok_or(std::io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
     }
 }
 

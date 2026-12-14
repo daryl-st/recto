@@ -34,6 +34,8 @@ pub struct Chapter {
 pub struct Anchor {
     pub id: String,
     pub offset: u32,
+    /// Where the element with this name ends, if it holds whole blocks.
+    pub end: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -153,9 +153,11 @@ impl<'a> Builder<'a> {
         if declared.hidden == Some(true) || element.attr("hidden").is_some() {
             return;
         }
+        let mut named = None;
         if let Some(id) = element.attr("id").or_else(|| element.attr("name").filter(|_| element.name == "a")) {
             let pending = u32::from(self.space_pending.is_some() && self.length > 0);
-            self.chapter.anchors.push(Anchor { id: id.to_owned(), offset: self.offset + self.length + pending });
+            named = Some(self.chapter.anchors.len());
+            self.chapter.anchors.push(Anchor { id: id.to_owned(), offset: self.offset + self.length + pending, end: None });
         }
         let mut inner = context.clone();
         let mut style = |s: Style| inner.style = inner.style.with(s);
@@ -240,6 +242,9 @@ impl<'a> Builder<'a> {
             self.flush(&inner);
             if let Some(last) = self.chapter.blocks[first..].last_mut() {
                 last.style.bottom = larger(last.style.bottom, declared.bottom);
+            }
+            if let Some(i) = named {
+                self.chapter.anchors[i].end = Some(self.offset.saturating_sub(1));
             }
         }
         if element.name == "li" {
@@ -416,7 +421,7 @@ mod tests {
         let c = chapter("<p>😀 <b>x</b></p><p id='next'>y</p>");
         assert_eq!((c.blocks[0].spans[0].start, c.blocks[0].spans[0].end), (3, 4));
         assert_eq!(c.blocks[1].start, 5);
-        assert_eq!(c.anchors, [Anchor { id: "next".into(), offset: 5 }]);
+        assert_eq!(c.anchors, [Anchor { id: "next".into(), offset: 5, end: c.anchors[0].end }]);
     }
 
     #[test]

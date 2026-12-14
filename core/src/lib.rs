@@ -4,6 +4,7 @@ mod annotations;
 mod comic;
 mod content;
 mod css;
+pub mod dictionary;
 mod epub;
 mod error;
 mod fb2;
@@ -11,6 +12,7 @@ mod flow;
 mod markdown;
 mod mobi;
 mod model;
+mod notes;
 mod pages;
 mod pdf;
 mod path;
@@ -120,6 +122,18 @@ impl Book {
     /// Resolves an internal link to a chapter and an optional anchor in it.
     pub fn resolve_link(&self, link: &str) -> Option<(usize, Option<String>)> {
         self.adapter.resolve_link(link)
+    }
+
+    /// The footnote that a link leads to, as a chapter of only its blocks.
+    /// `label` is the text of the link. Returns nothing if this looks like
+    /// any other link, so that following it is the right thing to do.
+    pub fn note(&mut self, link: &str, label: &str) -> Option<(usize, Chapter)> {
+        if !notes::is_label(label) || self.pages().is_some() {
+            return None;
+        }
+        let (index, anchor) = self.resolve_link(link)?;
+        let chapter = self.chapter(index).ok()?;
+        notes::find(chapter, &anchor?).map(|note| (index, note))
     }
 
     /// Present if the book has fixed pages instead of flowing text.

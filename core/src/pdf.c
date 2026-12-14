@@ -94,9 +94,12 @@ static fz_font *load_cjk_font(fz_context *ctx, const char *name, int ordering, i
 		"/system/fonts/NotoSerifCJK-Regular.ttc",
 	};
 	fz_font *font = NULL;
+	int i = 0;
+	fz_var(font);
+	fz_var(i);
 	if (ordering < 0 || ordering > 3)
 		return NULL;
-	for (int i = 0; i < 2 && !font; i++) {
+	for (; i < 2 && !font; i++) {
 		fz_try(ctx)
 			font = fz_new_font_from_file(ctx, name, files[serif ? 1 - i : i], index[ordering], 0);
 		fz_catch(ctx)
@@ -171,6 +174,7 @@ int recto_pdf_open(void *user, read_at read, int64_t length, recto_pdf **out)
 int recto_pdf_count(recto_pdf *pdf)
 {
 	int count = DAMAGED;
+	fz_var(count);
 	fz_try(pdf->ctx)
 		count = fz_count_pages(pdf->ctx, pdf->doc);
 	fz_catch(pdf->ctx)
@@ -182,6 +186,7 @@ int recto_pdf_count(recto_pdf *pdf)
 int recto_pdf_metadata(recto_pdf *pdf, const char *key, char *out, int size)
 {
 	int length = -1;
+	fz_var(length);
 	fz_try(pdf->ctx)
 		length = fz_lookup_metadata(pdf->ctx, pdf->doc, key, out, size);
 	fz_catch(pdf->ctx)

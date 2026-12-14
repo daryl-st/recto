@@ -20,7 +20,11 @@ pub enum BookError {
     #[error("{0}")]
     Protected(String),
     #[error("{0}")]
+    Password(String),
+    #[error("{0}")]
     NotFound(String),
+    #[error("{0}")]
+    Stopped(String),
     #[error("{0}")]
     Storage(String),
 }
@@ -33,9 +37,27 @@ impl From<core::Error> for BookError {
             core::Error::Unsupported => Self::Unsupported(message),
             core::Error::Malformed(_) | core::Error::TooLarge => Self::Malformed(message),
             core::Error::Protected => Self::Protected(message),
+            core::Error::Password => Self::Password(message),
+            core::Error::Stopped => Self::Stopped(message),
             core::Error::NotFound => Self::NotFound(message),
             core::Error::Storage(_) => Self::Storage(message),
         }
+    }
+}
+
+/// Stops [`Book::render_page`] while it runs.
+#[derive(uniffi::Object, Default)]
+pub struct Drawing(core::Stopper);
+
+#[uniffi::export]
+impl Drawing {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stop(&self) {
+        self.0.stop();
     }
 }
 
@@ -49,6 +71,50 @@ pub struct BookInfo {
     pub toc: Vec<TocEntry>,
     /// Relative size of each chapter, for estimating progress.
     pub chapter_weights: Vec<u64>,
+    /// Present if the book has fixed pages. Each chapter is one page then.
+    pub pages: Option<Pages>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Pages {
+    /// Pages follow each other from right to left, as in manga.
+    pub right_to_left: bool,
+}
+
+/// Sizes are in the document's own units.
+#[derive(uniffi::Record)]
+pub struct Page {
+    pub width: f32,
+    pub height: f32,
+    /// The resource to show, or none if the page has to be drawn.
+    pub image: Option<String>,
+}
+
+/// A part of a page: the whole would be `scale` times its size.
+#[derive(uniffi::Record)]
+pub struct Viewport {
+    pub scale: f32,
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// The text of a page, as in its chapter.
+#[derive(uniffi::Record)]
+pub struct PageText {
+    pub text: String,
+    /// Left, top, right and bottom of every character.
+    pub boxes: Vec<f32>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PageLink {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+    pub target: String,
 }
 
 #[derive(uniffi::Record)]
@@ -132,7 +198,7 @@ pub struct LinkTarget {
 
 #[derive(uniffi::Object)]
 pub struct Book {
-    inner: Mutex<core::Book<BufReader<File>>>,
+    inner: Mutex<core::Book>,
     fingerprint: String,
 }
 
@@ -147,8 +213,9 @@ impl Book {
     }
 
     pub fn info(&self) -> BookInfo {
-        let book = self.lock();
+        let mut book = self.lock();
         let metadata = book.metadata().clone();
+        let pages = book.pages().map(|p| Pages { right_to_left: p.is_right_to_left() });
         BookInfo {
             title: metadata.title,
             authors: metadata.authors,
@@ -166,11 +233,63 @@ impl Book {
                 })
                 .collect(),
             chapter_weights: book.chapter_weights(),
+            pages,
         }
     }
 
     pub fn chapter(&self, index: u32) -> Result<Chapter, BookError> {
         Ok(self.lock().chapter(index as usize)?.into())
+    }
+
+    pub fn page(&self, index: u32) -> Result<Page, BookError> {
+        let mut book = self.lock();
+        let pages = book.pages().ok_or(core::Error::NotFound)?;
+        let size = pages.size(index as usize)?;
+        let image = match pages.content(index as usize) {
+            core::PageContent::Image(path) => Some(path),
+            core::PageContent::Drawn => None,
+        };
+        Ok(Page { width: size.width, height: size.height, image })
+    }
+
+    /// Draws a part of a page into memory at `address`, which must have room
+    /// for four bytes for each pixel: red, green, blue and alpha. Passing the
+    /// pixels back instead would copy them several times.
+    pub fn render_page(&self, index: u32, view: Viewport, address: u64, length: u64, drawing: &Drawing) -> Result<(), BookError> {
+        if address == 0 || length != u64::from(view.width) * u64::from(view.height) * 4 || length > MAX_RENDER {
+            return Err(BookError::Io("invalid target".into()));
+        }
+        // SAFETY: the caller owns the memory, keeps it during the call and
+        // does not touch it meanwhile. Any bytes are valid pixels.
+        let target = unsafe { std::slice::from_raw_parts_mut(address as *mut u8, length as usize) };
+        let view = core::Viewport {
+            scale: view.scale,
+            left: view.left,
+            top: view.top,
+            width: view.width,
+            height: view.height,
+        };
+        let mut book = self.lock();
+        Ok(book.pages().ok_or(core::Error::NotFound)?.render(index as usize, view, target, &drawing.0)?)
+    }
+
+    pub fn page_text(&self, index: u32) -> Result<PageText, BookError> {
+        let mut book = self.lock();
+        let text = book.chapter(index as usize)?.text();
+        let boxes = book.pages().ok_or(core::Error::NotFound)?.text(index as usize)?.boxes;
+        Ok(PageText { text, boxes: boxes.into_iter().flatten().collect() })
+    }
+
+    pub fn page_links(&self, index: u32) -> Result<Vec<PageLink>, BookError> {
+        let mut book = self.lock();
+        let links = book.pages().ok_or(core::Error::NotFound)?.links(index as usize)?;
+        Ok(links
+            .into_iter()
+            .map(|l| {
+                let [left, top, right, bottom] = l.area;
+                PageLink { left, top, right, bottom, target: l.target }
+            })
+            .collect())
     }
 
     /// Where a place saved by another normalizer version is now.
@@ -208,7 +327,7 @@ impl Book {
     /// Checks where annotations are, and returns those that had to move.
     pub fn relocate_annotations(&self, annotations: Vec<Annotation>) -> Vec<Annotation> {
         let annotations = annotations.into_iter().map(Into::into).collect();
-        core::relocate_annotations(&mut *self.lock(), annotations).into_iter().map(Into::into).collect()
+        core::relocate_annotations(&mut self.lock(), annotations).into_iter().map(Into::into).collect()
     }
 
     pub fn resolve_link(&self, link: String) -> Option<LinkTarget> {
@@ -218,11 +337,14 @@ impl Book {
 }
 
 impl Book {
-    fn lock(&self) -> MutexGuard<'_, core::Book<BufReader<File>>> {
+    fn lock(&self) -> MutexGuard<'_, core::Book> {
         // Reading never leaves the book half-changed, so a poisoned lock is safe.
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
+
+/// The same limit as in the core.
+const MAX_RENDER: u64 = 256 * 1024 * 1024;
 
 fn take(fd: i32) -> Result<File, BookError> {
     if fd < 0 {
@@ -311,7 +433,7 @@ pub struct ShelfBook {
     /// Empty if there is none.
     pub series: String,
     pub series_index: Option<f32>,
-    /// "EPUB" or "TXT"; empty until the file was looked at.
+    /// Such as "EPUB" or "PDF"; empty until the file was looked at.
     pub format: String,
     pub progress: f32,
     pub finished: bool,
@@ -436,7 +558,7 @@ impl SearchIndex {
 
     pub fn add(&self, book: &Book) -> Result<(), BookError> {
         // Reading the book takes the longest, and needs no database.
-        let words = core::index_words(&mut *book.lock());
+        let words = core::index_words(&mut book.lock());
         Ok(self.lock().add(&book.fingerprint, &words)?)
     }
 

@@ -8,7 +8,6 @@ use crate::{Book, Result};
 use memchr::memmem;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
-use std::io::{Read, Seek};
 use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
 
 /// Bump whenever folding or splitting into words changes.
@@ -357,7 +356,7 @@ impl Index {
 
 /// The words of every chapter, ready for `Index::add`. Chapters that cannot
 /// be read are empty.
-pub fn index_words<R: Read + Seek>(book: &mut Book<R>) -> Vec<String> {
+pub fn index_words(book: &mut Book) -> Vec<String> {
     (0..book.chapter_count())
         .map(|i| {
             let mut folded = String::new();

@@ -1,7 +1,7 @@
 use crate::model::*;
 use crate::xml::{self, Element};
 use crate::css::StyleSheet;
-use crate::{Error, Result, content, path, text};
+use crate::{Adapter, Error, Result, content, path, text};
 use std::collections::HashMap;
 use std::io::{Read, Seek};
 use std::sync::Arc;
@@ -17,8 +17,8 @@ pub struct Epub<R> {
     spine: Vec<SpineItem>,
     chapters: HashMap<String, usize>,
     sheets: HashMap<String, Arc<StyleSheet>>,
-    pub metadata: Metadata,
-    pub toc: Vec<TocEntry>,
+    metadata: Metadata,
+    toc: Vec<TocEntry>,
 }
 
 struct SpineItem {
@@ -83,22 +83,6 @@ impl<R: Read + Seek> Epub<R> {
         Ok(Self { archive, names, spine, chapters, sheets: HashMap::new(), metadata, toc })
     }
 
-    pub fn chapter_count(&self) -> usize {
-        self.spine.len()
-    }
-
-    pub fn chapter_weights(&self) -> Vec<u64> {
-        self.spine.iter().map(|s| s.size).collect()
-    }
-
-    pub fn chapter(&mut self, index: usize) -> Result<Chapter> {
-        let file = self.spine.get(index).ok_or(Error::NotFound)?.path.clone();
-        let bytes = read(&mut self.archive, &self.names, &file)?;
-        let root = xml::parse_html(&bytes);
-        let sheets = self.sheets(&root, &file);
-        Ok(content::to_chapter(&root, &file, &sheets))
-    }
-
     /// Style sheets the chapter links to or contains, in order. A missing or
     /// unreadable one is skipped, as in a browser.
     fn sheets(&mut self, root: &Element, file: &str) -> Vec<Arc<StyleSheet>> {
@@ -122,12 +106,38 @@ impl<R: Read + Seek> Epub<R> {
         }
         sheets
     }
+}
 
-    pub fn resource(&mut self, path: &str) -> Result<Vec<u8>> {
+impl<R: Read + Seek + Send> Adapter for Epub<R> {
+    fn metadata(&self) -> &Metadata {
+        &self.metadata
+    }
+
+    fn toc(&self) -> &[TocEntry] {
+        &self.toc
+    }
+
+    fn chapter_count(&self) -> usize {
+        self.spine.len()
+    }
+
+    fn chapter_weights(&self) -> Vec<u64> {
+        self.spine.iter().map(|s| s.size).collect()
+    }
+
+    fn chapter(&mut self, index: usize) -> Result<Chapter> {
+        let file = self.spine.get(index).ok_or(Error::NotFound)?.path.clone();
+        let bytes = read(&mut self.archive, &self.names, &file)?;
+        let root = xml::parse_html(&bytes);
+        let sheets = self.sheets(&root, &file);
+        Ok(content::to_chapter(&root, &file, &sheets))
+    }
+
+    fn resource(&mut self, path: &str) -> Result<Vec<u8>> {
         read(&mut self.archive, &self.names, path)
     }
 
-    pub fn resolve_link(&self, link: &str) -> Option<(usize, Option<String>)> {
+    fn resolve_link(&self, link: &str) -> Option<(usize, Option<String>)> {
         locate(link, &self.chapters)
     }
 }
@@ -283,7 +293,7 @@ fn read_metadata(package: &Element, manifest: &HashMap<&str, ManifestItem>, name
 
 /// "Jane Austen" becomes "Austen, Jane". Wrong for some names, but only ever
 /// used for sorting.
-fn surname_first(name: &str) -> String {
+pub fn surname_first(name: &str) -> String {
     match name.trim().rsplit_once(' ') {
         Some((first, last)) if !name.contains(',') => format!("{last}, {}", first.trim()),
         _ => name.trim().to_owned(),

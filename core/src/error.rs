@@ -10,10 +10,14 @@ pub enum Error {
     Malformed(String),
     #[error("the book is protected by DRM")]
     Protected,
+    #[error("the book needs a password")]
+    Password,
     #[error("the book contains a file that is too large")]
     TooLarge,
     #[error("the library could not be read or saved: {0}")]
     Storage(#[from] rusqlite::Error),
+    #[error("stopped")]
+    Stopped,
     #[error("not found in the book")]
     NotFound,
 }

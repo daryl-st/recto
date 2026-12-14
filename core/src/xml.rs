@@ -24,8 +24,26 @@ pub enum Node {
 }
 
 impl Element {
+    pub fn new(name: &str) -> Self {
+        Self { name: name.to_owned(), ..Default::default() }
+    }
+
     pub fn attr(&self, name: &str) -> Option<&str> {
         self.attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
+    }
+
+    pub fn set_attr(&mut self, name: &str, value: String) {
+        self.attrs.retain(|(n, _)| n != name);
+        self.attrs.push((name.to_owned(), value));
+    }
+
+    /// The attribute whatever its prefix is, as broken files do not always
+    /// declare the one they use.
+    pub fn attr_any_prefix(&self, name: &str) -> Option<&str> {
+        self.attr(name).or_else(|| {
+            let found = self.attrs.iter().find(|(n, _)| n.rsplit_once(':').is_some_and(|(_, local)| local == name));
+            found.map(|(_, v)| v.as_str())
+        })
     }
 
     pub fn elements(&self) -> impl Iterator<Item = &Element> {

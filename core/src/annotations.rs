@@ -4,7 +4,6 @@ use crate::{Book, NORMALIZER_VERSION, Result, Store};
 use rusqlite::{Row, params};
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::io::{Read, Seek};
 
 /// A marked place. Without any text between `start` and `end` it is a
 /// bookmark. Offsets are UTF-16 units into the chapter's normalized text.
@@ -122,7 +121,7 @@ impl Store {
 
 /// Checks where annotations are in the text, and returns those that had to
 /// move because the file or the normalizer changed.
-pub fn relocate_annotations<R: Read + Seek>(book: &mut Book<R>, annotations: Vec<Annotation>) -> Vec<Annotation> {
+pub fn relocate_annotations(book: &mut Book, annotations: Vec<Annotation>) -> Vec<Annotation> {
     let mut chapters: BTreeMap<u32, Vec<Annotation>> = BTreeMap::new();
     for annotation in annotations {
         chapters.entry(annotation.chapter).or_default().push(annotation);

@@ -1,6 +1,6 @@
 use crate::model::*;
 use crate::text::{decode, utf16_len};
-use crate::{Error, Result, epub::title_from_name};
+use crate::{Adapter, Error, Result, epub::title_from_name};
 use std::io::Read;
 
 const MAX_FILE: u64 = 128 * 1024 * 1024;
@@ -9,25 +9,23 @@ const MAX_FILE: u64 = 128 * 1024 * 1024;
 const SECTION: usize = 48 * 1024;
 
 pub struct Txt {
-    pub metadata: Metadata,
+    metadata: Metadata,
     sections: Vec<Vec<String>>,
 }
 
 impl Txt {
     pub fn open(source: impl Read, name: &str) -> Result<Self> {
-        let mut bytes = Vec::new();
-        source.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_FILE {
-            return Err(Error::TooLarge);
-        }
-        let text = decode(&bytes, None);
+        Self::from_text(&decode(&read_all(source)?, None), metadata(name))
+    }
+
+    pub fn from_text(text: &str, metadata: Metadata) -> Result<Self> {
         // Binary files decode to something; NUL never appears in real text.
         if text.contains('\0') {
             return Err(Error::Unsupported);
         }
         let mut sections = vec![Vec::new()];
         let mut size = 0;
-        for paragraph in paragraphs(&text) {
+        for paragraph in paragraphs(text) {
             if size >= SECTION {
                 sections.push(Vec::new());
                 size = 0;
@@ -35,18 +33,24 @@ impl Txt {
             size += paragraph.len();
             sections.last_mut().expect("never empty").push(paragraph);
         }
-        Ok(Self { metadata: metadata(name), sections })
+        Ok(Self { metadata, sections })
+    }
+}
+
+impl Adapter for Txt {
+    fn metadata(&self) -> &Metadata {
+        &self.metadata
     }
 
-    pub fn chapter_count(&self) -> usize {
+    fn chapter_count(&self) -> usize {
         self.sections.len()
     }
 
-    pub fn chapter_weights(&self) -> Vec<u64> {
+    fn chapter_weights(&self) -> Vec<u64> {
         self.sections.iter().map(|s| s.iter().map(|p| p.len() as u64).sum()).collect()
     }
 
-    pub fn chapter(&self, index: usize) -> Result<Chapter> {
+    fn chapter(&mut self, index: usize) -> Result<Chapter> {
         let section = self.sections.get(index).ok_or(Error::NotFound)?;
         let mut start = 0;
         let mut blocks = Vec::with_capacity(section.len());
@@ -56,6 +60,16 @@ impl Txt {
         }
         Ok(Chapter { blocks, anchors: Vec::new(), length: start.saturating_sub(1) })
     }
+}
+
+/// Reads a file that has to be in memory as a whole.
+pub fn read_all(source: impl Read) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    source.take(MAX_FILE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(Error::TooLarge);
+    }
+    Ok(bytes)
 }
 
 pub fn metadata(name: &str) -> Metadata {
@@ -95,7 +109,7 @@ mod tests {
     #[test]
     fn splits_long_files_into_sections() {
         let text = format!("{}\n\n", "word ".repeat(200)).repeat(500);
-        let book = Txt::open(text.as_bytes(), "my_book.txt").unwrap();
+        let mut book = Txt::open(text.as_bytes(), "my_book.txt").unwrap();
         assert_eq!(book.metadata.title, "my book");
         assert!(book.chapter_count() > 5);
         let total: usize = (0..book.chapter_count()).map(|i| book.chapter(i).unwrap().blocks.len()).sum();

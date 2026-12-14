@@ -704,7 +704,7 @@ private fun Controls(settings: Settings, turns: Boolean) {
     Toggle("Turn pages with the volume keys", settings.volumeKeys) { settings.chooseControls(volumeKeys = it) }
     if (turns) Toggle("Touch either side to go forward", settings.tapsForward) { settings.chooseControls(tapsForward = it) }
     Toggle("Slide along the left edge for brightness", settings.edgeBrightness) { settings.chooseControls(edgeBrightness = it) }
-    if (settings.brightness != null) TextButton("Use the phone's brightness") { settings.dim(null) }
+    if (settings.brightness != null) ActionRow("Use the phone's brightness") { settings.dim(null) }
 }
 
 /** One of a row of samples, with its name below. */

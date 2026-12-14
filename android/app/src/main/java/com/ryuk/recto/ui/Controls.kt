@@ -37,7 +37,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,6 +59,7 @@ fun BottomSheet(
     side: Dp = 28.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val height = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
     ModalBottomSheet(
         onDismissRequest = onClose, containerColor = palette.surface, contentColor = palette.ink, scrimColor = scrim,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -70,7 +73,9 @@ fun BottomSheet(
             bars.isAppearanceLightNavigationBars = light
         }
         Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = side, end = side, bottom = 20.dp),
+            // A sheet that reaches the status bar never comes to rest: its padding
+            // there changes its height, and that moves it again.
+            Modifier.fillMaxWidth().heightIn(max = height * 0.84f).verticalScroll(rememberScrollState()).padding(start = side, end = side, bottom = 20.dp),
             spacing, content = content,
         )
     }

@@ -17,4 +17,4 @@ Recto is at an early stage. The product, architecture and build plan are in [req
 
 ## License
 
-AGPL-3.0-or-later. See [LICENSE](LICENSE). The bundled Literata and Atkinson Hyperlegible fonts are under the SIL Open Font License; their license texts are in `android/app/src/main/assets/fonts/`.
+AGPL-3.0-or-later. See [LICENSE](LICENSE). PDF files are drawn by [MuPDF](https://mupdf.com), also under the AGPL. The bundled Literata and Atkinson Hyperlegible fonts are under the SIL Open Font License; their license texts are in `android/app/src/main/assets/fonts/`.

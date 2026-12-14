@@ -4,13 +4,14 @@
 #
 #   tools/measure.sh <content-uri-of-an-epub>
 #
+# Set RECTO=com.ryuk.recto.test to measure the test copy instead.
 # Set ANDROID_SERIAL if several devices are connected. The book is opened
 # without a lasting permission, so it does not appear on the shelf.
 set -euo pipefail
 
 book=${1:?usage: tools/measure.sh <content-uri>}
-app=io.github.daryl_st.recto.benchmark
-activity=$app/io.github.daryl_st.recto.MainActivity
+app=${RECTO:-com.ryuk.recto}
+activity=$app/com.ryuk.recto.MainActivity
 failed=0
 
 in_front() { adb shell dumpsys window | grep mCurrentFocus | grep -q "$app/"; }

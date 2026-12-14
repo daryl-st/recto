@@ -61,14 +61,15 @@ val buildCore = tasks.register<BuildCore>("buildCore") {
 }
 
 android {
-    namespace = "io.github.daryl_st.recto"
+    namespace = "com.ryuk.recto"
     compileSdk = 37
     ndkVersion = ndk
 
     defaultConfig {
         // Libraries bring code for processors that the core is not built for.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
-        applicationId = "io.github.daryl_st.recto"
+        applicationId = "com.ryuk.recto"
+        manifestPlaceholders["label"] = "Recto"
         minSdk = 29
         targetSdk = 36
         versionCode = 1
@@ -89,8 +90,12 @@ android {
         create("benchmark") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
-            // -Pcopy=name installs next to the real one, with its own library.
-            applicationIdSuffix = ".benchmark" + providers.gradleProperty("copy").map { ".$it" }.getOrElse("")
+            // -Pcopy=test installs next to the real one, with its own name and library.
+            val copy = providers.gradleProperty("copy").orNull
+            if (copy != null) {
+                applicationIdSuffix = ".$copy"
+                manifestPlaceholders["label"] = "Recto $copy"
+            }
             matchingFallbacks += "release"
         }
     }

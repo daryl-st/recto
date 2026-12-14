@@ -199,6 +199,15 @@ const MIGRATIONS: &[&str] = &["
         created_at  INTEGER NOT NULL
     );
     CREATE INDEX annotations_book ON annotations (book_id, chapter, start);
+", "
+    -- How one book should look, if not like the others.
+    ALTER TABLE books ADD COLUMN style TEXT NOT NULL DEFAULT '';
+    CREATE TABLE reading (
+        book_id     INTEGER NOT NULL REFERENCES books (id) ON DELETE CASCADE,
+        day         INTEGER NOT NULL,
+        seconds     INTEGER NOT NULL,
+        PRIMARY KEY (book_id, day)
+    ) WITHOUT ROWID;
 "];
 
 impl Store {

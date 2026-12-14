@@ -920,6 +920,38 @@ impl Store {
     pub fn set_in_collection(&self, collection: i64, book: i64, member: bool) -> Result<(), BookError> {
         Ok(self.lock().set_in_collection(collection, book, member)?)
     }
+
+    /// Reading places, annotations, collections and reading time as JSON.
+    /// `settings` is a JSON object that is kept as it is.
+    pub fn backup(&self, settings: String, now: i64) -> Result<String, BookError> {
+        Ok(self.lock().backup(&settings, now)?)
+    }
+
+    /// Adds what a backup holds. Nothing is deleted, and later places win.
+    pub fn restore(&self, backup: String) -> Result<Restored, BookError> {
+        let restored = self.lock().restore(&backup)?;
+        Ok(Restored { books: restored.books, settings: restored.settings })
+    }
+
+    /// `day` counts from 1970, where the reader is.
+    pub fn add_reading(&self, book: i64, day: i64, seconds: i64) -> Result<(), BookError> {
+        Ok(self.lock().add_reading(book, day, seconds)?)
+    }
+
+    /// Days with any reading, oldest first. Book 0 means all of them.
+    pub fn reading(&self, book: i64, since: i64) -> Result<Vec<ReadingDay>, BookError> {
+        let days = self.lock().reading(book, since)?;
+        Ok(days.into_iter().map(|d| ReadingDay { day: d.day, seconds: d.seconds }).collect())
+    }
+
+    /// How this book should look. Empty means like every other book.
+    pub fn style(&self, book: i64) -> Result<String, BookError> {
+        Ok(self.lock().style(book)?)
+    }
+
+    pub fn set_style(&self, book: i64, style: String) -> Result<(), BookError> {
+        Ok(self.lock().set_style(book, &style)?)
+    }
 }
 
 impl Store {
@@ -953,4 +985,17 @@ impl From<core::ShelfBook> for ShelfBook {
             in_folder: b.in_folder,
         }
     }
+}
+
+#[derive(uniffi::Record)]
+pub struct ReadingDay {
+    pub day: i64,
+    pub seconds: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct Restored {
+    pub books: u32,
+    /// Empty if the backup had none.
+    pub settings: String,
 }

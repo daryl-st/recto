@@ -1,6 +1,7 @@
 //! Format adapters and the document model. Knows nothing about Android or UniFFI.
 
 mod annotations;
+mod backup;
 mod comic;
 mod content;
 mod css;
@@ -26,6 +27,7 @@ mod xml;
 use std::io::{Read, Seek};
 
 pub use annotations::{Annotation, MarkedBook, markdown, relocate_annotations};
+pub use backup::{ReadingDay, Restored};
 pub use error::{Error, Result};
 pub use model::*;
 pub use pages::*;

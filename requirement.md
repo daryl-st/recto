@@ -119,7 +119,7 @@ The stack below reflects decisions D1 to D8. Entries without a decision number r
 | MOBI and AZW3 | libmobi | Own parser | LGPL; evaluated in Stage 4 |
 | CBR | libarchive | UnRAR | UnRAR's license is not AGPL-compatible; evaluated in Stage 4 |
 | App structure | ViewModel and StateFlow | Hilt, Koin | No dependency injection framework |
-| Dictionaries | StarDict format first | dictd, Wiktionary extracts | Local files, user-installable |
+| Dictionaries | English, inside the app (Open English WordNet 2026+) | StarDict files, Wiktionary extracts | Works at once and offline. Other dictionaries come later; see Section 14 |
 | TTS | Android system engine | Bundled engine | Offline voices depend on what the user has installed |
 | Testing | cargo tests, golden-file layout tests per platform, benchmark suite in CI | n/a | Budgets enforced automatically |
 
@@ -228,3 +228,5 @@ D1 to D8, D10, and D11 are decided. Stage 0 starts with the Compose spike and th
 **December 13, 2026.** Stage 3 built. The search index only says which chapters contain the words; exact places come from the text, so unindexed books are searched the same way. Chinese, Japanese and similar text is indexed as pairs of characters from the start, ahead of D8. Looking something up does not move the saved reading place until a page is turned. Results are in `docs/stage-3.md`.
 
 **December 14, 2026.** Stage 4 formats added. FB2, Markdown, MOBI and AZW3 become the same document model as EPUB. PDF and comics use the page-based path of section 7.2, where each page counts as a chapter: a position is the page and an offset in the text found on it, instead of a rectangle, so that search, bookmarks, highlights and notes work the same way everywhere. MuPDF is called through a small C layer of our own rather than the `mupdf` crate, which reads whole files into memory. Drawing a page can be stopped, because some take many seconds. CBR uses `rar-reader`, a free library in safe Rust; it cannot read archives with a password, the compression of RAR 2 and older, or most solid RAR 4 archives. Kindle books with DRM and PDF files with a password are refused with a clear message. Results are in `docs/stage-4.md`.
+
+**December 14, 2026.** Stage 5 comes with one English dictionary inside the app, instead of dictionaries the reader installs. It is Open English WordNet 2026+ (CC BY 4.0) in a compact format of our own, with short explanations added for the small words and contractions it leaves out. It adds 7.5 MB. Installing StarDict files and other languages are postponed. Books that say they are in another language offer no lookup.

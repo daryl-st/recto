@@ -28,6 +28,7 @@ class NarrationService : Service() {
     private val scope = CoroutineScope(Dispatchers.Main.immediate)
     private var session: MediaSession? = null
     private var watching: Job? = null
+    private val hush = Hush()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -68,6 +69,7 @@ class NarrationService : Service() {
 
     private fun show(isPlaying: Boolean) {
         val session = session ?: return
+        if (isPlaying) hush.start() else hush.pause()
         session.setMetadata(
             MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, aloud?.title.orEmpty())
@@ -117,6 +119,7 @@ class NarrationService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        hush.release()
         session?.release()
         session = null
         super.onDestroy()

@@ -52,7 +52,8 @@ class OwnFonts(private val folder: File) {
             family
         }
         all = withContext(Dispatchers.IO) { read() }
-        problem = failure
+        // Some were fine, so the message must not sound as if nothing was added.
+        problem = if (failure != null && added != null) "Some files were left out, as they aren’t fonts that can be used." else failure
         return all.firstOrNull { it.label == added }
     }
 

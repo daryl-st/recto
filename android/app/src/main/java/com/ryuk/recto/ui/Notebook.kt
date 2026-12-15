@@ -1,5 +1,10 @@
 package com.ryuk.recto.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -78,23 +83,43 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
     // Books folded away, and books opened past their first few.
     var folded by rememberSaveable { mutableStateOf(emptySet<Long>()) }
     var opened by rememberSaveable { mutableStateOf(emptySet<Long>()) }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    BackHandler(searching) { searching = false; query = "" }
+    val context = LocalContext.current
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        PageTop("Notes") { if (!books.isNullOrEmpty()) TextButton("Save all", onClick = export) }
+        if (searching) {
+            SearchBar(query, "Search your notes", { query = it }) { searching = false; query = "" }
+        } else {
+            PageTop("Notes") {
+                if (!books.isNullOrEmpty()) {
+                    IconButton("Search your notes", onClick = { searching = true }, draw = SearchIcon)
+                    TextButton("Save all", onClick = export)
+                }
+            }
+        }
         if (books == null) return@Column
         if (books.isEmpty()) {
             Empty()
             return@Column
         }
-        val shown = books.map { it to it.annotations.filter(kind::keeps) }.filter { it.second.isNotEmpty() }
+        val words = query.trim()
+        val shown = books
+            .map { book -> book to book.annotations.filter { kind.keeps(it) && (words.isEmpty() || it.matches(book, words)) } }
+            .filter { it.second.isNotEmpty() }
+            // The books with the newest notes first.
+            .sortedByDescending { (_, marks) -> marks.maxOf { it.createdAt } }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = insets.calculateBottomPadding() + DOCK_ROOM)) {
-            item("summary") { Summary(books) }
+            if (words.isEmpty()) item("summary") { Summary(books) }
             item("kinds") {
                 Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp).sideways(), Arrangement.spacedBy(8.dp)) {
                     for (choice in Kind.entries) Chip(choice.label, kind == choice) { kind = choice }
                 }
             }
             if (shown.isEmpty()) {
-                item("none") { Words("None yet.", Type.body, Modifier.padding(top = 24.dp, start = 4.dp), palette.muted) }
+                item("none") {
+                    Words(if (words.isEmpty()) "None yet." else "No notes with “$words”.", Type.body, Modifier.padding(top = 24.dp, start = 4.dp), palette.muted)
+                }
             }
             for ((book, marks) in shown) {
                 val isFolded = book.id in folded
@@ -104,15 +129,21 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
                     }
                 }
                 if (isFolded) continue
-                val all = book.id in opened
+                // While searching, everything found shows.
+                val all = book.id in opened || words.isNotEmpty()
                 val first = if (all) marks else marks.take(FIRST)
                 items(first, key = { "mark ${it.id}" }, contentType = { if (it.isBookmark) "bookmark" else "highlight" }) { mark ->
                     Box(Modifier.animateItem()) {
-                        if (mark.isBookmark) Bookmark(mark, { model.open(mark) }) { model.remove(mark) }
-                        else Highlight(mark, { model.open(mark) }) { model.remove(mark) }
+                        val actions = Actions(
+                            open = { model.open(mark) },
+                            copy = { copy(context, mark, book) },
+                            share = { share(context, mark, book) },
+                            remove = { model.remove(mark) },
+                        )
+                        if (mark.isBookmark) Bookmark(mark, actions) else Highlight(mark, actions)
                     }
                 }
-                if (marks.size > FIRST) {
+                if (marks.size > FIRST && words.isEmpty()) {
                     item("more ${book.id}") {
                         TextButton(if (all) "Show fewer" else "Show all ${marks.size}", Modifier.padding(start = 0.dp)) {
                             opened = if (all) opened - book.id else opened + book.id
@@ -170,13 +201,16 @@ private fun BookHeading(book: MarkedBook, count: Int, isFolded: Boolean, model: 
     }
 }
 
+/** What can be done with a note. */
+private class Actions(val open: () -> Unit, val copy: () -> Unit, val share: () -> Unit, val remove: () -> Unit)
+
 /** A passage on a card tinted like its highlighter, the note below it, and where it is. */
 @Composable
-private fun Highlight(mark: Annotation, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun Highlight(mark: Annotation, actions: Actions) {
     val colors = palette
     val marker = colors.markers[mark.color.toInt().coerceIn(colors.markers.indices)]
     val kind = if (mark.note.isNotEmpty()) "note" else "highlight"
-    Removable(kind, onOpen, onRemove, Modifier.padding(vertical = 5.dp)) { asking ->
+    Held(kind, actions, Modifier.padding(vertical = 5.dp)) { menu ->
         Column(
             Modifier
                 .fillMaxWidth()
@@ -184,83 +218,139 @@ private fun Highlight(mark: Annotation, onOpen: () -> Unit, onRemove: () -> Unit
                 .background(marker.copy(alpha = if (colors.isDark) 0.16f else 0.22f))
                 .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
-            val quote = mark.quote.replace('\n', ' ').replace("￼", "").trim()
+            val quote = mark.quote.replace('\n', ' ').replace("\uFFFC", "").trim()
             if (quote.isNotEmpty()) Words(quote, Type.body.copy(fontFamily = Type.title.fontFamily), maxLines = 6)
             if (mark.note.isNotEmpty()) {
                 Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(1.dp).background(marker.copy(alpha = 0.5f)))
                 Words(mark.note, Type.body, maxLines = 10)
             }
             Place(mark, Modifier.padding(top = 10.dp))
-            asking()
+            menu()
         }
     }
 }
 
 /** A bookmark: a ribbon, the first words after it, and where it is. */
 @Composable
-private fun Bookmark(mark: Annotation, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun Bookmark(mark: Annotation, actions: Actions) {
     val accent = palette.accent
-    Removable("bookmark", onOpen, onRemove, Modifier.padding(vertical = 5.dp)) { asking ->
+    Held("bookmark", actions, Modifier.padding(vertical = 5.dp)) { menu ->
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Canvas(Modifier.padding(top = 2.dp).size(width = 14.dp, height = 18.dp).clearAndSetSemantics {}) { BookmarkedIcon(accent) }
                 Column(Modifier.padding(start = 14.dp)) {
-                    val quote = mark.quote.replace('\n', ' ').replace("￼", "").trim()
+                    val quote = mark.quote.replace('\n', ' ').replace("\uFFFC", "").trim()
                     // Pages without text are known by their place alone.
-                    if (quote.isNotEmpty()) Words("$quote…", Type.body.copy(fontFamily = Type.title.fontFamily), maxLines = 2)
+                    if (quote.isNotEmpty()) Words(if (quote.last() in ".!?…") quote else "$quote…", Type.body.copy(fontFamily = Type.title.fontFamily), maxLines = 2)
                     Place(mark, Modifier.padding(top = 4.dp))
                 }
             }
-            asking()
+            menu()
         }
     }
 }
 
+/** The chapter, how far into the book, and the day it was made. */
 @Composable
 private fun Place(mark: Annotation, modifier: Modifier) {
-    val place = listOf(mark.section, percent(mark.progress)).filter { it.isNotEmpty() }
+    val day = java.time.Instant.ofEpochMilli(mark.createdAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+    val place = listOf(quiet(mark.section), percent(mark.progress), day.format(DAY)).filter { it.isNotEmpty() }
     Words(place.joinToString("  ·  "), Type.small, modifier, palette.muted, maxLines = 1)
 }
 
+/** Chapter names set in capitals, said in the ordinary way. */
+private fun quiet(name: String): String {
+    val letters = name.filter { it.isLetter() }
+    if (letters.length < 4 || letters != letters.uppercase()) return name
+    var first = true
+    return name.lowercase().split(" ").joinToString(" ") { word ->
+        val bare = word.trim('.', ',', ':', ';', '(', ')', '"', '“', '”')
+        val said = when {
+            // Roman numerals stay as they are.
+            bare.isNotEmpty() && ROMAN.matches(bare) -> word.uppercase()
+            !first && bare in SMALL_WORDS -> word
+            else -> word.replaceFirstChar { it.titlecase() }
+        }
+        // The first word after a chapter's number starts with a capital too.
+        if (bare.isNotEmpty() && !ROMAN.matches(bare)) first = false
+        said
+    }
+}
+
+private val ROMAN = Regex("^m{0,3}(cm|cd|d?c{0,3})(xc|xl|l?x{0,3})(ix|iv|v?i{0,3})$")
+private val SMALL_WORDS = setOf("a", "an", "the", "and", "but", "or", "nor", "of", "in", "on", "at", "to", "by", "for", "with", "from", "as")
+
+private val DAY = java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.getDefault())
+
 /**
- * Opens on a touch; pressing and holding asks once, in place, before it is
- * removed. [content] is given the question to show where it fits.
+ * Opens on a touch. Pressing and holding shows what else can be done, in
+ * place; removing asks once more. [content] is given the menu to show where it fits.
  */
 @Composable
-private fun Removable(
-    kind: String,
-    onOpen: () -> Unit,
-    onRemove: () -> Unit,
-    modifier: Modifier,
-    content: @Composable (asking: @Composable () -> Unit) -> Unit,
-) {
+private fun Held(kind: String, actions: Actions, modifier: Modifier, content: @Composable (menu: @Composable () -> Unit) -> Unit) {
     val haptics = LocalHapticFeedback.current
+    var holding by remember { mutableStateOf(false) }
     var asking by remember { mutableStateOf(false) }
     Box(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .combinedClickable(
-                role = Role.Button, onLongClickLabel = "Remove",
-                onClick = { if (asking) asking = false else onOpen() },
+                role = Role.Button, onLongClickLabel = "More",
+                onClick = { if (holding) { holding = false; asking = false } else actions.open() },
                 onLongClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    asking = true
+                    holding = true
                 },
             )
-            .semantics { customActions = listOf(CustomAccessibilityAction("Remove $kind") { onRemove(); true }) }
+            .semantics {
+                customActions = listOf(
+                    CustomAccessibilityAction("Copy") { actions.copy(); true },
+                    CustomAccessibilityAction("Share") { actions.share(); true },
+                    CustomAccessibilityAction("Remove $kind") { actions.remove(); true },
+                )
+            }
             .animateContentSize(tween(200)),
     ) {
         content {
-            AnimatedVisibility(asking, enter = fadeIn(tween(160)) + expandVertically(tween(200)), exit = fadeOut(tween(120)) + shrinkVertically(tween(180))) {
+            AnimatedVisibility(holding, enter = fadeIn(tween(160)) + expandVertically(tween(200)), exit = fadeOut(tween(120)) + shrinkVertically(tween(180))) {
                 Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Words("Remove this $kind?", Type.small, Modifier.weight(1f), palette.ink)
-                    TextButton("Keep") { asking = false }
-                    TextButton("Remove", onClick = onRemove)
+                    if (asking) {
+                        Words("Remove this $kind?", Type.small, Modifier.weight(1f), palette.ink)
+                        TextButton("Keep") { asking = false; holding = false }
+                        TextButton("Remove", onClick = actions.remove)
+                    } else {
+                        TextButton("Copy") { actions.copy(); holding = false }
+                        TextButton("Share") { actions.share(); holding = false }
+                        Spacer(Modifier.weight(1f))
+                        TextButton("Remove") { asking = true }
+                    }
                 }
             }
         }
     }
+}
+
+/** The passage and note, and the book they come from, as plain text. */
+private fun said(mark: Annotation, book: MarkedBook): String {
+    val quote = mark.quote.replace("\uFFFC", "").trim()
+    val source = listOf(shownTitle(book.title), book.author).filter(String::isNotBlank).joinToString(", ")
+    return listOf(quote, mark.note.trim(), if (source.isEmpty()) "" else "— $source").filter(String::isNotEmpty).joinToString("\n\n")
+}
+
+private fun copy(context: Context, mark: Annotation, book: MarkedBook) {
+    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("", said(mark, book)))
+}
+
+private fun share(context: Context, mark: Annotation, book: MarkedBook) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, said(mark, book))
+    runCatching { context.startActivity(Intent.createChooser(send, null)) }
+}
+
+/** Whether the passage, note, chapter or book has all of [words], whatever their case. */
+private fun Annotation.matches(book: MarkedBook, words: String): Boolean {
+    val haystack = listOf(quote, note, section, book.title, book.author).joinToString("\n")
+    return words.split(Regex("\\s+")).all { haystack.contains(it, ignoreCase = true) }
 }
 
 @Composable

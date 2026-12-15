@@ -59,7 +59,7 @@ import com.ryuk.recto.data.Search
 
 /** Back, what to look for, and clear. */
 @Composable
-private fun SearchBar(query: String, hint: String, onChange: (String) -> Unit, onClose: () -> Unit) {
+fun SearchBar(query: String, hint: String, onChange: (String) -> Unit, onClose: () -> Unit) {
     // The finder only knows the text; the cursor lives here.
     var field by remember { mutableStateOf(TextFieldValue(query, TextRange(0, query.length))) }
     val focus = remember { FocusRequester() }

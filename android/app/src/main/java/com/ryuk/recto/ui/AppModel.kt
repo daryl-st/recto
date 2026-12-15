@@ -67,7 +67,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val arranger = Arranger()
     val migration = Migration(application, library, files)
     val sync = Sync(application, library, viewModelScope).also {
-        it.onChanged = { if (page == HomePage.Notebook && !isReading) readNotebook() }
+        it.onChanged = {
+            // The open book's place is left alone: the page should not jump while being read.
+            if (isReading) marks?.reload() else if (page == HomePage.Notebook) readNotebook()
+        }
     }
 
     /** Set when an app's files were not where Recto looked, so someone should choose the folder. */

@@ -32,11 +32,13 @@ All in Recto test, with sample files in `Download/Recto stage 7` (left there for
 
 - **Memory while reading: 145 MB down to 113 MB.** The cover grows into the page through a clip with the cover's unequal corners. Drawing that clip took a mask the size of the screen, and it stayed for as long as the book was open: about 30 MB of native memory and 15 MB of textures. The clip now has equal corners while the cover moves. A book opened straight from another app was never affected (about 80 MB).
 - **Reading a PDF aloud skips running heads and page numbers.** A first or last line counts as a running head when a page one or two away has one in the same place, numbered as far apart as the pages are ("SOME OTHER INTEGRALS 199" two pages before "DOUBLE INTEGRALS 201"), or the same words apart from the number. A letter after a sign, as in "x + C.", no longer counts as an initial, so a page of formulas is split into sentences. Tried on two pages of the calculus book.
+- **Sync between two apps.** A third copy, "Recto two" (`com.ryuk.recto.two`, built with `-Pcopy=two`), was given the demo books folder and the same sync folder as Recto test. It took Recto test's reading places at once (calculus 72%, Sherlock Holmes 31%) and Karamazov's highlights, without the one removed earlier. A green highlight and three page turns made in Recto two reached Recto test, and a highlight removed in Recto test disappeared from Recto two.
+- **Fixed: a book left open did not show what a sync brought.** Its highlights and bookmarks are now read again after a sync changes something. Its place is left alone, so the page does not jump while it is being read; the place that is read last wins as before.
 - **Budgets, rerun:** cold start 141 ms (300), tap to first page 45 ms (150), memory while reading 113 MB (150). App tests: 70, no failures.
 
 ## Not done yet
 
 - **Real files from the other apps.** The ReadEra and Moon+ readers follow how others have described those formats; only made-up samples were tried. A real ReadEra backup from the phone should be checked next. The KOReader format is well known, but it too has only been tried with a made-up file.
-- **Sync between two real devices** has not been tried, only against a made-up file from a second device.
+- **Sync between two real devices** has been tried only between two copies of Recto on one phone, through a real folder. Two phones, and a folder kept in step by another app such as Syncthing, are still to be tried.
 - **Places from other apps are close, not exact:** at most the start of the right paragraph. Highlights are exact.
 - **Other apps are not added to:** moving out of Recto goes through the backup, the sync file and the Markdown export, which are all documented. There is no export in other apps' formats.

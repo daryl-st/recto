@@ -23,7 +23,7 @@ val Annotation.place get() = Place(chapter.toInt(), start.toInt())
 class Marks(
     private val library: Library,
     private val bookId: Long,
-    book: Book,
+    private val book: Book,
     private val reader: OpenBook,
     private val scope: CoroutineScope,
     private val onRemoved: (Annotation, quietly: Boolean) -> Unit,
@@ -39,6 +39,13 @@ class Marks(
     private var color = 0u
 
     init {
+        load()
+    }
+
+    /** Reads them again, after another device changed them. */
+    fun reload() = load()
+
+    private fun load() {
         scope.launch {
             try {
                 all = library.use { it.annotations(bookId) }

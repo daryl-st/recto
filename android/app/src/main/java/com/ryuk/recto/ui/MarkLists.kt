@@ -6,7 +6,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -18,15 +17,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -53,7 +48,6 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -181,35 +175,6 @@ fun rememberExport(model: AppModel, book: Long, title: String): () -> Unit {
     }
     val name = title.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), " ").trim().take(80).ifEmpty { "Book" }
     return { launcher.launch("$name.md") }
-}
-
-/** Highlights, notes and bookmarks of every book. */
-@Composable
-fun Notebook(model: AppModel, onClose: () -> Unit) {
-    BackHandler(onBack = onClose)
-    LaunchedEffect(Unit) { model.readNotebook() }
-    val books = model.notebook
-    val insets = WindowInsets.safeDrawing.asPaddingValues()
-    val export = rememberExport(model, 0, "Recto notes")
-    Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        HomeTabs(model) { if (!books.isNullOrEmpty()) TextButton("Save all", onClick = export) }
-        if (books == null) return@Column
-        if (books.isEmpty()) {
-            Hint("Nothing here yet. While reading, press and hold a word to highlight it or write a note.")
-            return@Column
-        }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = insets.calculateBottomPadding() + 24.dp)) {
-            for (book in books) {
-                item("book ${book.id}") {
-                    Column(Modifier.padding(start = 28.dp, end = 28.dp, top = 20.dp, bottom = 6.dp)) {
-                        Words(shownTitle(book.title), Type.title, Modifier.semantics { heading() }, maxLines = 2)
-                        if (book.author.isNotEmpty()) Words(book.author, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1)
-                    }
-                }
-                marked(book.annotations, model::open) { model.remove(it) }
-            }
-        }
-    }
 }
 
 /** Writing a note. It is kept however the sheet is closed. */

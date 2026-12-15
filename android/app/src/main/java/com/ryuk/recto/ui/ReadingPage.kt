@@ -87,9 +87,9 @@ fun ReadingPage(model: AppModel, onClose: () -> Unit) {
     val earliest = minOf(today.withDayOfYear(1), weekStart, today.minusDays(13))
     val recent by produceState<Period?>(null, goals) { value = model.period(earliest.toEpochDay(), today.toEpochDay() + 1) }
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        HomeTabs(model) { TextButton("Goals") { settingGoals = true } }
+        PageTop("Reading") { TextButton("Goals") { settingGoals = true } }
         val period = recent ?: return@Column
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = insets.calculateBottomPadding() + 40.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = insets.calculateBottomPadding() + DOCK_ROOM)) {
             item("week") { Week(period, today.toEpochDay()) }
             item("goals") { Goals(goals, period, today, weekStart) { settingGoals = true } }
             item("tiles") { Tiles(model, period, today) }

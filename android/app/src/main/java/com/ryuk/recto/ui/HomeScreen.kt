@@ -1,5 +1,18 @@
 package com.ryuk.recto.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -8,12 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -122,8 +130,20 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
         },
         chooseSync = { syncFolder.launch(null) },
     )
+    // The dock steps aside while a list is scrolled down, and comes back when it is scrolled up.
+    var docked by remember { mutableStateOf(true) }
+    val hiding = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -6f) docked = false else if (available.y > 6f) docked = true
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(model.page) { docked = true }
+    Box(Modifier.fillMaxSize().nestedScroll(hiding)) {
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        HomeTabs(model) {
+        PageTop("Recto") {
             IconButton("Search your books", onClick = { model.page = HomePage.Search }, draw = SearchIcon)
             IconButton("Settings", onClick = { model.page = HomePage.Settings }, draw = SettingsIcon)
         }
@@ -132,7 +152,7 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
         } else {
             LazyVerticalGrid(
                 GridCells.Adaptive(96.dp),
-                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = insets.calculateBottomPadding() + 32.dp),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = insets.calculateBottomPadding() + DOCK_ROOM),
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
@@ -155,8 +175,6 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
                 }
                 if (shelf.count == 0 && shelf.view.isFiltered) {
                     item("none", FullWidth) { Words("No books here.", Type.body, color = palette.muted) }
-                } else {
-                    item("add", contentType = "add") { AddTile { sheet = HomeSheet.Add } }
                 }
             }
         }
@@ -172,6 +190,9 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
             HomePage.Reading -> ReadingPage(model, onClose)
             HomePage.Settings -> SettingsPage(model, actions, onClose)
         }
+    }
+    val hasBooks = !model.library.books.isNullOrEmpty()
+    Dock(model, docked && (hasBooks || model.page != HomePage.Shelf), onAdd = { sheet = HomeSheet.Add }.takeIf { model.page == HomePage.Shelf && hasBooks })
     }
     // KOReader's notes were not in the library's folders, so ask where they are.
     LaunchedEffect(model.askForFolder) {
@@ -191,30 +212,74 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
     }
 }
 
+/** A page's name, with what can be done on it at the end. */
+@Composable
+fun PageTop(title: String, actions: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Words(title, Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp), Modifier.weight(1f).semantics { heading() })
+        actions()
+    }
+}
+
+/** Room left at the end of a list, so that its last lines can scroll out from under the dock. */
+val DOCK_ROOM = 112.dp
+
 /**
- * The three places of the home screen, the same on each so that moving
- * between them leaves the row where it is. [actions] go at the end.
+ * The three places of the home screen, floating at the bottom, and a button
+ * that adds books beside it on the shelf.
  */
 @Composable
-fun HomeTabs(model: AppModel, actions: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 12.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).selectableGroup()) {
-            for ((label, page) in listOf("Shelf" to HomePage.Shelf, "Notes" to HomePage.Notebook, "Reading" to HomePage.Reading)) {
-                val chosen = model.page == page
-                Column(
-                    Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .selectable(chosen, role = Role.Tab) { model.page = page }
-                        .padding(horizontal = 12.dp),
-                    Arrangement.Center, Alignment.CenterHorizontally,
-                ) {
-                    Words(label, Type.body.copy(fontFamily = Type.title.fontFamily), color = if (chosen) palette.ink else palette.muted)
-                    Box(Modifier.padding(top = 4.dp).width(18.dp).height(2.dp).clip(CircleShape).background(if (chosen) palette.accent else Color.Transparent))
+private fun BoxScope.Dock(model: AppModel, shown: Boolean, onAdd: (() -> Unit)?) {
+    val visible = shown && model.page in listOf(HomePage.Shelf, HomePage.Notebook, HomePage.Reading)
+    val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
+    val colors = palette
+    AnimatedVisibility(
+        visible, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 14.dp),
+        enter = fadeIn(tween(180)) + slideInVertically(tween(260)) { it / 2 },
+        exit = fadeOut(tween(140)) + slideOutVertically(tween(220)) { it / 2 },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .shadow(10.dp, CircleShape, ambientColor = colors.ink.copy(alpha = 0.25f), spotColor = colors.ink.copy(alpha = 0.25f))
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.line, CircleShape)
+                    .padding(5.dp)
+                    .selectableGroup(),
+            ) {
+                for ((label, page, icon) in listOf(Triple("Shelf", HomePage.Shelf, ShelfIcon), Triple("Notes", HomePage.Notebook, NotesIcon), Triple("Reading", HomePage.Reading, ReadingIcon))) {
+                    val chosen = model.page == page
+                    val tint by animateColorAsState(if (chosen) colors.accent.copy(alpha = 0.14f) else Color.Transparent, tween(200), label = "dock")
+                    val ink by animateColorAsState(if (chosen) colors.accent else colors.muted, tween(200), label = "dock ink")
+                    Column(
+                        Modifier
+                            .width(78.dp)
+                            .clip(CircleShape)
+                            .background(tint)
+                            .selectable(chosen, role = Role.Tab) { model.page = page }
+                            .padding(vertical = 7.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Canvas(Modifier.size(22.dp)) { icon(ink) }
+                        Words(label, Type.small.copy(fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal), Modifier.padding(top = 2.dp), ink)
+                    }
                 }
             }
+            AnimatedVisibility(onAdd != null, enter = fadeIn(tween(160)) + scaleIn(tween(200), 0.6f), exit = fadeOut(tween(120)) + scaleOut(tween(160), 0.6f)) {
+                Box(
+                    Modifier
+                        .padding(start = 12.dp)
+                        .size(60.dp)
+                        .shadow(10.dp, CircleShape, ambientColor = colors.accent.copy(alpha = 0.4f), spotColor = colors.accent.copy(alpha = 0.4f))
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                        .clickable(role = Role.Button, onClickLabel = "Add books") { onAdd?.invoke() }
+                        .semantics { contentDescription = "Add books" },
+                    Alignment.Center,
+                ) { Canvas(Modifier.size(22.dp)) { PlusIcon(colors.onAccent) } }
+            }
         }
-        actions()
     }
 }
 
@@ -245,29 +310,6 @@ private fun Empty(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> U
         if (folder == null) {
             Words(DOWNLOADS_NOTE, Type.small, Modifier.padding(top = 20.dp), palette.muted, align = TextAlign.Center)
         }
-    }
-}
-
-/** A place for one more book, at the end of the shelf. */
-@Composable
-private fun AddTile(onClick: () -> Unit) {
-    val line = palette.line
-    val ink = palette.muted
-    Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClickLabel = "Add books", onClick = onClick)) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.68f)
-                .drawBehind {
-                    val width = 1.5.dp.toPx()
-                    drawRoundRect(
-                        line, Offset(width / 2, width / 2), Size(size.width - width, size.height - width), CornerRadius(8.dp.toPx()),
-                        style = Stroke(width, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))),
-                    )
-                },
-            Alignment.Center,
-        ) { Canvas(Modifier.size(22.dp)) { PlusIcon(ink) } }
-        Words("Add books", Type.label, Modifier.padding(top = 8.dp).clearAndSetSemantics {}, palette.muted)
     }
 }
 

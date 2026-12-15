@@ -85,6 +85,20 @@ class Settings(context: Context) {
     var volumeKeys by mutableStateOf(store.getBoolean("volumeKeys", false))
         private set
 
+    /** Reading goals; each one that is 0 is not set. */
+    var goals by mutableStateOf(savedGoals())
+        private set
+
+    fun chooseGoals(value: Goals) {
+        goals = value
+        store.edit {
+            putInt("goalDayMinutes", value.dayMinutes)
+            putInt("goalWeekMinutes", value.weekMinutes)
+            putInt("goalMonthBooks", value.monthBooks)
+            putInt("goalYearBooks", value.yearBooks)
+        }
+    }
+
     /** Touching either side of a page goes forward; swiping still goes both ways. */
     var tapsForward by mutableStateOf(store.getBoolean("tapsForward", false))
         private set
@@ -266,7 +280,15 @@ class Settings(context: Context) {
         volumeKeys = store.getBoolean("volumeKeys", false)
         tapsForward = store.getBoolean("tapsForward", false)
         edgeBrightness = store.getBoolean("edgeBrightness", false)
+        goals = savedGoals()
     }
+
+    private fun savedGoals() = Goals(
+        store.getInt("goalDayMinutes", 0).coerceIn(0, 24 * 60),
+        store.getInt("goalWeekMinutes", 0).coerceIn(0, 7 * 24 * 60),
+        store.getInt("goalMonthBooks", 0).coerceIn(0, 1_000),
+        store.getInt("goalYearBooks", 0).coerceIn(0, 10_000),
+    )
 
     private fun savedOrientation() = store.getString("orientation", null)?.takeIf { it == "portrait" || it == "landscape" }
 
@@ -290,10 +312,15 @@ class Settings(context: Context) {
 
     private companion object {
         val WORDS = setOf("theme", "font", "sort", "orientation")
-        val NUMBERS = setOf("textSize", "spacing", "margins", "scrollSpeed")
+        val NUMBERS = setOf("textSize", "spacing", "margins", "scrollSpeed", "goalDayMinutes", "goalWeekMinutes", "goalMonthBooks", "goalYearBooks")
         val SWITCHES = setOf("scroll", "bookStyle", "justify", "scrollsPages", "tintsPages", "cropsPages", "volumeKeys", "tapsForward", "edgeBrightness")
     }
 
     private inline fun <reified T : Enum<T>> named(name: String?, default: T) =
         enumValues<T>().firstOrNull { it.name == name } ?: default
+}
+
+/** How much someone wants to read. Each goal that is 0 is not shown. */
+data class Goals(val dayMinutes: Int = 0, val weekMinutes: Int = 0, val monthBooks: Int = 0, val yearBooks: Int = 0) {
+    val isEmpty get() = dayMinutes == 0 && weekMinutes == 0 && monthBooks == 0 && yearBooks == 0
 }

@@ -183,6 +183,23 @@ val NotesIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.36f, 0.76f, 0.66f, 0.76f)
 }
 
+/** Bars of different heights, for reading over time. */
+val ReadingIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.2f, 0.86f, 0.2f, 0.56f)
+    stroke(it, 0.5f, 0.86f, 0.5f, 0.18f)
+    stroke(it, 0.8f, 0.86f, 0.8f, 0.42f)
+}
+
+val EarlierIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.62f, 0.2f, 0.32f, 0.5f)
+    stroke(it, 0.32f, 0.5f, 0.62f, 0.8f)
+}
+
+val LaterIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.38f, 0.2f, 0.68f, 0.5f)
+    stroke(it, 0.68f, 0.5f, 0.38f, 0.8f)
+}
+
 val BinIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.12f, 0.24f, 0.88f, 0.24f)
     stroke(it, 0.38f, 0.1f, 0.62f, 0.1f)

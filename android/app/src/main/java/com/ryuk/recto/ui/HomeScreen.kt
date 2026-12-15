@@ -138,6 +138,7 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
             HomePage.Shelf -> {}
             HomePage.Search -> LibrarySearch(model, onClose)
             HomePage.Notebook -> Notebook(model, onClose)
+            HomePage.Reading -> ReadingPage(model, onClose)
         }
     }
     val close = { sheet = null }
@@ -231,6 +232,7 @@ private fun Header(model: AppModel, onArrange: () -> Unit) {
                 Words("On your shelf", Type.title, Modifier.semantics { heading() })
                 model.scanner.status?.let { Words(it, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1) }
             }
+            IconButton("Reading", onClick = { model.page = HomePage.Reading }, draw = ReadingIcon)
             IconButton("Notes", onClick = { model.page = HomePage.Notebook }, draw = NotesIcon)
             IconButton("Search your books", onClick = { model.page = HomePage.Search }, draw = SearchIcon)
             IconButton("Sort and filter", onClick = onArrange, draw = ArrangeIcon)

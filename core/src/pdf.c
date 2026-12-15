@@ -122,7 +122,7 @@ void recto_pdf_close(recto_pdf *pdf)
 	fz_drop_context(ctx);
 }
 
-int recto_pdf_open(void *user, read_at read, int64_t length, recto_pdf **out)
+int recto_pdf_open(void *user, read_at read, int64_t length, const char *password, recto_pdf **out)
 {
 	fz_context *ctx = fz_new_context(NULL, NULL, CACHE);
 	recto_pdf *pdf = NULL;
@@ -148,7 +148,7 @@ int recto_pdf_open(void *user, read_at read, int64_t length, recto_pdf **out)
 		s = NULL;
 		stream->seek = source_seek;
 		pdf->doc = (fz_document *)pdf_open_document_with_stream(ctx, stream);
-		if (fz_needs_password(ctx, pdf->doc))
+		if (fz_needs_password(ctx, pdf->doc) && !(password && fz_authenticate_password(ctx, pdf->doc, password)))
 			result = PASSWORD;
 		else if (fz_count_pages(ctx, pdf->doc) < 1)
 			result = DAMAGED;

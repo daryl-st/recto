@@ -9,7 +9,11 @@ import org.junit.runner.RunWith
 class ReadingClockTest {
     private var time = 1_000L
     private val saved = ArrayList<Pair<Long, Long>>()
-    private val clock = ReadingClock({ time }) { book, seconds -> saved += book to seconds }
+    private val words = ArrayList<Pair<Long, Long>>()
+    private val clock = ReadingClock({ time }) { book, seconds, read, wordSeconds ->
+        if (seconds > 0) saved += book to seconds
+        if (wordSeconds > 0) words += read to wordSeconds
+    }
 
     private fun after(seconds: Long, what: () -> Unit) {
         time += seconds * 1000
@@ -42,5 +46,19 @@ class ReadingClockTest {
         after(60, clock::tick)
         after(60, clock::stop)
         assertEquals(60L, saved.sumOf { it.second })
+    }
+
+    @Test
+    fun learnsTheSpeedFromSteadyReading() {
+        clock.start(7)
+        // A page of 250 words a minute, three times: 750 words in 3 minutes.
+        repeat(3) { after(60) { clock.tick(); clock.moved(250, time) } }
+        // Skimming ten pages in ten seconds, then a jump: no words.
+        repeat(10) { after(1) { clock.moved(250, time) } }
+        after(2) { clock.moved(-1, time) }
+        // Looking at a picture for two minutes without moving on.
+        after(120) { clock.tick(); clock.moved(0, time) }
+        after(1) { clock.stop() }
+        assertEquals(750L to 180L, words.sumOf { it.first } to words.sumOf { it.second })
     }
 }

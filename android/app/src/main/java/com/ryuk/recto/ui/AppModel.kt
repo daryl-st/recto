@@ -18,6 +18,8 @@ import com.ryuk.recto.core.BookException
 import com.ryuk.recto.core.BookInfo
 import com.ryuk.recto.core.MarkedBook
 import com.ryuk.recto.core.Position
+import com.ryuk.recto.core.BookStats
+import com.ryuk.recto.core.Period
 import com.ryuk.recto.core.ReadingDay
 import com.ryuk.recto.core.ShelfBook
 import com.ryuk.recto.core.Store
@@ -52,7 +54,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class HomePage { Shelf, Search, Notebook }
+enum class HomePage { Shelf, Search, Notebook, Reading }
+
+/** A book that needs a password before it can be opened. */
+data class Locked(val uri: Uri, val id: Long, val place: Place?, val found: String, val wrong: Boolean)
 
 /** A short notice, perhaps with something to do about it. */
 class Message(val text: String, val action: String? = null, val onAction: () -> Unit = {})
@@ -117,6 +122,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private var format: PageFormat? = null
     private var opening: Job? = null
+
+    /** Places reached in the open book, with when, for the reading speed. */
+    private var moves: kotlinx.coroutines.channels.Channel<Pair<Place, Long>>? = null
+    private var counting: Job? = null
 
     init {
         viewModelScope.launch {
@@ -194,7 +203,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (book != null) open(book, annotation.place) else message = Message("This book is no longer on your shelf.")
     }
 
-    fun open(uri: Uri, id: Long = 0, place: Place? = null, found: String = "") {
+    /** A locked PDF waiting for its password, and whether the last one tried was wrong. */
+    var locked by mutableStateOf<Locked?>(null)
+        private set
+
+    /** Tries [password] on the locked book, or gives up if it is null. */
+    fun unlock(password: String?) {
+        val book = locked ?: return
+        locked = null
+        if (password != null) open(book.uri, book.id, book.place, book.found, password)
+    }
+
+    fun open(uri: Uri, id: Long = 0, place: Place? = null, found: String = "", password: String? = null) {
         val started = System.nanoTime()
         // Books sent by other apps may be readable only once; still open them.
         val lasting = id != 0L || runCatching {
@@ -210,16 +230,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             try {
                 var address = uri
                 val info = withContext(Dispatchers.IO) {
-                    val (opened, at) = files.open(uri, id)
+                    val (opened, at) = try {
+                        files.open(uri, id, password)
+                    } catch (e: BookException.Password) {
+                        // A password that opened it before is kept on this phone.
+                        val print = if (password == null) runCatching { files.fingerprint(uri) }.getOrNull() else null
+                        val known = print?.let { library.use { store -> store.password(it) } }
+                        known?.let { runCatching { files.open(uri, id, it) }.getOrNull() } ?: throw e
+                    }
                     book = opened
                     address = at
+                    if (password != null) library.use { it.savePassword(opened.fingerprint(), password) }
                     opened.info()
                 }
                 val opened = book ?: return@launch
                 val entry = library.recordOpen(opened, if (lasting) address.toString() else "")
                 openId = entry.id
-                val onMoved = { position: Position, progress: Float -> 
+                val onMoved = { position: Position, progress: Float ->
                     clock.tick()
+                    // Listening is not reading, so it says nothing about the speed.
+                    val place = if (aloud.narrator.isPlaying) NOWHERE else Place(position.chapter.toInt(), position.offset.toInt())
+                    moves?.trySend(place to SystemClock.elapsedRealtime())
                     library.savePosition(entry.id, position, progress)
                 }
                 val pages = info.pages
@@ -241,11 +272,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 book = null
                 this@AppModel.reader = reader
                 clock.start(entry.id)
+                countWords(reader)
                 marks = Marks(library, entry.id, opened, reader, viewModelScope, ::remove, ::storageFailed)
                 bookFinder = BookFinder(opened, search, reader, viewModelScope).also { if (found.isNotEmpty()) it.look(found, place) }
                 // A book that was not on the shelf before can now be found there.
                 if (id == 0L) search.catchUp()
                 if (lasting && !covers.exists(entry.id)) saveCover(entry.id, opened, info)
+            } catch (e: BookException.Password) {
+                isReading = false
+                locked = Locked(uri, id, place, found, wrong = password != null)
             } catch (e: BookException) {
                 fail(e)
             } catch (e: IOException) {
@@ -262,8 +297,31 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** Tells the clock how many words each move went past. */
+    private fun countWords(reader: OpenBook) {
+        val channel = kotlinx.coroutines.channels.Channel<Pair<Place, Long>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        moves = channel
+        val count = WordCount(reader)
+        counting = viewModelScope.launch {
+            var from = reader.readingFrom
+            for ((place, at) in channel) {
+                val words = if (place == NOWHERE || from == NOWHERE) -1 else try {
+                    count.between(from, place)
+                } catch (e: BookException) {
+                    -1
+                }
+                from = place
+                clock.moved(words, at)
+            }
+        }
+    }
+
     fun close() {
         opening?.cancel()
+        moves?.close()
+        moves = null
+        counting?.cancel()
+        counting = null
         clock.stop()
         aloud.stop()
         settings.leave()
@@ -290,6 +348,24 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     } catch (e: BookException) {
         Log.w("Recto", "could not read the reading time", e)
         emptyList()
+    }
+
+    /** Reading on the days from [from] up to [to], counted from 1970 where the reader is. */
+    suspend fun period(from: Long, to: Long): Period? = try {
+        val zone = java.time.ZoneId.systemDefault()
+        val since = java.time.LocalDate.ofEpochDay(from).atStartOfDay(zone).toInstant().toEpochMilli()
+        val until = java.time.LocalDate.ofEpochDay(to).atStartOfDay(zone).toInstant().toEpochMilli()
+        library.use { it.period(from, to, since, until) }
+    } catch (e: BookException) {
+        Log.w("Recto", "could not read the reading time", e)
+        null
+    }
+
+    suspend fun bookStats(book: Long): BookStats? = try {
+        library.use { it.bookStats(book) }
+    } catch (e: BookException) {
+        Log.w("Recto", "could not read the reading time", e)
+        null
     }
 
     fun readNotebook() {
@@ -413,7 +489,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private fun reason(error: Exception) = when (error) {
         is BookException.Protected -> "This book is protected by DRM, so Recto can't open it."
-        is BookException.Password -> "This file needs a password, and Recto can't open those yet."
+        is BookException.Password -> "This file needs a password."
         is BookException.Unsupported -> "Recto can't read this kind of file yet."
         is BookException.Malformed -> "This book is damaged and can't be opened."
         is BookException.Storage -> "Recto can't save to your library. Your phone may be out of space."
@@ -437,3 +513,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
 /** As large as the core accepts. */
 private const val MAX_BACKUP = 64 shl 20
+
+/** Not a place: the reader was listening. */
+private val NOWHERE = Place(-1, -1)

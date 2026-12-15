@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import com.ryuk.recto.core.BookStats
 import com.ryuk.recto.core.ShelfBook
 import com.ryuk.recto.data.Migration
 import com.ryuk.recto.data.Show
@@ -134,14 +135,15 @@ fun ArrangeSheet(model: AppModel, onClose: () -> Unit) {
 @Composable
 fun AboutSheet(book: ShelfBook, model: AppModel, onClose: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
-    val seconds by produceState(0L, book.id) { value = model.reading(book.id).sumOf { it.seconds } }
+    val stats by produceState<BookStats?>(null, book.id, book.finished) { value = model.bookStats(book.id) }
     BottomSheet(onClose, spacing = Arrangement.spacedBy(2.dp)) {
         Words(book.title, Type.title, Modifier.semantics { heading() }, maxLines = 3)
         val series = book.series.takeIf { it.isNotEmpty() }?.let { name ->
             book.seriesIndex?.let { "$name, book ${if (it % 1f == 0f) it.toInt().toString() else it.toString()}" } ?: name
         }
-        val details = listOf(book.author, series.orEmpty(), book.format, if (seconds >= 60) "${duration(seconds)} read" else "").filter { it.isNotEmpty() }
+        val details = listOf(book.author, series.orEmpty(), book.format).filter { it.isNotEmpty() }
         Words(details.joinToString("  ·  "), Type.small, Modifier.padding(top = 4.dp, bottom = 10.dp), palette.muted, maxLines = 3)
+        stats?.let { BookReading(it) }
         Toggle("Finished", book.finished) { finished -> model.library.change { it.setFinished(book.id, finished) } }
         SectionTitle("Collections")
         for (collection in model.library.collections) {
@@ -164,6 +166,27 @@ fun AboutSheet(book: ShelfBook, model: AppModel, onClose: () -> Unit) {
                 onClose()
             }
         }
+    }
+}
+
+/** How this book was read: time, days, speed, and when it began and ended. */
+@Composable
+private fun BookReading(stats: BookStats) {
+    val totals = stats.totals
+    if (totals.seconds < 60 && stats.finishedAt == 0L) return
+    val zone = java.time.ZoneId.systemDefault()
+    val reading = listOfNotNull(
+        "${duration(totals.seconds)} read".takeIf { totals.seconds >= 60 },
+        (if (totals.days == 1L) "on 1 day" else "on ${totals.days} days").takeIf { totals.days > 0 },
+    ).joinToString(" ") + (speedOf(totals.words, totals.wordSeconds)?.let { ", about $it words a minute" } ?: "")
+    val started = stats.firstDay?.let { "Started ${shortDate(java.time.LocalDate.ofEpochDay(it))}" }
+    val finished = stats.finishedAt.takeIf { it > 0 }?.let {
+        "finished ${shortDate(java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate())}"
+    }
+    Column(Modifier.padding(bottom = 10.dp).semantics(mergeDescendants = true) {}) {
+        if (reading.isNotEmpty()) Words(reading.removePrefix(", ").replaceFirstChar { it.uppercase() }, Type.body)
+        val dates = listOfNotNull(started, finished).joinToString(", ").replaceFirstChar { it.uppercase() }
+        if (dates.isNotEmpty()) Words(dates, Type.small, Modifier.padding(top = 2.dp), palette.muted)
     }
 }
 

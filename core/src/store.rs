@@ -227,6 +227,19 @@ const MIGRATIONS: &[&str] = &["
     CREATE INDEX removed_fingerprint ON removed (fingerprint);
     -- When finished last changed.
     ALTER TABLE books ADD COLUMN finished_at INTEGER NOT NULL DEFAULT 0;
+", "
+    -- For reading speed: words read while reading steadily, and the seconds
+    -- they took. Skimming and jumping count in seconds only.
+    ALTER TABLE reading ADD COLUMN words INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE reading ADD COLUMN word_seconds INTEGER NOT NULL DEFAULT 0;
+    -- Books finished before the moment was kept: the last time they were read.
+    UPDATE books SET finished_at = max(moved_at, opened_at) WHERE finished AND finished_at = 0;
+    -- Passwords of locked PDFs. They stay on this phone: never in a backup or
+    -- a sync file.
+    CREATE TABLE passwords (
+        fingerprint TEXT PRIMARY KEY,
+        password    TEXT NOT NULL
+    ) WITHOUT ROWID;
 "];
 
 impl Store {

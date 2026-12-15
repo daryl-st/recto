@@ -212,6 +212,15 @@ impl Book {
         Ok(Self { inner: Mutex::new(core::Book::open(BufReader::new(file), &name)?), fingerprint })
     }
 
+    /// Like `open`, for a PDF locked with a password.
+    #[uniffi::constructor]
+    pub fn open_with_password(fd: i32, name: String, password: String) -> Result<Self, BookError> {
+        let mut file = take(fd)?;
+        let fingerprint = core::fingerprint(&mut file)?;
+        let book = core::Book::open_with_password(BufReader::new(file), &name, Some(&password))?;
+        Ok(Self { inner: Mutex::new(book), fingerprint })
+    }
+
     pub fn info(&self) -> BookInfo {
         let mut book = self.lock();
         let metadata = book.metadata().clone();
@@ -451,6 +460,13 @@ fn take(fd: i32) -> Result<File, BookError> {
     }
     // SAFETY: the caller detached the descriptor and hands it over.
     Ok(File::from(unsafe { OwnedFd::from_raw_fd(fd) }))
+}
+
+/// What a file is known by, without opening it as a book. Takes ownership
+/// of `fd` and closes it.
+#[uniffi::export]
+pub fn fingerprint_of(fd: i32) -> Result<String, BookError> {
+    Ok(core::fingerprint(&mut take(fd)?)?)
 }
 
 /// Version of the text normalizer, saved with every position.
@@ -960,9 +976,42 @@ impl Store {
         Ok(Restored { books: restored.books, settings: restored.settings })
     }
 
-    /// `day` counts from 1970, where the reader is.
-    pub fn add_reading(&self, book: i64, day: i64, seconds: i64) -> Result<(), BookError> {
-        Ok(self.lock().add_reading(book, day, seconds)?)
+    /// `day` counts from 1970, where the reader is. `words` were read in
+    /// `word_seconds` of the time, while reading steadily.
+    pub fn add_reading(&self, book: i64, day: i64, seconds: i64, words: i64, word_seconds: i64) -> Result<(), BookError> {
+        Ok(self.lock().add_reading(book, day, seconds, words, word_seconds)?)
+    }
+
+    /// Reading from day `from` up to day `to`; books finished from moment
+    /// `since` up to `until`, in milliseconds.
+    pub fn period(&self, from: i64, to: i64, since: i64, until: i64) -> Result<Period, BookError> {
+        let period = self.lock().period(from, to, since, until)?;
+        Ok(Period {
+            totals: period.totals.into(),
+            days: period.days.into_iter().map(|(day, seconds)| ReadingDay { day, seconds }).collect(),
+            books: period.books.into_iter().map(Into::into).collect(),
+            finished: period.finished.into_iter().map(Into::into).collect(),
+        })
+    }
+
+    pub fn book_stats(&self, book: i64) -> Result<BookStats, BookError> {
+        let stats = self.lock().book_stats(book)?;
+        Ok(BookStats {
+            totals: stats.totals.into(),
+            first_day: stats.first_day,
+            last_day: stats.last_day,
+            finished_at: stats.finished_at,
+            added_at: stats.added_at,
+        })
+    }
+
+    /// The password that opened this locked PDF before, kept on this phone only.
+    pub fn password(&self, fingerprint: String) -> Result<Option<String>, BookError> {
+        Ok(self.lock().password(&fingerprint)?)
+    }
+
+    pub fn save_password(&self, fingerprint: String, password: String) -> Result<(), BookError> {
+        Ok(self.lock().save_password(&fingerprint, &password)?)
     }
 
     /// Days with any reading, oldest first. Book 0 means all of them.
@@ -1041,6 +1090,68 @@ impl From<core::ShelfBook> for ShelfBook {
 pub struct ReadingDay {
     pub day: i64,
     pub seconds: i64,
+}
+
+#[derive(uniffi::Record)]
+pub struct Totals {
+    pub seconds: i64,
+    /// Words read steadily, and the seconds that took.
+    pub words: i64,
+    pub word_seconds: i64,
+    /// Days with any reading.
+    pub days: i64,
+}
+
+impl From<core::Totals> for Totals {
+    fn from(t: core::Totals) -> Self {
+        Self { seconds: t.seconds, words: t.words, word_seconds: t.word_seconds, days: t.days }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct BookTime {
+    pub id: i64,
+    pub title: String,
+    pub author: String,
+    pub seconds: i64,
+    pub words: i64,
+    pub word_seconds: i64,
+    /// Milliseconds, or 0 if not finished.
+    pub finished_at: i64,
+}
+
+impl From<core::BookTime> for BookTime {
+    fn from(b: core::BookTime) -> Self {
+        Self {
+            id: b.id,
+            title: b.title,
+            author: b.author,
+            seconds: b.seconds,
+            words: b.words,
+            word_seconds: b.word_seconds,
+            finished_at: b.finished_at,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct Period {
+    pub totals: Totals,
+    pub days: Vec<ReadingDay>,
+    /// The most read first, with the time in the period.
+    pub books: Vec<BookTime>,
+    /// In the order they were finished, with all the time spent in them.
+    pub finished: Vec<BookTime>,
+}
+
+#[derive(uniffi::Record)]
+pub struct BookStats {
+    pub totals: Totals,
+    pub first_day: Option<i64>,
+    pub last_day: Option<i64>,
+    /// Milliseconds, or 0 if not finished.
+    pub finished_at: i64,
+    pub added_at: i64,
 }
 
 #[derive(uniffi::Record)]

@@ -23,7 +23,7 @@ Each book:
 | `opened`, `moved`, `added` | When it was last opened, last read, and added |
 | `style` | How this book looks if not like the others, or empty |
 | `collections` | Names of collections |
-| `reading` | `day`, counted from 1970 where the reader was, and `seconds` |
+| `reading` | `day`, counted from 1970 where the reader was, `seconds`, and for the reading speed `words` read steadily in `wordSeconds` of that time |
 | `annotations` | `id`, `chapter`, `start`, `end`, `quote`, `normalizer`, `color`, `note`, `section`, `progress`, `created`, `changed` |
 
 An annotation with the same `start` and `end` is a bookmark. Offsets count UTF-16 code units in the text of the chapter as Recto reads it; `normalizer` is the version of those reading rules. The quote finds the place again if either the file or the rules changed.

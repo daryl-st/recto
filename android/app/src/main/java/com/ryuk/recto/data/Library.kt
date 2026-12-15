@@ -106,11 +106,11 @@ class Library(private val context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    fun addReading(id: Long, seconds: Long) {
+    fun addReading(id: Long, seconds: Long, words: Long, wordSeconds: Long) {
         val day = LocalDate.now().toEpochDay()
         DATABASE.execute {
             try {
-                store.addReading(id, day, seconds)
+                store.addReading(id, day, seconds, words, wordSeconds)
             } catch (e: BookException) {
                 Log.w("Recto", "could not save the reading time", e)
             }

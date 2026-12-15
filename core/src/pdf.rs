@@ -33,7 +33,7 @@ type OnLink = extern "C" fn(*mut c_void, *const f32, *const c_char, c_int);
 type OnChar = extern "C" fn(*mut c_void, c_int, *const f32);
 
 unsafe extern "C" {
-    fn recto_pdf_open(user: *mut c_void, read: ReadAt, length: i64, out: *mut *mut Handle) -> c_int;
+    fn recto_pdf_open(user: *mut c_void, read: ReadAt, length: i64, password: *const c_char, out: *mut *mut Handle) -> c_int;
     fn recto_pdf_close(pdf: *mut Handle);
     fn recto_pdf_count(pdf: *mut Handle) -> c_int;
     fn recto_pdf_metadata(pdf: *mut Handle, key: *const c_char, out: *mut c_char, size: c_int) -> c_int;
@@ -106,12 +106,15 @@ extern "C" fn read_at(user: *mut c_void, offset: i64, out: *mut u8, length: c_in
 }
 
 impl Document {
-    fn open(mut source: impl Source + 'static) -> Result<Self> {
+    fn open(mut source: impl Source + 'static, password: Option<&str>) -> Result<Self> {
+        // A password with a nul in it can't be right.
+        let password = password.map(|p| std::ffi::CString::new(p).map_err(|_| Error::Password)).transpose()?;
         let length = source.seek(SeekFrom::End(0))? as i64;
         let source: *mut Box<dyn Source> = Box::into_raw(Box::new(Box::new(source)));
         let mut handle = std::ptr::null_mut();
         // SAFETY: the source stays valid until after the handle is closed.
-        let result = unsafe { recto_pdf_open(source.cast(), read_at, length, &mut handle) };
+        let password = password.as_ref().map_or(std::ptr::null(), |p| p.as_ptr());
+        let result = unsafe { recto_pdf_open(source.cast(), read_at, length, password, &mut handle) };
         if let Err(e) = check(result) {
             // SAFETY: nothing refers to it after a failure.
             drop(unsafe { Box::from_raw(source) });
@@ -292,8 +295,8 @@ pub struct Pdf {
 }
 
 impl Pdf {
-    pub fn open(source: impl Read + Seek + Send + 'static, name: &str) -> Result<Self> {
-        let mut document = Document::open(source)?;
+    pub fn open(source: impl Read + Seek + Send + 'static, name: &str, password: Option<&str>) -> Result<Self> {
+        let mut document = Document::open(source, password)?;
         let count = document.count();
         let metadata = read_metadata(&mut document, name);
         let toc = document.outline(count);
@@ -375,7 +378,11 @@ impl Pages for Pdf {
 
 /// Reads only what a library shows: the metadata and a picture of page one.
 pub fn peek(source: impl Read + Seek + Send + 'static, name: &str) -> Result<(Metadata, Option<Vec<u8>>)> {
-    let mut document = Document::open(source)?;
+    // A locked file still belongs on the shelf, under its name; it asks for the password when opened.
+    let mut document = match Document::open(source, None) {
+        Err(Error::Password) => return Ok((Metadata { title: title_from_name(name), ..Metadata::default() }, None)),
+        other => other?,
+    };
     let metadata = read_metadata(&mut document, name);
     Ok((metadata, draw_cover(&mut document).ok()))
 }
@@ -458,7 +465,22 @@ mod tests {
     }
 
     fn open(bytes: Vec<u8>) -> Result<Pdf> {
-        Pdf::open(Cursor::new(bytes), "file.pdf")
+        Pdf::open(Cursor::new(bytes), "file.pdf", None)
+    }
+
+    #[test]
+    fn opens_with_its_password() {
+        const LOCKED: &[u8] = include_bytes!("../tests/data/locked.pdf");
+        let locked = |password| Pdf::open(Cursor::new(LOCKED), "Locked.pdf", password);
+        assert!(matches!(locked(None), Err(Error::Password)));
+        assert!(matches!(locked(Some("wrong")), Err(Error::Password)));
+        assert!(matches!(locked(Some("open\0sesame")), Err(Error::Password)));
+        let mut pdf = locked(Some("open sesame")).unwrap();
+        assert_eq!(pdf.metadata.title, "Locked Book");
+        assert_eq!(pdf.chapter(0).unwrap().text(), "Behind a lock");
+        // On the shelf it goes by its name until it is opened.
+        let (metadata, cover) = peek(Cursor::new(LOCKED), "My locked file.pdf").unwrap();
+        assert_eq!((metadata.title.as_str(), cover), ("My locked file", None));
     }
 
     #[test]

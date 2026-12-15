@@ -36,7 +36,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -54,8 +53,6 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.ryuk.recto.core.Annotation
-import com.ryuk.recto.core.ReadingDay
-import java.time.LocalDate
 
 private enum class Tab(val label: String) { Contents("Contents"), Highlights("Highlights"), Bookmarks("Bookmarks") }
 
@@ -165,8 +162,6 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
     val books = model.notebook
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val export = rememberExport(model, 0, "Recto notes")
-    val today = remember { LocalDate.now().toEpochDay() }
-    val days by produceState(emptyList<ReadingDay>()) { value = model.reading(since = today - 6) }
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton("Back to the shelf", onClick = onClose, draw = BackIcon)
@@ -175,12 +170,10 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
         }
         if (books == null) return@Column
         if (books.isEmpty()) {
-            ReadingWeek(days, today, Modifier.padding(horizontal = 28.dp, vertical = 12.dp))
             Hint("Nothing here yet. While reading, press and hold a word to highlight it or write a note.")
             return@Column
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = insets.calculateBottomPadding() + 24.dp)) {
-            item("reading") { ReadingWeek(days, today, Modifier.padding(horizontal = 28.dp, vertical = 12.dp)) }
             for (book in books) {
                 item("book ${book.id}") {
                     Column(Modifier.padding(start = 28.dp, end = 28.dp, top = 20.dp, bottom = 6.dp)) {

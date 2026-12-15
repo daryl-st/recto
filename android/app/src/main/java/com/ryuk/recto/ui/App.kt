@@ -101,6 +101,7 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
                 }
             }
             model.message?.let { Notice(it, Modifier.align(Alignment.BottomCenter)) { model.message = null } }
+            model.locked?.let { locked -> PasswordSheet(locked, model::unlock) }
         }
     }
 }

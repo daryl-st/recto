@@ -22,6 +22,7 @@ mod path;
 mod scan;
 mod search;
 mod store;
+mod stats;
 mod sync;
 mod text;
 mod txt;
@@ -31,6 +32,7 @@ use std::io::{Read, Seek};
 
 pub use annotations::{Annotation, MarkedBook, markdown, relocate_annotations};
 pub use backup::{ReadingDay, Restored};
+pub use stats::{BookStats, BookTime, Period, Totals};
 pub use error::{Error, Result};
 pub use font::{FontInfo, font_info};
 pub use import::{ForeignBook, ForeignMark, Hint, Imported, Placed, place, read_koreader, read_moon, read_readera};
@@ -82,7 +84,12 @@ pub struct Book {
 impl Book {
     /// Detects the format from the content. `name` is only a title fallback,
     /// and tells Markdown from plain text.
-    pub fn open(mut source: impl Read + Seek + Send + 'static, name: &str) -> Result<Self> {
+    pub fn open(source: impl Read + Seek + Send + 'static, name: &str) -> Result<Self> {
+        Self::open_with_password(source, name, None)
+    }
+
+    /// Like [`Book::open`], for a PDF that is locked with a password.
+    pub fn open_with_password(mut source: impl Read + Seek + Send + 'static, name: &str, password: Option<&str>) -> Result<Self> {
         let format = FormatName::detect(&mut source, name)?;
         let adapter: Box<dyn Adapter> = match format {
             FormatName::Epub => Box::new(epub::Epub::open(source, name)?),
@@ -90,7 +97,7 @@ impl Book {
             FormatName::Fb2 => Box::new(fb2::Fb2::open(source, name)?),
             FormatName::Markdown => Box::new(markdown::Markdown::open(source, name)?),
             FormatName::Cbz | FormatName::Cbr => Box::new(comic::Comic::open(source, name)?),
-            FormatName::Pdf => Box::new(pdf::Pdf::open(source, name)?),
+            FormatName::Pdf => Box::new(pdf::Pdf::open(source, name, password)?),
             FormatName::Mobi | FormatName::Azw3 => Box::new(mobi::Mobi::open(source, name)?),
         };
         Ok(Self { format, adapter })

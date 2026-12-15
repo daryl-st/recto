@@ -47,4 +47,36 @@ class SentencesTest {
             assertEquals(text.count { it != ' ' }, found.sumOf { sentence -> sentence.text.count { it != ' ' } })
         }
     }
+
+    @Test
+    fun leavesOutRunningHeadsAndPageNumbers() {
+        val page = "HOW TO INTEGRATE 191\nThis process is called integrating.\nIt is the reverse.\n191"
+        val nearby = mapOf(-2 to "HOW TO INTEGRATE 189\nSome text.", -1 to "CALCULUS MADE EASY 190\nMore.\n190", 1 to "CALCULUS MADE EASY 192\nAnd more.")
+        val body = bodyOf(page, nearby)
+        assertEquals("This process is called integrating.\nIt is the reverse.", page.substring(body))
+    }
+
+    @Test
+    fun leavesOutRunningHeadsThatNameTheSection() {
+        // Odd pages carry the section's name, which changes every few pages.
+        val page = "SOME OTHER INTEGRALS 199\n(for if y = x).\nAlso this."
+        val nearby = mapOf(-2 to "EASIEST INTEGRATIONS 197\nText.", -1 to "CALCULUS MADE EASY 198\nText.", 2 to "DOUBLE INTEGRALS 201\nText.")
+        assertEquals("(for if y = x).\nAlso this.", page.substring(bodyOf(page, nearby)))
+    }
+
+    @Test
+    fun keepsFirstLinesThatAreNotRunningHeads() {
+        // The first page of a chapter, and lines that only look alike.
+        val page = "Chapter One\nIt began here."
+        assertEquals(page, page.substring(bodyOf(page, mapOf(-1 to "CALCULUS MADE EASY 4\nText.", 1 to "Chapter Two\nText."))))
+        val sentence = "The end is near.\nThen it came."
+        assertEquals(sentence, sentence.substring(bodyOf(sentence, mapOf(1 to "The end is near.\nOther."))))
+        val numbered = "In 1914 the war began\nand went on."
+        assertEquals(numbered, numbered.substring(bodyOf(numbered, mapOf(2 to "By 1915 it was\neverywhere."))))
+        assertEquals("one line", "one line".substring(bodyOf("one line", emptyMap())))
+    }
+
+    @Test
+    fun splitsSentencesThatEndInALetterAfterASign() =
+        assertEquals(2, split("Then y = x + C. Also we may deduce the following.").size)
 }

@@ -28,10 +28,15 @@ All in Recto test, with sample files in `Download/Recto stage 7` (left there for
 - **Sync:** a file from a pretend second device moved Brothers Karamazov to Chapter IV and added its highlight. Recto test wrote its own file. Removing the highlight was written to that file when the app went to the background. When the other device then wrote a later place and a new highlight, both came over, and the removed highlight stayed removed. The sync sheet shows "Synced at 3:05 PM".
 - **Budgets, rerun:** cold start 137 ms (300), tap to first page 47 ms (150), memory while reading 145 MB (150).
 
+## Later on December 15
+
+- **Memory while reading: 145 MB down to 113 MB.** The cover grows into the page through a clip with the cover's unequal corners. Drawing that clip took a mask the size of the screen, and it stayed for as long as the book was open: about 30 MB of native memory and 15 MB of textures. The clip now has equal corners while the cover moves. A book opened straight from another app was never affected (about 80 MB).
+- **Reading a PDF aloud skips running heads and page numbers.** A first or last line counts as a running head when a page one or two away has one in the same place, numbered as far apart as the pages are ("SOME OTHER INTEGRALS 199" two pages before "DOUBLE INTEGRALS 201"), or the same words apart from the number. A letter after a sign, as in "x + C.", no longer counts as an initial, so a page of formulas is split into sentences. Tried on two pages of the calculus book.
+- **Budgets, rerun:** cold start 141 ms (300), tap to first page 45 ms (150), memory while reading 113 MB (150). App tests: 70, no failures.
+
 ## Not done yet
 
 - **Real files from the other apps.** The ReadEra and Moon+ readers follow how others have described those formats; only made-up samples were tried. A real ReadEra backup from the phone should be checked next. The KOReader format is well known, but it too has only been tried with a made-up file.
 - **Sync between two real devices** has not been tried, only against a made-up file from a second device.
 - **Places from other apps are close, not exact:** at most the start of the right paragraph. Highlights are exact.
 - **Other apps are not added to:** moving out of Recto goes through the backup, the sync file and the Markdown export, which are all documented. There is no export in other apps' formats.
-- **Memory while reading is 145 MB,** close to its 150 MB budget.

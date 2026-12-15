@@ -31,6 +31,7 @@ import com.ryuk.recto.layout.Stretch
 import com.ryuk.recto.layout.decodeBitmap
 import com.ryuk.recto.layout.forScreen
 import com.ryuk.recto.speech.Passage
+import com.ryuk.recto.speech.bodyOf
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
 import java.util.Locale
@@ -363,7 +364,14 @@ class PageReader(
     override suspend fun prose(chapter: Int): List<Passage> {
         readText(chapter)
         val text = leaves[chapter]?.text.orEmpty()
-        return if (text.isEmpty()) emptyList() else listOf(Passage(0, text))
+        if (text.isEmpty()) return emptyList()
+        // Running heads alternate between left and right pages, so look two pages away too.
+        val nearby = listOf(-2, -1, 1, 2).filter { hasPage(chapter + it) }.mapNotNull { away ->
+            val index = chapter + away
+            (leaves[index]?.text ?: attempt(WORKER) { book.pageText(index.toUInt()).text })?.let { away to it }
+        }.toMap()
+        val body = bodyOf(text, nearby)
+        return if (body.isEmpty()) emptyList() else listOf(Passage(body.first, text.substring(body.first, body.last + 1)))
     }
 
     override fun readOn(place: Place, slide: () -> Boolean) {

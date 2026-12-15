@@ -83,7 +83,7 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
                             enter = fadeIn(tween(180)), exit = fadeOut(tween(180)),
                             boundsTransform = { _: Rect, _: Rect -> spring(Spring.DampingRatioNoBouncy, 380f) },
                             resizeMode = androidx.compose.animation.SharedTransitionScope.ResizeMode.scaleToBounds(),
-                            clipInOverlayDuringTransition = OverlayClip(CoverShape),
+                            clipInOverlayDuringTransition = OverlayClip(MovingShape),
                         )
                     }
                     if (!reading) {
@@ -200,3 +200,11 @@ private fun SystemBars(window: Window, visible: Boolean, dark: Boolean) {
         if (visible) controller.show(bars) else controller.hide(bars)
     }
 }
+
+/**
+ * The cover's shape while it grows into the page. Equal corners, unlike the
+ * cover's own: a clip with unequal ones is drawn through a mask the size of
+ * the screen, which stayed in memory as some 50 MB for as long as the book
+ * was open.
+ */
+private val MovingShape = androidx.compose.foundation.shape.RoundedCornerShape(6.dp)

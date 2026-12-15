@@ -54,6 +54,6 @@ All 66 instrumented tests pass. On the phone: pages left in a chapter, sharing, 
 
 ## Not done yet
 
-- In a PDF the voice also reads the running head at the top of each page
+- In a PDF the voice also reads the running head at the top of each page (fixed in Stage 7)
 - The sleep timer was seen counting, not running out
 - Measurements on a low-end phone

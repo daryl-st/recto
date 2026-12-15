@@ -3,8 +3,6 @@ package com.ryuk.recto.ui
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.produceState
 import android.os.SystemClock
-import androidx.compose.ui.platform.LocalConfiguration
-import android.content.res.Configuration
 import android.content.Intent
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -68,6 +66,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -286,7 +286,7 @@ fun ReaderScreen(
             ) {
                 IconButton("Back to library", onClick = onBack, draw = BackIcon)
                 Words(
-                    open?.info?.title.orEmpty(), Type.label, Modifier.weight(1f).padding(horizontal = 8.dp),
+                    shownTitle(open?.info?.title.orEmpty()), Type.label, Modifier.weight(1f).padding(horizontal = 8.dp),
                     maxLines = 1, align = TextAlign.Center,
                 )
                 if (here != null) {
@@ -810,21 +810,21 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
                 val assets = LocalContext.current.assets
                 val family = remember(font) { FontFamily(font.load(assets)) }
                 // Narrow enough that the next one looks out from the edge.
-                Choice(font.label, style.font == font, palette.paper, Modifier.width(72.dp), { settings.choose(style.copy(font = font)) }) {
+                Choice(font.label, style.font == font, SolidColor(palette.paper), Modifier.width(72.dp), { settings.choose(style.copy(font = font)) }) {
                     Words("Aa", Type.title.copy(fontFamily = family), Modifier.clearAndSetSemantics {})
                 }
             }
             val ink = palette.ink
-            Choice("Add", false, palette.paper, Modifier.width(72.dp), { picker.launch(FONT_FILES) }) { Canvas(Modifier.size(16.dp)) { PlusIcon(ink) } }
+            Choice("Add", false, SolidColor(palette.paper), Modifier.width(72.dp), { picker.launch(FONT_FILES) }) { Canvas(Modifier.size(16.dp)) { PlusIcon(ink) } }
         }
         settings.fonts.problem?.let { Words(it, Type.small, color = palette.muted) }
         Themes(settings)
         AnimatedVisibility(more) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Stepper("Line spacing", "${style.spacing + 1}", ReadingStyle.SPACINGS, style.spacing) {
+                Stepper("Line spacing", SPACING_NAMES[style.spacing], ReadingStyle.SPACINGS, style.spacing) {
                     settings.choose(style.copy(spacing = it))
                 }
-                Stepper("Margins", "${style.margins + 1}", ReadingStyle.MARGINS, style.margins) {
+                Stepper("Margins", MARGIN_NAMES[style.margins], ReadingStyle.MARGINS, style.margins) {
                     settings.choose(style.copy(margins = it))
                 }
                 Toggle("Scroll instead of turning pages", style.scroll) { settings.choose(style.copy(scroll = it)) }
@@ -832,12 +832,14 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
                 Toggle("Justify text", style.justify) { settings.choose(style.copy(justify = it)) }
                 Toggle("Use this look for this book only", settings.hasOwnStyle, settings::separate)
                 (style.font as? OwnFont)?.let { font -> ActionRow("Remove the font ${font.label}") { settings.remove(font) } }
-                Controls(settings, turns = !style.scroll)
             }
         }
         TextButton(if (more) "Less" else "More", Modifier.align(Alignment.CenterHorizontally)) { more = !more }
     }
 }
+
+private val SPACING_NAMES = listOf("Tightest", "Tight", "Normal", "Loose", "Loosest")
+private val MARGIN_NAMES = listOf("Narrow", "Normal", "Wide", "Widest")
 
 /** File managers disagree about what kind of file a font is. */
 private val FONT_FILES = arrayOf(
@@ -848,8 +850,21 @@ private val FONT_FILES = arrayOf(
 private fun Themes(settings: Settings) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
     for (choice in ThemeChoice.entries) {
         val colors = paletteFor(choice)
-        Choice(choice.name, settings.theme == choice, colors.paper, Modifier.weight(1f), { settings.choose(choice) }) {
-            Words("Aa", Type.title, Modifier.clearAndSetSemantics {}, colors.ink)
+        // Auto is both: light by day, dark by night.
+        val background = if (choice == ThemeChoice.Auto) {
+            Brush.linearGradient(0.5f to Paper.paper, 0.5f to Dusk.paper)
+        } else {
+            SolidColor(colors.paper)
+        }
+        Choice(choice.name, settings.theme == choice, background, Modifier.weight(1f), { settings.choose(choice) }) {
+            if (choice == ThemeChoice.Auto) {
+                Row(Modifier.clearAndSetSemantics {}) {
+                    Words("A", Type.title, color = Paper.ink)
+                    Words("a", Type.title, color = Dusk.ink)
+                }
+            } else {
+                Words("Aa", Type.title, Modifier.clearAndSetSemantics {}, colors.ink)
+            }
         }
     }
 }
@@ -869,22 +884,8 @@ private fun PagesSheet(reader: PageReader, settings: Settings, onClose: () -> Un
                 Toggle("Color pages like the theme", settings.tintsPages) { settings.choosePages(tint = it) }
                 if (!settings.scrollsPages) Toggle("Cut off white edges", settings.cropsPages) { settings.choosePages(crop = it) }
             }
-            Controls(settings, turns = !reader.isStrip && !settings.scrollsPages)
         }
     }
-}
-
-/** How to turn pages without swiping, and the brightness. */
-@Composable
-private fun Controls(settings: Settings, turns: Boolean) {
-    Toggle("Turn pages with the volume keys", settings.volumeKeys) { settings.chooseControls(volumeKeys = it) }
-    if (turns) Toggle("Touch either side to go forward", settings.tapsForward) { settings.chooseControls(tapsForward = it) }
-    Toggle("Slide along the left edge for brightness", settings.edgeBrightness) { settings.chooseControls(edgeBrightness = it) }
-    val turned = LocalConfiguration.current.orientation
-    Toggle("Keep the screen turned this way", settings.orientation != null) { on ->
-        settings.chooseOrientation(if (!on) null else if (turned == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait")
-    }
-    if (settings.brightness != null) ActionRow("Use the phone's brightness") { settings.dim(null) }
 }
 
 /** One of a row of samples, with its name below. */
@@ -892,7 +893,7 @@ private fun Controls(settings: Settings, turns: Boolean) {
 private fun Choice(
     label: String,
     chosen: Boolean,
-    background: Color,
+    background: Brush,
     modifier: Modifier,
     onClick: () -> Unit,
     sample: @Composable () -> Unit,

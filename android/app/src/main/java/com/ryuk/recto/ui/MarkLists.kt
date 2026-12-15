@@ -163,11 +163,7 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val export = rememberExport(model, 0, "Recto notes")
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton("Back to the shelf", onClick = onClose, draw = BackIcon)
-            Words("Notes", Type.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() })
-            if (!books.isNullOrEmpty()) TextButton("Save all", onClick = export)
-        }
+        HomeTabs(model) { if (!books.isNullOrEmpty()) TextButton("Save all", onClick = export) }
         if (books == null) return@Column
         if (books.isEmpty()) {
             Hint("Nothing here yet. While reading, press and hold a word to highlight it or write a note.")
@@ -177,7 +173,7 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
             for (book in books) {
                 item("book ${book.id}") {
                     Column(Modifier.padding(start = 28.dp, end = 28.dp, top = 20.dp, bottom = 6.dp)) {
-                        Words(book.title, Type.title, Modifier.semantics { heading() }, maxLines = 2)
+                        Words(shownTitle(book.title), Type.title, Modifier.semantics { heading() }, maxLines = 2)
                         if (book.author.isNotEmpty()) Words(book.author, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1)
                     }
                 }

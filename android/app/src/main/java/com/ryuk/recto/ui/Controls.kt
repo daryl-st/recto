@@ -130,7 +130,7 @@ fun Stepper(label: String, value: String, range: IntRange, current: Int, onChang
         Words(label, Type.body)
         Row(verticalAlignment = Alignment.CenterVertically) {
             StepButton("$label, less", current > range.first, MinusIcon) { onChange(current - 1) }
-            Words(value, Type.label, Modifier.width(44.dp).semantics { contentDescription = "$label $value" }, align = TextAlign.Center)
+            Words(value, Type.label, Modifier.width(76.dp).semantics { contentDescription = "$label $value" }, align = TextAlign.Center)
             StepButton("$label, more", current < range.last, PlusIcon) { onChange(current + 1) }
         }
     }

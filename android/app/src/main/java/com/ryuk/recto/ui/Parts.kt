@@ -165,6 +165,23 @@ val ArrangeIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.4f, 0.75f, 0.6f, 0.75f)
 }
 
+/** Two sliders: settings. */
+val SettingsIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.08f, 0.3f, 0.2f, 0.3f)
+    stroke(it, 0.48f, 0.3f, 0.92f, 0.3f)
+    stroke(it, 0.08f, 0.7f, 0.52f, 0.7f)
+    stroke(it, 0.8f, 0.7f, 0.92f, 0.7f)
+    val knob = size.width * 0.12f
+    drawCircle(it, knob, Offset(size.width * 0.34f, size.height * 0.3f), style = Stroke(1.75.dp.toPx()))
+    drawCircle(it, knob, Offset(size.width * 0.66f, size.height * 0.7f), style = Stroke(1.75.dp.toPx()))
+}
+
+/** A tick: done. */
+val CheckIcon: DrawScope.(Color) -> Unit = {
+    stroke(it, 0.2f, 0.52f, 0.42f, 0.74f)
+    stroke(it, 0.42f, 0.74f, 0.82f, 0.3f)
+}
+
 val CloseIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.2f, 0.2f, 0.8f, 0.8f)
     stroke(it, 0.8f, 0.2f, 0.2f, 0.8f)

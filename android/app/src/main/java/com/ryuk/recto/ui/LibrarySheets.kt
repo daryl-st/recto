@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -37,70 +36,29 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.ryuk.recto.core.BookStats
 import com.ryuk.recto.core.ShelfBook
-import com.ryuk.recto.data.Migration
 import com.ryuk.recto.data.Show
 import com.ryuk.recto.data.Sort
 
-/** Where books come from. */
+/** Where books come from. Folders, backup and sync are kept in Settings. */
 @Composable
-fun AddSheet(
-    model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onBackUp: () -> Unit, onRestore: () -> Unit,
-    onBringOver: (Migration.App) -> Unit, onChooseSync: () -> Unit, onClose: () -> Unit,
-) {
-    val folders = model.library.folders
+fun AddSheet(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onSettings: () -> Unit, onClose: () -> Unit) {
     BottomSheet(onClose, spacing = Arrangement.spacedBy(6.dp)) {
         ActionRow("Add a folder", "Every book in it joins your shelf, and so will new ones. $DOWNLOADS_NOTE", onClick = onPickFolder)
         ActionRow("Open a single book", "It stays on your shelf.", onClick = onPickFile)
-        if (folders.isNotEmpty()) {
-            SectionTitle("Your folders")
-            for (folder in folders) {
-                val detail = when {
-                    folder.id in model.scanner.unreachable -> "Recto can't reach this folder right now"
-                    folder.books == 1u -> "1 book"
-                    else -> "${folder.books} books"
-                }
-                Removable(folder.name, detail, "Remove ${folder.name} from Recto") { model.scanner.remove(folder) }
-            }
-            ActionRow("Look for new books", model.scanner.status, onClick = model.scanner::scan)
-        }
-        SectionTitle("Backup")
-        if (!model.library.books.isNullOrEmpty()) {
-            ActionRow("Save a backup", "Reading places, notes, collections and settings, in one file.", onClick = onBackUp)
-        }
-        ActionRow("Restore a backup", "It adds to what is here and deletes nothing.", onClick = onRestore)
-        SectionTitle("Coming from another app")
-        val running = model.migration.status
-        if (running != null) {
-            Words(running, Type.small, Modifier.padding(vertical = 16.dp), palette.muted)
-        } else {
-            ActionRow("From KOReader", "Reading places, highlights and notes from the folders KOReader keeps next to your books.") {
-                onBringOver(Migration.App.KOReader)
-            }
-            ActionRow("From ReadEra", "Choose a backup that ReadEra saved.") { onBringOver(Migration.App.ReadEra) }
-            ActionRow("From Moon+ Reader", "Choose a backup that Moon+ Reader saved.") { onBringOver(Migration.App.Moon) }
-        }
-        SectionTitle("Sync")
-        val sync = model.sync
-        if (sync.folder == null) {
-            ActionRow("Sync with your other devices", SYNC_NOTE, onClick = onChooseSync)
-        } else {
-            val detail = sync.status ?: sync.syncedAt.takeIf { it > 0 }?.let { "Synced ${syncTime(it)}" }
-                ?: "Reading places and notes stay the same on each device"
-            Removable(sync.folderName, detail, "Stop syncing", sync::stop)
-            ActionRow("Sync now", onClick = sync::now)
-        }
+        if (model.library.folders.isNotEmpty()) ActionRow("Look for new books", model.scanner.status, onClick = model.scanner::scan)
+        ActionRow("Your folders, backup and sync", "In Settings.", onClick = onSettings)
     }
 }
 
 /** "at 15:03" today, else the day too. */
-private fun syncTime(millis: Long): String {
+fun syncTime(millis: Long): String {
     val time = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault())
     val clock = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).format(time)
     return if (time.toLocalDate() == java.time.LocalDate.now()) "at $clock"
     else "on ${java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).format(time)}"
 }
 
-private const val SYNC_NOTE =
+const val SYNC_NOTE =
     "Choose a folder that an app such as Syncthing keeps the same on each device. Recto keeps one small file there and never goes online itself."
 
 /** Order, format and collections. */
@@ -138,7 +96,7 @@ fun AboutSheet(book: ShelfBook, model: AppModel, onClose: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
     val stats by produceState<BookStats?>(null, book.id, book.finished) { value = model.bookStats(book.id) }
     BottomSheet(onClose, spacing = Arrangement.spacedBy(2.dp)) {
-        Words(book.title, Type.title, Modifier.semantics { heading() }, maxLines = 3)
+        Words(shownTitle(book.title), Type.title, Modifier.semantics { heading() }, maxLines = 3)
         val series = book.series.takeIf { it.isNotEmpty() }?.let { name ->
             book.seriesIndex?.let { "$name, book ${if (it % 1f == 0f) it.toInt().toString() else it.toString()}" } ?: name
         }
@@ -201,7 +159,7 @@ private fun Chips(content: @Composable () -> Unit) =
 
 /** A name with a button that asks once more before it removes it. */
 @Composable
-private fun Removable(name: String, detail: String, action: String, onRemove: () -> Unit) {
+fun Removable(name: String, detail: String, action: String, onRemove: () -> Unit) {
     var asking by remember(name) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {

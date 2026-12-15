@@ -218,7 +218,7 @@ private fun Named(book: ShelfBook, model: AppModel) {
 private fun Quoted(found: BookHits, query: String, model: AppModel) {
     Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
         Row(Modifier.padding(horizontal = 28.dp, vertical = 4.dp)) {
-            Words(found.book.title, Type.label, Modifier.weight(1f).padding(end = 12.dp).semantics { heading() }, palette.muted, maxLines = 1)
+            Words(shownTitle(found.book.title), Type.label, Modifier.weight(1f).padding(end = 12.dp).semantics { heading() }, palette.muted, maxLines = 1)
             val count = if (found.count >= Search.MANY) "${Search.MANY}+" else "${found.count}"
             Words(count, Type.label, color = palette.muted)
         }

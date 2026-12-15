@@ -1,5 +1,21 @@
 package com.ryuk.recto.ui
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -44,7 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -57,6 +72,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.Shape
 import com.ryuk.recto.core.ShelfBook
 import com.ryuk.recto.data.Migration
 import com.ryuk.recto.data.Show
@@ -78,16 +95,46 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
     val shelf = model.shelf ?: return
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     var sheet by remember { mutableStateOf<HomeSheet?>(null) }
-    Box(Modifier.fillMaxSize().background(palette.paper)) {
+    val close = { sheet = null }
+    val backUp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(model::backUp) }
+    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::restore) }
+    var backupOf by rememberSaveable { mutableStateOf<Migration.App?>(null) }
+    val foreignBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val app = backupOf
+        if (uri != null && app != null) model.bringOver(app, uri)
+    }
+    val foreignFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        tree?.let { model.bringOver(Migration.App.KOReader, it) }
+    }
+    val syncFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> tree?.let(model.sync::choose) }
+    val actions = LibraryActions(
+        pickFile = onPickFile,
+        pickFolder = onPickFolder,
+        backUp = { backUp.launch("Recto backup ${LocalDate.now()}.json") },
+        // File managers disagree about what kind of file this is.
+        restore = { restore.launch(arrayOf("application/json", "text/*", "application/octet-stream")) },
+        bringOver = { app ->
+            if (app == Migration.App.KOReader) {
+                if (model.library.folders.isEmpty()) foreignFolder.launch(null) else model.bringOver(app, null)
+            } else {
+                backupOf = app
+                // Their backups have endings of their own that no file manager knows.
+                foreignBackup.launch(arrayOf("*/*"))
+            }
+        },
+        chooseSync = { syncFolder.launch(null) },
+    )
+    Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
+        HomeTabs(model) {
+            IconButton("Search your books", onClick = { model.page = HomePage.Search }, draw = SearchIcon)
+            IconButton("Settings", onClick = { model.page = HomePage.Settings }, draw = SettingsIcon)
+        }
         if (model.library.books.isNullOrEmpty()) {
-            Empty(model, onPickFile, onPickFolder) { sheet = HomeSheet.Add }
+            Empty(model, onPickFile, onPickFolder, actions.restore) { sheet = HomeSheet.Add }
         } else {
             LazyVerticalGrid(
                 GridCells.Adaptive(96.dp),
-                contentPadding = PaddingValues(
-                    start = 24.dp, end = 24.dp,
-                    top = insets.calculateTopPadding() + 28.dp, bottom = insets.calculateBottomPadding() + 104.dp,
-                ),
+                contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 12.dp, bottom = insets.calculateBottomPadding() + 32.dp),
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
@@ -110,24 +157,10 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
                 }
                 if (shelf.count == 0 && shelf.view.isFiltered) {
                     item("none", FullWidth) { Words("No books here.", Type.body, color = palette.muted) }
+                } else {
+                    item("add", contentType = "add") { AddTile { sheet = HomeSheet.Add } }
                 }
             }
-            // Keeps the clock readable over covers.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(insets.calculateTopPadding() + 16.dp)
-                    .background(Brush.verticalGradient(0.6f to palette.paper.copy(alpha = 0.94f), 1f to palette.paper.copy(alpha = 0f))),
-            )
-            // Books fade out beneath the button instead of meeting a hard bar.
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(palette.paper.copy(alpha = 0f), palette.paper)))
-                    .padding(top = 32.dp, bottom = insets.calculateBottomPadding() + 20.dp),
-                Alignment.Center,
-            ) { PrimaryButton("Add books") { sheet = HomeSheet.Add } }
         }
     }
     AnimatedContent(
@@ -139,20 +172,9 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
             HomePage.Search -> LibrarySearch(model, onClose)
             HomePage.Notebook -> Notebook(model, onClose)
             HomePage.Reading -> ReadingPage(model, onClose)
+            HomePage.Settings -> SettingsPage(model, actions, onClose)
         }
     }
-    val close = { sheet = null }
-    val backUp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(model::backUp) }
-    val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::restore) }
-    var backupOf by rememberSaveable { mutableStateOf<Migration.App?>(null) }
-    val foreignBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        val app = backupOf
-        if (uri != null && app != null) model.bringOver(app, uri)
-    }
-    val foreignFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
-        tree?.let { model.bringOver(Migration.App.KOReader, it) }
-    }
-    val syncFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> tree?.let(model.sync::choose) }
     // KOReader's notes were not in the library's folders, so ask where they are.
     LaunchedEffect(model.askForFolder) {
         if (model.askForFolder == null) return@LaunchedEffect
@@ -161,25 +183,7 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
         foreignFolder.launch(null)
     }
     when (val open = sheet) {
-        HomeSheet.Add -> AddSheet(
-            model, { close(); onPickFile() }, { close(); onPickFolder() },
-            { close(); backUp.launch("Recto backup ${LocalDate.now()}.json") },
-            // File managers disagree about what kind of file this is.
-            { close(); restore.launch(arrayOf("application/json", "text/*", "application/octet-stream")) },
-            { app ->
-                // The sheet would hide what came of it.
-                close()
-                if (app == Migration.App.KOReader) {
-                    if (model.library.folders.isEmpty()) foreignFolder.launch(null) else model.bringOver(app, null)
-                } else {
-                    backupOf = app
-                    // Their backups have endings of their own that no file manager knows.
-                    foreignBackup.launch(arrayOf("*/*"))
-                }
-            },
-            { close(); syncFolder.launch(null) },
-            close,
-        )
+        HomeSheet.Add -> AddSheet(model, { close(); onPickFile() }, { close(); onPickFolder() }, { close(); model.page = HomePage.Settings }, close)
         HomeSheet.Arrange -> ArrangeSheet(model, close)
         is HomeSheet.About -> {
             val book = model.library.books?.firstOrNull { it.id == open.book }
@@ -189,8 +193,35 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
     }
 }
 
+/**
+ * The three places of the home screen, the same on each so that moving
+ * between them leaves the row where it is. [actions] go at the end.
+ */
 @Composable
-private fun Empty(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onManage: () -> Unit) {
+fun HomeTabs(model: AppModel, actions: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 12.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).selectableGroup()) {
+            for ((label, page) in listOf("Shelf" to HomePage.Shelf, "Notes" to HomePage.Notebook, "Reading" to HomePage.Reading)) {
+                val chosen = model.page == page
+                Column(
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .selectable(chosen, role = Role.Tab) { model.page = page }
+                        .padding(horizontal = 12.dp),
+                    Arrangement.Center, Alignment.CenterHorizontally,
+                ) {
+                    Words(label, Type.body.copy(fontFamily = Type.title.fontFamily), color = if (chosen) palette.ink else palette.muted)
+                    Box(Modifier.padding(top = 4.dp).width(18.dp).height(2.dp).clip(CircleShape).background(if (chosen) palette.accent else Color.Transparent))
+                }
+            }
+        }
+        actions()
+    }
+}
+
+@Composable
+private fun Empty(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onRestore: () -> Unit, onManage: () -> Unit) {
     val status = model.scanner.status
     val folder = model.library.folders.firstOrNull()
     Column(
@@ -212,10 +243,33 @@ private fun Empty(model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> U
         Spacer(Modifier.height(32.dp))
         if (folder == null) PrimaryButton("Choose a folder", onClick = onPickFolder) else PrimaryButton("Add books", onClick = onManage)
         TextButton("Open a single book", Modifier.padding(top = 8.dp), onPickFile)
-        if (folder == null) TextButton("Restore a backup", onClick = onManage)
+        if (folder == null) TextButton("Restore a backup", onClick = onRestore)
         if (folder == null) {
             Words(DOWNLOADS_NOTE, Type.small, Modifier.padding(top = 20.dp), palette.muted, align = TextAlign.Center)
         }
+    }
+}
+
+/** A place for one more book, at the end of the shelf. */
+@Composable
+private fun AddTile(onClick: () -> Unit) {
+    val line = palette.line
+    val ink = palette.muted
+    Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClickLabel = "Add books", onClick = onClick)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(0.68f)
+                .drawBehind {
+                    val width = 1.5.dp.toPx()
+                    drawRoundRect(
+                        line, Offset(width / 2, width / 2), Size(size.width - width, size.height - width), CornerRadius(8.dp.toPx()),
+                        style = Stroke(width, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))),
+                    )
+                },
+            Alignment.Center,
+        ) { Canvas(Modifier.size(22.dp)) { PlusIcon(ink) } }
+        Words("Add books", Type.label, Modifier.padding(top = 8.dp).clearAndSetSemantics {}, palette.muted)
     }
 }
 
@@ -228,27 +282,25 @@ private fun Header(model: AppModel, onArrange: () -> Unit) {
     val collections = model.library.collections
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-                Words("On your shelf", Type.title, Modifier.semantics { heading() })
-                model.scanner.status?.let { Words(it, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1) }
-            }
-            IconButton("Reading", onClick = { model.page = HomePage.Reading }, draw = ReadingIcon)
-            IconButton("Notes", onClick = { model.page = HomePage.Notebook }, draw = NotesIcon)
-            IconButton("Search your books", onClick = { model.page = HomePage.Search }, draw = SearchIcon)
-            IconButton("Sort and filter", onClick = onArrange, draw = ArrangeIcon)
-        }
-        // A handful of books needs no filters.
-        if (model.library.books.orEmpty().size >= 8 || collections.isNotEmpty() || shelf.view.isFiltered) {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-                val choices = listOf("All" to Show.All, "Reading" to Show.Reading, "Unread" to Show.Unread, "Finished" to Show.Finished) +
-                    collections.map { it.name to Show.InCollection(it.id) }
-                for ((label, show) in choices) {
-                    Chip(label, model.view.show == show) { model.show(model.view.copy(show = show)) }
+            // A handful of books needs no filters.
+            if (model.library.books.orEmpty().size >= 8 || collections.isNotEmpty() || shelf.view.isFiltered) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                    val choices = listOf("All" to Show.All, "Reading" to Show.Reading, "Unread" to Show.Unread, "Finished" to Show.Finished) +
+                        collections.map { it.name to Show.InCollection(it.id) }
+                    for ((label, show) in choices) {
+                        Chip(label, model.view.show == show) { model.show(model.view.copy(show = show)) }
+                    }
                 }
+            } else {
+                Words(books(shelf.count), Type.body, Modifier.weight(1f), palette.muted)
             }
+            IconButton("Sort and filter", Modifier.padding(start = 4.dp), onClick = onArrange, draw = ArrangeIcon)
         }
+        model.scanner.status?.let { Words(it, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1) }
     }
 }
+
+private fun books(count: Int) = if (count == 1) "1 book" else "$count books"
 
 @Composable
 private fun Continue(book: ShelfBook, model: AppModel, coverModifier: @Composable (Long) -> Modifier, onAbout: () -> Unit) {
@@ -256,9 +308,10 @@ private fun Continue(book: ShelfBook, model: AppModel, coverModifier: @Composabl
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).book("Continue reading", { model.open(book) }, onAbout),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Cover(book, model, 136.dp, coverModifier(book.id).width(136.dp))
+        Cover(book, model, 112.dp, coverModifier(book.id).width(112.dp))
         Column(Modifier.padding(start = 22.dp, end = 4.dp)) {
-            Words(book.title, Type.title.copy(fontSize = Type.title.fontSize * 1.2f, lineHeight = Type.title.lineHeight * 1.2f), maxLines = 4)
+            Words("Continue reading", Type.small, Modifier.padding(bottom = 6.dp), palette.muted)
+            Words(shownTitle(book.title), Type.title, maxLines = 3)
             if (book.author.isNotEmpty()) {
                 Words(book.author, Type.label, Modifier.padding(top = 6.dp), palette.muted, maxLines = 2)
             }
@@ -271,10 +324,12 @@ private fun Continue(book: ShelfBook, model: AppModel, coverModifier: @Composabl
 @Composable
 private fun Shelved(book: ShelfBook, model: AppModel, coverModifier: @Composable (Long) -> Modifier, onAbout: () -> Unit) {
     Column(Modifier.clip(RoundedCornerShape(8.dp)).book("Read", { model.open(book) }, onAbout)) {
-        Cover(book, model, 98.dp, coverModifier(book.id).fillMaxWidth())
-        Words(book.title, Type.label, Modifier.padding(top = 8.dp), maxLines = 2)
-        val state = if (book.finished) "Finished" else if (book.openedAt > 0) percent(book.progress) else ""
-        Words(state.ifEmpty { if (model.view.sort == Sort.Author) "" else book.author }, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1)
+        Cover(book, model, 98.dp, coverModifier(book.id).fillMaxWidth(), showsState = true)
+        Words(shownTitle(book.title), Type.label, Modifier.padding(top = 8.dp), maxLines = 2)
+        // Grouped by author, the group says it already.
+        if (model.view.sort != Sort.Author && book.author.isNotEmpty()) {
+            Words(book.author, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 1)
+        }
     }
 }
 
@@ -294,25 +349,72 @@ private fun Progress(value: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** [width] is about how wide it will be drawn. */
+/**
+ * [width] is about how wide it will be drawn. With [showsState], how far it
+ * was read is a line along the bottom, and a finished book has a tick.
+ */
 @Composable
-fun Cover(book: ShelfBook, model: AppModel, width: Dp, modifier: Modifier) {
+fun Cover(book: ShelfBook, model: AppModel, width: Dp, modifier: Modifier, showsState: Boolean = false) {
     val pixels = with(LocalDensity.current) { width.roundToPx() }
     val saved = model.covers.saved[book.id]
     var bitmap by remember(book.id) { mutableStateOf(model.covers.ready(book.id, pixels)) }
     LaunchedEffect(book.id, saved) { if (bitmap == null) bitmap = model.covers.load(book.id, pixels) }
+    val colors = palette
     Box(modifier.aspectRatio(0.68f).clip(CoverShape)) {
         val shown = bitmap
         if (shown != null) {
             Image(remember(shown) { shown.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            // White pages glare in the dark.
+            if (colors.isDark) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
         } else {
             val cloth = CLOTH[(book.title.hashCode() and Int.MAX_VALUE) % CLOTH.size]
             Box(Modifier.fillMaxSize().background(cloth).padding(12.dp).clearAndSetSemantics {}) {
-                Words(book.title, Type.label.copy(fontFamily = Type.title.fontFamily), color = Color(0xFFFFF6E9), maxLines = 6)
+                Words(shownTitle(book.title), Type.label.copy(fontFamily = Type.title.fontFamily), color = Color(0xFFFFF6E9), maxLines = 6)
+            }
+        }
+        if (showsState && book.finished) {
+            Box(
+                Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(CircleShape).background(colors.accent)
+                    .semantics { contentDescription = "Finished" },
+                Alignment.Center,
+            ) { Canvas(Modifier.size(14.dp)) { CheckIcon(colors.onAccent) } }
+        } else if (showsState && book.openedAt > 0) {
+            Box(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.Black.copy(alpha = 0.35f))
+                    .semantics { contentDescription = "${percent(book.progress)} read" },
+            ) {
+                Box(Modifier.fillMaxWidth(book.progress.coerceIn(0.02f, 1f)).fillMaxHeight().background(colors.accent))
             }
         }
     }
 }
+
+/** A book's cover from its id alone, at [ratio] (width over height), cropped to fit. */
+@Composable
+fun CoverOf(id: Long, title: String, model: AppModel, width: Dp, modifier: Modifier, ratio: Float = 0.68f, shape: Shape = CoverShape) {
+    val pixels = with(LocalDensity.current) { width.roundToPx() }
+    val saved = model.covers.saved[id]
+    var bitmap by remember(id) { mutableStateOf(model.covers.ready(id, pixels)) }
+    LaunchedEffect(id, saved) { if (bitmap == null) bitmap = model.covers.load(id, pixels) }
+    val colors = palette
+    Box(modifier.aspectRatio(ratio).clip(shape).clearAndSetSemantics {}) {
+        val shown = bitmap
+        if (shown != null) {
+            Image(remember(shown) { shown.asImageBitmap() }, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (colors.isDark) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
+        } else {
+            val cloth = CLOTH[(title.hashCode() and Int.MAX_VALUE) % CLOTH.size]
+            Box(Modifier.fillMaxSize().background(cloth).padding(if (width < 56.dp) 4.dp else 8.dp)) {
+                Words(shownTitle(title), (if (width < 56.dp) Type.small.copy(fontSize = 8.sp, lineHeight = 10.sp) else Type.small).copy(fontFamily = Type.title.fontFamily), color = Color(0xFFFFF6E9), maxLines = 5)
+            }
+        }
+    }
+}
+
+/** Titles as some files give them, less what only a catalog needs. */
+fun shownTitle(title: String) = title.replace(CATALOG, "").ifBlank { title }
+
+private val CATALOG = Regex("""^The Project Gutenberg e-?book,?\s*(#\d+:\s*|of\s+)""", RegexOption.IGNORE_CASE)
 
 /** Book-cloth colors for books without a cover. */
 private val CLOTH = listOf(0xFF7C3B26, 0xFF5B5A34, 0xFF2F5350, 0xFF6B4A2B, 0xFF5E3347, 0xFF3D4A63).map { Color(it) }

@@ -1,24 +1,43 @@
 package com.ryuk.recto.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -28,13 +47,20 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ryuk.recto.core.BookTime
 import com.ryuk.recto.core.Period
 import com.ryuk.recto.data.Goals
@@ -54,24 +80,17 @@ fun ReadingPage(model: AppModel, onClose: () -> Unit) {
     val today = remember { LocalDate.now() }
     var settingGoals by rememberSaveable { mutableStateOf(false) }
     val goals = model.settings.goals
-    // Everything the goals need, from the start of the year or the week, whichever is earlier.
     val weekStart = today.with(WeekFields.of(Locale.getDefault()).dayOfWeek(), 1)
-    val earliest = minOf(today.withDayOfYear(1), weekStart)
+    // Everything the top of the page needs: two weeks to compare, and the goals back to the start of the year.
+    val earliest = minOf(today.withDayOfYear(1), weekStart, today.minusDays(13))
     val recent by produceState<Period?>(null, goals) { value = model.period(earliest.toEpochDay(), today.toEpochDay() + 1) }
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton("Back to the shelf", onClick = onClose, draw = BackIcon)
-            Words("Reading", Type.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() })
-            TextButton("Goals") { settingGoals = true }
-        }
+        HomeTabs(model) { TextButton("Goals") { settingGoals = true } }
         val period = recent ?: return@Column
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 28.dp, end = 28.dp, bottom = insets.calculateBottomPadding() + 32.dp)) {
-            item("goals") { GoalList(goals, period, today, weekStart) { settingGoals = true } }
-            item("week") {
-                val days = period.days.filter { it.day > today.toEpochDay() - 7 }
-                ReadingWeek(days, today.toEpochDay(), Modifier.padding(top = 24.dp))
-            }
-            item("speed") { Speed(model, today) }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = insets.calculateBottomPadding() + 40.dp)) {
+            item("week") { Week(period, today.toEpochDay()) }
+            item("goals") { Goals(goals, period, today, weekStart) { settingGoals = true } }
+            item("tiles") { Tiles(model, period, today) }
             item("month") { MonthInReading(model, today) }
             item("year") { YearInReading(model, today) }
         }
@@ -79,119 +98,335 @@ fun ReadingPage(model: AppModel, onClose: () -> Unit) {
     if (settingGoals) GoalsSheet(goals, model.settings::chooseGoals) { settingGoals = false }
 }
 
+/** Goes from 0 to 1 once, shortly after [key] first shows or changes, for charts that grow in. */
 @Composable
-private fun GoalList(goals: Goals, period: Period, today: LocalDate, weekStart: LocalDate, onSet: () -> Unit) {
+private fun growing(key: Any?): State<Float> {
+    val value = remember(key) { Animatable(0f) }
+    LaunchedEffect(key) { value.animateTo(1f, tween(560, easing = FastOutSlowInEasing)) }
+    return value.asState()
+}
+
+/** The last seven days: how long, against the week before, and a bar for each day. */
+@Composable
+private fun Week(period: Period, today: Long) {
+    val colors = palette
+    fun on(day: Long) = period.days.firstOrNull { it.day == day }?.seconds ?: 0L
+    val week = List(7) { on(today - 6 + it) }
+    val total = week.sum()
+    val before = (7..13).sumOf { on(today - it) }
+    val grow = growing(total)
+    Column(Modifier.padding(top = 12.dp).semantics(mergeDescendants = true) {}) {
+        Words("The last seven days", Type.small, color = colors.muted)
+        Words(if (total < 60) "No reading yet" else duration(total), Type.display, Modifier.padding(top = 4.dp))
+        val difference = total - before
+        val compared = when {
+            total < 60 && before < 60 -> "Open a book, and the time you spend reading shows here."
+            before < 60 -> "Nothing in the week before"
+            kotlin.math.abs(difference) < 5 * 60 -> "About the same as the week before"
+            difference > 0 -> "${duration(difference)} more than the week before"
+            else -> "${duration(-difference)} less than the week before"
+        }
+        Words(compared, Type.body, Modifier.padding(top = 2.dp), if (difference > 5 * 60 && before >= 60) colors.accent else colors.muted)
+        val most = week.max().coerceAtLeast(1)
+        Canvas(Modifier.fillMaxWidth().height(112.dp).padding(top = 20.dp).clearAndSetSemantics {}) {
+            val step = size.width / 7
+            val bar = step * 0.46f
+            val radius = CornerRadius(bar / 2)
+            week.forEachIndexed { i, seconds ->
+                val left = step * i + (step - bar) / 2
+                // An empty day is a small dot, so the week keeps its shape.
+                val height = if (seconds == 0L) bar else (bar + (size.height - bar) * seconds / most * grow.value)
+                val color = when {
+                    seconds == 0L -> colors.line
+                    i == 6 -> colors.accent
+                    else -> colors.accent.copy(alpha = 0.55f)
+                }
+                drawRoundRect(color, Offset(left, size.height - height), Size(bar, height), radius)
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 6.dp).clearAndSetSemantics {}) {
+            for (i in 0 until 7) {
+                val day = LocalDate.ofEpochDay(today - 6 + i)
+                Words(
+                    day.dayOfWeek.getDisplayName(TextStyle.NARROW_STANDALONE, Locale.getDefault()), Type.small, Modifier.weight(1f),
+                    if (i == 6) colors.ink else colors.muted, align = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Goals(goals: Goals, period: Period, today: LocalDate, weekStart: LocalDate, onSet: () -> Unit) {
     if (goals.isEmpty) {
-        ActionRow("Set a reading goal", "Minutes a day or a week, or books a month or a year.", Modifier.padding(top = 8.dp), onSet)
+        Card(Modifier.padding(top = 28.dp)) {
+            ActionRow("Set a reading goal", "Minutes a day or a week, or books a month or a year.", onClick = onSet)
+        }
         return
     }
     fun secondsSince(day: LocalDate) = period.days.filter { it.day >= day.toEpochDay() }.sumOf { it.seconds }
     fun finishedSince(day: LocalDate) = period.finished.count { finishedOn(it) >= day }
-    Column(Modifier.padding(top = 8.dp), Arrangement.spacedBy(18.dp)) {
-        if (goals.dayMinutes > 0) Goal("Today", secondsSince(today) / 60, goals.dayMinutes.toLong(), ::minutes)
-        if (goals.weekMinutes > 0) Goal("This week", secondsSince(weekStart) / 60, goals.weekMinutes.toLong(), ::minutes)
-        if (goals.monthBooks > 0) Goal("This month", finishedSince(today.withDayOfMonth(1)).toLong(), goals.monthBooks.toLong(), ::books)
-        if (goals.yearBooks > 0) Goal("This year", finishedSince(today.withDayOfYear(1)).toLong(), goals.yearBooks.toLong(), ::books)
+    Row(Modifier.fillMaxWidth().padding(top = 32.dp), Arrangement.SpaceEvenly) {
+        if (goals.dayMinutes > 0) Ring("Today", secondsSince(today) / 60, goals.dayMinutes.toLong(), true, onSet)
+        if (goals.weekMinutes > 0) Ring("This week", secondsSince(weekStart) / 60, goals.weekMinutes.toLong(), true, onSet)
+        if (goals.monthBooks > 0) Ring("This month", finishedSince(today.withDayOfMonth(1)).toLong(), goals.monthBooks.toLong(), false, onSet)
+        if (goals.yearBooks > 0) Ring("This year", finishedSince(today.withDayOfYear(1)).toLong(), goals.yearBooks.toLong(), false, onSet)
     }
 }
 
-/** How far a goal has come, as words and as a line that fills up. */
+/** A goal as a ring that fills, with how far it has come inside. */
 @Composable
-private fun Goal(label: String, done: Long, wanted: Long, unit: (Long) -> String) {
+private fun Ring(label: String, done: Long, wanted: Long, isTime: Boolean, onClick: () -> Unit) {
     val colors = palette
-    // "2 of 24 books", but "40 min of 1 h".
-    val of = if (unit == ::books) "$done" else unit(done)
-    val text = if (done >= wanted) "${unit(done)}, goal reached" else "$of of ${unit(wanted)}"
-    Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-            Words(label, Type.body, Modifier.weight(1f))
-            Words(text, Type.label, color = if (done >= wanted) colors.accent else colors.ink)
+    val share = (done.toFloat() / wanted).coerceIn(0f, 1f)
+    val grow = growing(done)
+    val reached = done >= wanted
+    val inside = if (isTime) shortMinutes(done) else "$done"
+    val goal = if (isTime) shortMinutes(wanted) else books(wanted)
+    val said = if (reached) "$label: goal reached, $inside" else "$label: $inside of $goal"
+    Column(
+        Modifier.width(80.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Change goals", onClick = onClick)
+            .semantics(mergeDescendants = true) { contentDescription = said },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(72.dp), Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val width = 7.dp.toPx()
+                val inset = width / 2
+                val arc = Size(size.width - width, size.height - width)
+                drawArc(colors.line, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(width))
+                val sweep = 360f * share * grow.value
+                if (sweep > 0f) drawArc(colors.accent, -90f, sweep, false, Offset(inset, inset), arc, style = Stroke(width, cap = StrokeCap.Round))
+            }
+            if (reached) {
+                Canvas(Modifier.size(24.dp)) { CheckIcon(colors.accent) }
+            } else {
+                Words(inside, Type.label, Modifier.clearAndSetSemantics {})
+            }
         }
-        Canvas(Modifier.fillMaxWidth().height(10.dp).padding(top = 6.dp).clearAndSetSemantics {}) {
-            val stroke = size.height
-            val y = size.height / 2
-            drawLine(colors.line, Offset(stroke / 2, y), Offset(size.width - stroke / 2, y), stroke, StrokeCap.Round)
-            val share = (done.toFloat() / wanted).coerceIn(0f, 1f)
-            if (share > 0f) drawLine(colors.accent, Offset(stroke / 2, y), Offset(stroke / 2 + (size.width - stroke) * share, y), stroke, StrokeCap.Round)
-        }
+        Words(label, Type.small, Modifier.padding(top = 8.dp), colors.ink, maxLines = 1)
+        Words(if (reached) inside else "of $goal", Type.small, color = colors.muted, maxLines = 1)
+    }
+}
+
+/** Two numbers worth a glance: speed, and books finished this year. */
+@Composable
+private fun Tiles(model: AppModel, period: Period, today: LocalDate) {
+    val month by produceState<Period?>(null) { value = model.period(today.toEpochDay() - 29, today.toEpochDay() + 1) }
+    val speed = month?.let { speedOf(it.totals.words, it.totals.wordSeconds) }
+    val thisYear = period.finished.count { finishedOn(it).year == today.year }
+    Row(Modifier.fillMaxWidth().padding(top = 28.dp), Arrangement.spacedBy(12.dp)) {
+        Tile(speed?.toString() ?: "–", if (speed == null) "words a minute, once Recto has seen a few minutes of reading" else "words a minute, reading steadily", Modifier.weight(1f))
+        Tile("$thisYear", if (thisYear == 1) "book finished this year" else "books finished this year", Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun Speed(model: AppModel, today: LocalDate) {
-    val recent by produceState<Period?>(null) { value = model.period(today.toEpochDay() - 29, today.toEpochDay() + 1) }
-    val period = recent ?: return
-    Column(Modifier.padding(top = 28.dp).semantics(mergeDescendants = true) {}) {
-        SectionTitle("Speed")
-        val speed = speedOf(period.totals.words, period.totals.wordSeconds)
-        if (speed == null) {
-            Words("Recto learns how fast you read as you turn pages. It needs a few minutes of reading first.", Type.body, color = palette.muted)
-        } else {
-            Words("About $speed words a minute", Type.title)
-            Words("while reading steadily, in the last 30 days", Type.small, Modifier.padding(top = 2.dp), palette.muted)
-        }
+private fun Tile(number: String, label: String, modifier: Modifier) {
+    Card(modifier.semantics(mergeDescendants = true) {}) {
+        Words(number, Type.display, Modifier.padding(top = 10.dp))
+        Words(label, Type.small, Modifier.padding(top = 2.dp, bottom = 12.dp), palette.muted, maxLines = 3)
     }
+}
+
+@Composable
+private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(palette.surface).padding(horizontal = 16.dp, vertical = 4.dp)) { content() }
 }
 
 @Composable
 private fun MonthInReading(model: AppModel, today: LocalDate) {
     var back by rememberSaveable { mutableIntStateOf(0) }
-    val month = YearMonth.from(today).minusMonths(back.toLong())
-    val first = month.atDay(1)
-    val period by produceState<Period?>(null, month) {
-        value = model.period(first.toEpochDay(), month.plusMonths(1).atDay(1).toEpochDay())
+    Column(Modifier.padding(top = 40.dp)) {
+        val shown = YearMonth.from(today).minusMonths(back.toLong())
+        val name = shown.month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault()) + " " + shown.year
+        Turner(name, (back < MONTHS_BACK), (back > 0), { back++ }, { back-- })
+        Turning(back) { b ->
+            val month = YearMonth.from(today).minusMonths(b.toLong())
+            val first = month.atDay(1)
+            val period by produceState<Period?>(null, month) {
+                value = model.period(first.toEpochDay(), month.plusMonths(1).atDay(1).toEpochDay())
+            }
+            Column {
+                Summary(period, month.lengthOfMonth())
+                Calendar(month, period, today, model)
+                period?.let { Books(it, model) }
+            }
+        }
     }
-    val name = month.month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault()) + " " + month.year
-    Column(Modifier.padding(top = 36.dp)) {
-        Turner("$name in reading", (back < MONTHS_BACK), (back > 0), { back++ }, { back-- })
-        val it = period ?: return@Column
-        val days = List(month.lengthOfMonth()) { i -> it.days.firstOrNull { d -> d.day == first.toEpochDay() + i }?.seconds ?: 0L }
-        Summary(it, month.lengthOfMonth())
-        if (it.totals.seconds > 0) Bars(days, "Reading on each day of $name", Modifier.padding(top = 16.dp))
-        Books(it)
+}
+
+/** The month as a calendar: each day shaded by how long was read, and a cover on the day a book was finished. */
+@Composable
+private fun Calendar(month: YearMonth, period: Period?, today: LocalDate, model: AppModel) {
+    val colors = palette
+    val first = month.atDay(1)
+    val seconds = period?.days.orEmpty().associate { it.day to it.seconds }
+    val finished = period?.finished.orEmpty().associateBy { finishedOn(it).toEpochDay() }
+    val most = seconds.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+    val firstDay = WeekFields.of(Locale.getDefault()).firstDayOfWeek
+    val offset = (first.dayOfWeek.value - firstDay.value + 7) % 7
+    val rows = (offset + month.lengthOfMonth() + 6) / 7
+    val grow = growing(month to (period != null))
+    Column(Modifier.padding(top = 16.dp)) {
+        Row(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+            for (i in 0 until 7) {
+                Words(firstDay.plus(i.toLong()).getDisplayName(TextStyle.NARROW_STANDALONE, Locale.getDefault()), Type.small, Modifier.weight(1f), colors.muted, align = TextAlign.Center)
+            }
+        }
+        for (row in 0 until rows) {
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                for (column in 0 until 7) {
+                    val index = row * 7 + column - offset
+                    Box(Modifier.weight(1f).aspectRatio(1f).padding(2.dp)) {
+                        if (index in 0 until month.lengthOfMonth()) {
+                            val day = first.plusDays(index.toLong())
+                            Day(day, seconds[day.toEpochDay()] ?: 0L, most, finished[day.toEpochDay()], day == today, grow, model)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Day(day: LocalDate, seconds: Long, most: Long, finished: BookTime?, isToday: Boolean, grow: State<Float>, model: AppModel) {
+    val colors = palette
+    val shape = RoundedCornerShape(8.dp)
+    val said = buildString {
+        append(shortDate(day))
+        if (seconds >= 60) append(", ${duration(seconds)}")
+        if (finished != null) append(", finished ${shownTitle(finished.title)}")
+    }
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer {
+                val g = grow.value
+                alpha = g
+                scaleX = 0.8f + 0.2f * g
+                scaleY = 0.8f + 0.2f * g
+            }
+            .semantics { contentDescription = said },
+        Alignment.Center,
+    ) {
+        if (finished != null) {
+            CoverOf(finished.id, finished.title, model, 44.dp, Modifier.fillMaxSize(), ratio = 1f, shape = shape)
+        } else {
+            val share = if (seconds < 60) 0f else 0.3f + 0.7f * seconds / most
+            Box(
+                Modifier.fillMaxSize().clip(shape)
+                    .background(if (share == 0f) colors.surface else colors.accent.copy(alpha = share))
+                    .then(if (isToday) Modifier.border(1.5.dp, colors.accent, shape) else Modifier),
+                Alignment.Center,
+            ) {
+                Words("${day.dayOfMonth}", Type.small, Modifier.clearAndSetSemantics {}, if (share > 0.6f) colors.onAccent else colors.muted)
+            }
+        }
     }
 }
 
 @Composable
 private fun YearInReading(model: AppModel, today: LocalDate) {
     var back by rememberSaveable { mutableIntStateOf(0) }
-    val year = today.year - back
-    val first = LocalDate.of(year, 1, 1)
-    val period by produceState<Period?>(null, year) { value = model.period(first.toEpochDay(), first.plusYears(1).toEpochDay()) }
-    Column(Modifier.padding(top = 36.dp)) {
-        Turner("$year in reading", (back < YEARS_BACK), (back > 0), { back++ }, { back-- })
-        val it = period ?: return@Column
-        val months = List(12) { m ->
-            val from = first.plusMonths(m.toLong()).toEpochDay()
-            val to = first.plusMonths(m + 1L).toEpochDay()
-            it.days.filter { d -> d.day in from until to }.sumOf { d -> d.seconds }
+    Column(Modifier.padding(top = 44.dp)) {
+        Turner("${today.year - back}", (back < YEARS_BACK), (back > 0), { back++ }, { back-- })
+        Turning(back) { b ->
+            val year = today.year - b
+            val first = LocalDate.of(year, 1, 1)
+            val period by produceState<Period?>(null, year) { value = model.period(first.toEpochDay(), first.plusYears(1).toEpochDay()) }
+            Column {
+                Summary(period, first.lengthOfYear())
+                YearSquares(year, period, today)
+                period?.let { p ->
+                    if (p.totals.seconds > 0) {
+                        val months = List(12) { m ->
+                            val from = first.plusMonths(m.toLong()).toEpochDay()
+                            val to = first.plusMonths(m + 1L).toEpochDay()
+                            p.days.filter { d -> d.day in from until to }.sumOf { d -> d.seconds }
+                        }
+                        val busiest = months.indexOf(months.max())
+                        val name = first.plusMonths(busiest.toLong()).month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault())
+                        Words("Most reading in $name: ${duration(months[busiest])}", Type.small, Modifier.padding(top = 10.dp), palette.muted)
+                    }
+                    Books(p, model)
+                }
+            }
         }
-        Summary(it, first.lengthOfYear())
-        if (it.totals.seconds > 0) {
-            val busiest = months.indexOf(months.max())
-            val name = first.plusMonths(busiest.toLong()).month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault())
-            Words("Most reading in $name: ${duration(months[busiest])}", Type.small, Modifier.padding(top = 6.dp), palette.muted)
-            Bars(months, "Reading in each month of $year", Modifier.padding(top = 16.dp))
-        }
-        Books(it)
     }
+}
+
+/** The year as a row of small squares for each month, one for each day, darker the more was read. */
+@Composable
+private fun YearSquares(year: Int, period: Period?, today: LocalDate) {
+    val colors = palette
+    val seconds = period?.days.orEmpty().associate { it.day to it.seconds }
+    val most = seconds.values.maxOrNull()?.coerceAtLeast(1) ?: 1
+    val grow = growing(year to (period != null))
+    val first = LocalDate.of(year, 1, 1)
+    val letters = (1..12).map { java.time.Month.of(it).getDisplayName(TextStyle.NARROW_STANDALONE, Locale.getDefault()) }
+    Row(Modifier.fillMaxWidth().padding(top = 16.dp).semantics { contentDescription = "Reading on each day of $year" }) {
+        Column(Modifier.padding(end = 8.dp).clearAndSetSemantics {}) {
+            for (letter in letters) {
+                Box(Modifier.height(14.dp), Alignment.CenterStart) { Words(letter, Type.small.copy(fontSize = 10.sp, lineHeight = 12.sp), color = colors.muted) }
+            }
+        }
+        Canvas(Modifier.weight(1f).height(14.dp * 12)) {
+            val cell = size.width / 31
+            val gap = cell * 0.18f
+            val row = size.height / 12
+            val square = minOf(cell, row) - gap
+            val radius = CornerRadius(square * 0.28f)
+            for (m in 0 until 12) {
+                val month = first.plusMonths(m.toLong())
+                for (d in 0 until month.lengthOfMonth()) {
+                    // The squares come in from the left, month by month.
+                    val shown = ((grow.value * 1.4f) - d / 31f).coerceIn(0f, 1f)
+                    if (shown == 0f) continue
+                    val day = month.plusDays(d.toLong())
+                    val read = seconds[day.toEpochDay()] ?: 0L
+                    val color = when {
+                        read >= 60 -> colors.accent.copy(alpha = (0.3f + 0.7f * read / most) * shown)
+                        day.isAfter(today) -> colors.line.copy(alpha = 0.35f * shown)
+                        else -> colors.line.copy(alpha = shown)
+                    }
+                    drawRoundRect(color, Offset(cell * d + gap / 2, row * m + (row - square) / 2), Size(square, square), radius)
+                }
+            }
+        }
+    }
+}
+
+/** Moves between periods, sliding the way time went. */
+@Composable
+private fun Turning(back: Int, content: @Composable (Int) -> Unit) {
+    AnimatedContent(
+        back,
+        transitionSpec = {
+            val earlier = targetState > initialState
+            (slideInHorizontally(tween(260)) { if (earlier) -it / 5 else it / 5 } + fadeIn(tween(200))) togetherWith
+                (slideOutHorizontally(tween(220)) { if (earlier) it / 5 else -it / 5 } + fadeOut(tween(160))) using
+                SizeTransform(clip = false)
+        },
+        label = "period",
+    ) { content(it) }
 }
 
 /** A title with arrows to the period before and after. */
 @Composable
 private fun Turner(title: String, canGoBack: Boolean, canGoOn: Boolean, onBack: () -> Unit, onOn: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Words(title, Type.title, Modifier.weight(1f).semantics { heading() })
+        Words(title, Type.title.copy(fontSize = 24.sp, lineHeight = 30.sp), Modifier.weight(1f).semantics { heading() })
         IconButton("Earlier", color = if (canGoBack) palette.ink else palette.line, onClick = { if (canGoBack) onBack() }, draw = EarlierIcon)
         IconButton("Later", color = if (canGoOn) palette.ink else palette.line, onClick = { if (canGoOn) onOn() }, draw = LaterIcon)
     }
 }
 
 @Composable
-private fun Summary(period: Period, of: Int) {
-    val totals = period.totals
-    if (totals.seconds < 60 && period.finished.isEmpty()) {
-        Words("No reading yet.", Type.body, Modifier.padding(top = 4.dp), palette.muted)
+private fun Summary(period: Period?, of: Int) {
+    val totals = period?.totals
+    if (totals == null || (totals.seconds < 60 && period.finished.isEmpty())) {
+        Words(if (period == null) " " else "No reading yet.", Type.body, Modifier.padding(top = 2.dp), palette.muted)
         return
     }
     val parts = listOfNotNull(
@@ -200,55 +435,53 @@ private fun Summary(period: Period, of: Int) {
         books(period.finished.size.toLong()) + " finished",
         speedOf(totals.words, totals.wordSeconds, MIN_SPEED_TIME)?.let { "about $it words a minute" },
     )
-    Words(parts.joinToString("  ·  "), Type.body, Modifier.padding(top = 4.dp))
+    Words(parts.joinToString("  ·  "), Type.body, Modifier.padding(top = 2.dp), palette.muted)
 }
 
+/** Books finished, as a row of covers, and the books read the most, with how long. */
 @Composable
-private fun Books(period: Period) {
+private fun Books(period: Period, model: AppModel) {
+    val colors = palette
     if (period.finished.isNotEmpty()) {
         SectionTitle("Finished")
         val format = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
-        for (book in period.finished) BookLine(book, finishedOn(book).format(format))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            items(period.finished, key = { it.id }) { book ->
+                Column(Modifier.width(76.dp).semantics(mergeDescendants = true) {}) {
+                    CoverOf(book.id, book.title, model, 76.dp, Modifier.fillMaxWidth())
+                    Words(shownTitle(book.title), Type.small, Modifier.padding(top = 6.dp), maxLines = 2)
+                    Words(finishedOn(book).format(format), Type.small, color = colors.muted)
+                }
+            }
+        }
     }
     val most = period.books.filter { it.seconds >= 60 }.take(3)
     if (most.isNotEmpty()) {
         SectionTitle("Read the most")
-        for (book in most) BookLine(book, duration(book.seconds))
-    }
-}
-
-@Composable
-private fun BookLine(book: BookTime, detail: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).padding(end = 16.dp)) {
-            Words(book.title, Type.body, maxLines = 2)
-            if (book.author.isNotEmpty()) Words(book.author, Type.small, color = palette.muted, maxLines = 1)
-        }
-        Words(detail, Type.small, color = palette.muted)
-    }
-}
-
-/** Bars for time read, one for each day or month. */
-@Composable
-private fun Bars(values: List<Long>, description: String, modifier: Modifier = Modifier) {
-    val colors = palette
-    val most = values.max().coerceAtLeast(1)
-    Canvas(modifier.fillMaxWidth().height(56.dp).semantics { contentDescription = description }) {
-        val step = size.width / values.size
-        val stroke = (step * 0.55f).coerceAtMost(10.dp.toPx())
-        val bottom = size.height - stroke / 2
-        val room = size.height - stroke
-        values.forEachIndexed { i, seconds ->
-            val x = step * (i + 0.5f)
-            val top = bottom - room * seconds / most
-            drawLine(if (seconds > 0) colors.accent else colors.line, Offset(x, bottom), Offset(x, top), stroke, StrokeCap.Round)
+        val longest = most.first().seconds.coerceAtLeast(1)
+        val grow = growing(most.map { it.id to it.seconds })
+        for (book in most) {
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+                CoverOf(book.id, book.title, model, 36.dp, Modifier.width(36.dp), shape = RoundedCornerShape(4.dp))
+                Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                    Words(shownTitle(book.title), Type.body, maxLines = 1)
+                    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Canvas(Modifier.weight(1f).height(6.dp).clearAndSetSemantics {}) {
+                            val length = size.width * book.seconds / longest * grow.value
+                            drawRoundRect(colors.line, Offset.Zero, size, CornerRadius(size.height / 2))
+                            drawRoundRect(colors.accent, Offset.Zero, Size(length.coerceAtLeast(size.height), size.height), CornerRadius(size.height / 2))
+                        }
+                        Words(duration(book.seconds), Type.small, Modifier.padding(start = 12.dp).width(72.dp), colors.muted, align = TextAlign.End)
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
 private fun SectionTitle(text: String) =
-    Words(text, Type.small, Modifier.padding(top = 20.dp, bottom = 4.dp).semantics { heading() }, palette.muted)
+    Words(text, Type.small, Modifier.padding(top = 22.dp, bottom = 10.dp).semantics { heading() }, palette.muted)
 
 @Composable
 private fun GoalsSheet(goals: Goals, onChange: (Goals) -> Unit, onClose: () -> Unit) {
@@ -270,7 +503,7 @@ private fun Choices(label: String, values: List<Int>, current: Int, name: (Int) 
     Stepper(label, name(values[index]), values.indices, index) { onChange(values[it]) }
 }
 
-private fun minutes(value: Long) = duration(value * 60)
+private fun shortMinutes(value: Long) = if (value < 60) "${value}m" else if (value % 60 == 0L) "${value / 60}h" else "${value / 60}h ${value % 60}m"
 private fun books(value: Long) = if (value == 1L) "1 book" else "$value books"
 private fun minutesOrOff(value: Int) = if (value == 0) "Off" else duration(value * 60L).replace(" min", "m").replace(" h", "h")
 private fun booksOrOff(value: Int) = if (value == 0) "Off" else value.toString()

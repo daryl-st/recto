@@ -54,7 +54,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class HomePage { Shelf, Search, Notebook, Reading }
+enum class HomePage { Shelf, Search, Notebook, Reading, Settings }
 
 /** A book that needs a password before it can be opened. */
 data class Locked(val uri: Uri, val id: Long, val place: Place?, val found: String, val wrong: Boolean)

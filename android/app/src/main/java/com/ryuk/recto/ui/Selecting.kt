@@ -221,6 +221,7 @@ fun SelectionLayer(
     onDefine: (List<Definition>) -> Unit,
     onNote: (Selection) -> Unit,
     onCopy: (Selection) -> Unit,
+    onShare: (Selection) -> Unit,
     onSearch: (Selection) -> Unit,
 ) {
     if (!state.isActive) return
@@ -282,6 +283,7 @@ fun SelectionLayer(
             SmallButton(if (old?.note.isNullOrEmpty()) "Note" else "Edit note") { onNote(selection) }
             SmallButton("Copy") { onCopy(selection) }
             SmallButton("Search") { onSearch(selection) }
+            SmallButton("Share") { onShare(selection) }
         }
     }
 }

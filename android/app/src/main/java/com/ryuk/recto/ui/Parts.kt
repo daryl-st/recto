@@ -110,6 +110,13 @@ val ScrollIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.5f, 0.88f, 0.74f, 0.64f)
 }
 
+/** A crescent: stopping at bedtime. */
+val MoonIcon: DrawScope.(Color) -> Unit = {
+    val outer = Path().apply { addOval(androidx.compose.ui.geometry.Rect(size.width * 0.14f, size.height * 0.14f, size.width * 0.86f, size.height * 0.86f)) }
+    val bite = Path().apply { addOval(androidx.compose.ui.geometry.Rect(size.width * 0.38f, size.height * 0.02f, size.width * 1.02f, size.height * 0.66f)) }
+    drawPath(Path.combine(androidx.compose.ui.graphics.PathOperation.Difference, outer, bite), it, style = Stroke(1.75.dp.toPx(), join = StrokeJoin.Round))
+}
+
 val PauseIcon: DrawScope.(Color) -> Unit = {
     stroke(it, 0.34f, 0.18f, 0.34f, 0.82f)
     stroke(it, 0.66f, 0.18f, 0.66f, 0.82f)

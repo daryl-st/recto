@@ -1,5 +1,7 @@
 package com.ryuk.recto.ui
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.view.Window
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +65,7 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
     var chrome by remember(model.isReading) { mutableStateOf(false) }
     UpdateFormat(model, margins)
     ScreenBrightness(window, model.settings.brightness.takeIf { model.isReading })
+    ScreenTurn(model.settings.orientation.takeIf { model.isReading })
     SystemBars(window, visible = !model.isReading || chrome, dark = colors.isDark)
 
     RectoTheme(colors) {
@@ -165,9 +169,24 @@ private fun UpdateFormat(model: AppModel, margins: PaddingValues) {
             lineSpacing = style.lineSpacing,
             bookStyle = style.bookStyle,
             continuous = style.scroll,
+            justify = style.justify,
         )
     }
     if (format.width > 0 && format.height > 0) SideEffect { model.updateFormat(format) }
+}
+
+/** Keeps the screen turned one way while reading, if chosen. The library always turns freely. */
+@Composable
+private fun ScreenTurn(orientation: String?) {
+    val activity = LocalContext.current as? Activity ?: return
+    DisposableEffect(activity, orientation) {
+        activity.requestedOrientation = when (orientation) {
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        onDispose { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
 }
 
 @Composable

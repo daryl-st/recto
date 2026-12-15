@@ -1,5 +1,11 @@
 package com.ryuk.recto.ui
 
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.produceState
+import android.os.SystemClock
+import androidx.compose.ui.platform.LocalConfiguration
+import android.content.res.Configuration
+import android.content.Intent
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -232,6 +238,14 @@ fun ReaderScreen(
                     clipboard.setPrimaryClip(ClipData.newPlainText("", open.text(it.chapter, it.start, it.end)))
                     selecting.clear()
                 },
+                onShare = {
+                    val text = open.text(it.chapter, it.start, it.end).trim()
+                    val source = listOf(open.info.title, open.info.authors.joinToString(", ")).filter(String::isNotBlank).joinToString(", ")
+                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, if (source.isEmpty()) text else "$text\n\n— $source")
+                    // Translators are among the apps that take text.
+                    runCatching { context.startActivity(Intent.createChooser(send, null)) }
+                    selecting.clear()
+                },
                 onSearch = {
                     finder?.look(open.text(it.chapter, it.start, it.end).lineSequence().first().take(100))
                     selecting.clear()
@@ -404,7 +418,9 @@ private fun PageView(page: Page, reader: Reader, surface: Surface, margins: Padd
                 .clearAndSetSemantics {},
         ) {
             Words(reader.title(page), Type.small, Modifier.weight(1f).padding(end = 16.dp), colors.muted, maxLines = 1)
-            Words(percent(reader.progress(page)), Type.small, color = colors.muted)
+            // Counted only when the whole chapter is laid out, so the number never jumps.
+            val left = reader.pagesLeft(page)?.takeIf { it > 0 }?.let { if (it == 1) "1 page left · " else "$it pages left · " }.orEmpty()
+            Words(left + percent(reader.progress(page)), Type.small, color = colors.muted)
         }
     }
 }
@@ -480,6 +496,26 @@ private fun AloudBar(aloud: ReadAloud, speed: Float) {
                 .padding(horizontal = 14.dp),
             Alignment.Center,
         ) { Words("${if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()}×", Type.label) }
+        val sleepAt = aloud.sleepAt
+        val minutes by produceState<Long?>(null, sleepAt) {
+            while (sleepAt != null) {
+                value = ((sleepAt - SystemClock.elapsedRealtime()) / 60_000 + 1).coerceAtLeast(1)
+                delay(5_000)
+            }
+            value = null
+        }
+        Box(
+            Modifier.heightIn(min = 48.dp).clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = "Stop after a while", onClick = aloud::nextTimer)
+                .padding(horizontal = 10.dp),
+            Alignment.Center,
+        ) {
+            val left = minutes
+            val ink = palette.ink
+            if (left == null) Canvas(Modifier.size(22.dp).semantics { contentDescription = "Sleep timer off" }) { MoonIcon(ink) } else {
+                Words("$left min", Type.label, color = palette.accent)
+            }
+        }
         IconButton("Stop reading aloud", onClick = aloud::stop, draw = CloseIcon)
     }
 }
@@ -783,6 +819,7 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
                 }
                 Toggle("Scroll instead of turning pages", style.scroll) { settings.choose(style.copy(scroll = it)) }
                 Toggle("Keep the book's own layout", style.bookStyle) { settings.choose(style.copy(bookStyle = it)) }
+                Toggle("Justify text", style.justify) { settings.choose(style.copy(justify = it)) }
                 Toggle("Use this look for this book only", settings.hasOwnStyle, settings::separate)
                 (style.font as? OwnFont)?.let { font -> ActionRow("Remove the font ${font.label}") { settings.remove(font) } }
                 Controls(settings, turns = !style.scroll)
@@ -832,6 +869,10 @@ private fun Controls(settings: Settings, turns: Boolean) {
     Toggle("Turn pages with the volume keys", settings.volumeKeys) { settings.chooseControls(volumeKeys = it) }
     if (turns) Toggle("Touch either side to go forward", settings.tapsForward) { settings.chooseControls(tapsForward = it) }
     Toggle("Slide along the left edge for brightness", settings.edgeBrightness) { settings.chooseControls(edgeBrightness = it) }
+    val turned = LocalConfiguration.current.orientation
+    Toggle("Keep the screen turned this way", settings.orientation != null) { on ->
+        settings.chooseOrientation(if (!on) null else if (turned == Configuration.ORIENTATION_LANDSCAPE) "landscape" else "portrait")
+    }
     if (settings.brightness != null) ActionRow("Use the phone's brightness") { settings.dim(null) }
 }
 

@@ -293,6 +293,13 @@ class Reader(
         }
     }
 
+    /** Pages after this one in its chapter, or null while they are still being counted. */
+    fun pagesLeft(page: Page): Int? {
+        val section = sections[page.chapter]?.takeIf { it.done } ?: return null
+        val index = section.pages.indexOfFirst { it === page }
+        return if (index < 0) null else section.pages.size - 1 - index
+    }
+
     /** Progress at the start of a page, from 0 to 1. */
     fun progress(page: Page): Float {
         val length = lengthOf(page.chapter)

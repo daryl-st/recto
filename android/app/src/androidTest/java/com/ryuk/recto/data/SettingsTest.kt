@@ -93,6 +93,8 @@ class SettingsTest {
         Settings(context).apply {
             chooseSpeed(1.4f)
             chooseScrollSpeed(7)
+            chooseOrientation("landscape")
+            choose(style.copy(justify = false))
         }
         val saved = Settings(context).export()
         clean()
@@ -100,5 +102,7 @@ class SettingsTest {
         settings.restore(saved)
         assertEquals(1.4f, settings.speed, 0.001f)
         assertEquals(7, settings.scrollSpeed)
+        assertEquals("landscape", settings.orientation)
+        assertFalse(settings.style.justify)
     }
 }

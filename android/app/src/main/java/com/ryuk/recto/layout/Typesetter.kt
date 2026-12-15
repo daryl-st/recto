@@ -38,6 +38,8 @@ data class PageFormat(
     val bookStyle: Boolean = true,
     /** Tiles that join without a visible seam, instead of pages. */
     val continuous: Boolean = false,
+    /** Off leaves the right edge ragged, unless the book centers or aligns text itself. */
+    val justify: Boolean = true,
 )
 
 /** Breaks chapters into pages. Used from one worker thread. */
@@ -245,7 +247,7 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
 
     private fun justifies(block: Block): Boolean {
         val align = block.style.align.takeIf { format.bookStyle }
-        return block.kind.flows && (align == null || align == Align.JUSTIFY)
+        return format.justify && block.kind.flows && (align == null || align == Align.JUSTIFY)
     }
 
     /** First-line indent in em. */

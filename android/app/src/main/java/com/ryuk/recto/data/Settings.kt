@@ -25,6 +25,8 @@ data class ReadingStyle(
     val scroll: Boolean = false,
     /** Follow the book's alignment, indents and spacing. */
     val bookStyle: Boolean = true,
+    /** Even right edges, with words divided where needed. Off gives a ragged edge. */
+    val justify: Boolean = true,
 ) {
     val lineSpacing get() = LINE_SPACING[spacing]
     val marginDp get() = MARGIN_DP[margins]
@@ -70,6 +72,10 @@ class Settings(context: Context) {
 
     /** One of [com.ryuk.recto.ui.AutoScroll.SPEEDS]. */
     var scrollSpeed by mutableStateOf(savedScrollSpeed())
+        private set
+
+    /** "portrait" or "landscape" while reading, or null to follow the phone. */
+    var orientation by mutableStateOf(savedOrientation())
         private set
 
     var volumeKeys by mutableStateOf(store.getBoolean("volumeKeys", false))
@@ -133,6 +139,11 @@ class Settings(context: Context) {
         store.edit { putInt("scrollSpeed", value) }
     }
 
+    fun chooseOrientation(value: String?) {
+        orientation = value
+        store.edit { putString("orientation", value) }
+    }
+
     fun chooseControls(volumeKeys: Boolean = this.volumeKeys, tapsForward: Boolean = this.tapsForward, edgeBrightness: Boolean = this.edgeBrightness) {
         this.volumeKeys = volumeKeys
         this.tapsForward = tapsForward
@@ -186,11 +197,12 @@ class Settings(context: Context) {
             putInt("margins", style.margins)
             putBoolean("scroll", style.scroll)
             putBoolean("bookStyle", style.bookStyle)
+            putBoolean("justify", style.justify)
         }
     }
 
     private fun ReadingStyle.write(): String = JSONObject()
-        .put("textSize", textSize).put("font", font.key).put("spacing", spacing).put("margins", margins).put("scroll", scroll).put("bookStyle", bookStyle)
+        .put("textSize", textSize).put("font", font.key).put("spacing", spacing).put("margins", margins).put("scroll", scroll).put("bookStyle", bookStyle).put("justify", justify)
         .toString()
 
     /** Null if it makes no sense. What is missing is as usual. */
@@ -207,6 +219,7 @@ class Settings(context: Context) {
             saved.optInt("margins", general.margins).coerceIn(ReadingStyle.MARGINS),
             saved.optBoolean("scroll", general.scroll),
             saved.optBoolean("bookStyle", general.bookStyle),
+            saved.optBoolean("justify", general.justify),
         )
     }
 
@@ -239,6 +252,7 @@ class Settings(context: Context) {
         general = savedStyle()
         sort = savedSort()
         speed = savedSpeed()
+        orientation = savedOrientation()
         scrollSpeed = savedScrollSpeed()
         scrollsPages = store.getBoolean("scrollsPages", false)
         tintsPages = store.getBoolean("tintsPages", true)
@@ -246,6 +260,8 @@ class Settings(context: Context) {
         tapsForward = store.getBoolean("tapsForward", false)
         edgeBrightness = store.getBoolean("edgeBrightness", false)
     }
+
+    private fun savedOrientation() = store.getString("orientation", null)?.takeIf { it == "portrait" || it == "landscape" }
 
     private fun savedSpeed() = store.getFloat("speed", 1f).coerceIn(0.5f, 3f)
 
@@ -262,12 +278,13 @@ class Settings(context: Context) {
         store.getInt("margins", defaults.margins).coerceIn(ReadingStyle.MARGINS),
         store.getBoolean("scroll", defaults.scroll),
         store.getBoolean("bookStyle", defaults.bookStyle),
+        store.getBoolean("justify", defaults.justify),
     )
 
     private companion object {
-        val WORDS = setOf("theme", "font", "sort")
+        val WORDS = setOf("theme", "font", "sort", "orientation")
         val NUMBERS = setOf("textSize", "spacing", "margins", "scrollSpeed")
-        val SWITCHES = setOf("scroll", "bookStyle", "scrollsPages", "tintsPages", "volumeKeys", "tapsForward", "edgeBrightness")
+        val SWITCHES = setOf("scroll", "bookStyle", "justify", "scrollsPages", "tintsPages", "volumeKeys", "tapsForward", "edgeBrightness")
     }
 
     private inline fun <reified T : Enum<T>> named(name: String?, default: T) =

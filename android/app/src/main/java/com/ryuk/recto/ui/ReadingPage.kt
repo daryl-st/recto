@@ -236,20 +236,19 @@ private fun Tiles(model: AppModel, period: Period, today: LocalDate) {
         }
         Tile("${today.year}", "$thisYear", if (thisYear == 1) "book finished" else "books finished", Modifier.weight(1f)) {
             // A spine for each book, up to a shelf's worth.
-            Canvas(Modifier.fillMaxWidth().height(22.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(24.dp)) {
                 val spine = 6.dp.toPx()
                 val gap = 3.dp.toPx()
                 val fits = ((size.width + gap) / (spine + gap)).toInt()
                 val shown = minOf(thisYear, fits)
-                if (shown == 0) {
-                    drawLine(colors.line, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
-                }
+                // The shelf they stand on.
+                drawLine(colors.line, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
                 for (i in 0 until shown) {
                     val appear = ((grow.value * (shown + 2)) - i).coerceIn(0f, 1f)
                     val tall = size.height * (0.72f + 0.28f * ((i * 37) % 5) / 4f) * appear
                     drawRoundRect(
                         if (i % 3 == 1) colors.accent.copy(alpha = 0.6f) else colors.accent,
-                        Offset(i * (spine + gap), size.height - tall), Size(spine, tall), CornerRadius(1.5.dp.toPx()),
+                        Offset(i * (spine + gap), size.height - 2.dp.toPx() - tall), Size(spine, tall), CornerRadius(1.5.dp.toPx()),
                     )
                 }
             }

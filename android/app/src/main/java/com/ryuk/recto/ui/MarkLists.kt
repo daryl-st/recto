@@ -1,5 +1,11 @@
 package com.ryuk.recto.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -125,11 +131,28 @@ private fun LazyListScope.marked(list: List<Annotation>, onOpen: (Annotation) ->
 @Composable
 private fun Marked(annotation: Annotation, onOpen: () -> Unit, onRemove: () -> Unit) {
     val color = if (annotation.isBookmark) palette.accent else palette.markers[annotation.color.toInt().coerceIn(palette.markers.indices)]
-    Row(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).padding(start = 28.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) {
-        Row(Modifier.weight(1f).height(IntrinsicSize.Min)) {
+    val haptics = LocalHapticFeedback.current
+    // Pressing and holding asks once, in place, before anything is removed.
+    var asking by remember(annotation.id) { mutableStateOf(false) }
+    val kind = if (annotation.isBookmark) "bookmark" else if (annotation.note.isNotEmpty()) "note" else "highlight"
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .combinedClickable(
+                role = Role.Button, onLongClickLabel = "Remove",
+                onClick = { if (asking) asking = false else onOpen() },
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    asking = true
+                },
+            )
+            .semantics { customActions = listOf(CustomAccessibilityAction("Remove $kind") { onRemove(); true }) }
+            .padding(start = 28.dp, end = 28.dp, top = 12.dp, bottom = 12.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             Box(Modifier.width(3.dp).fillMaxHeight().background(color, RoundedCornerShape(2.dp)))
             Column(Modifier.padding(start = 14.dp)) {
-                val quote = annotation.quote.replace('\n', ' ').replace("￼", "").trim()
+                val quote = annotation.quote.replace('\n', ' ').replace("\uFFFC", "").trim()
                 // Pages without text are known by their number.
                 if (quote.isNotEmpty()) Words(
                     if (annotation.isBookmark) "$quote…" else quote, Type.body.copy(fontFamily = Type.title.fontFamily),
@@ -140,7 +163,13 @@ private fun Marked(annotation: Annotation, onOpen: () -> Unit, onRemove: () -> U
                 Words(place.joinToString("  ·  "), Type.small, Modifier.padding(top = 6.dp), palette.muted, maxLines = 1)
             }
         }
-        IconButton("Remove", color = palette.muted, onClick = onRemove, draw = CloseIcon)
+        AnimatedVisibility(asking) {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), Arrangement.End, Alignment.CenterVertically) {
+                Words("Remove this $kind?", Type.small, Modifier.weight(1f).padding(start = 17.dp), palette.muted)
+                TextButton("Keep") { asking = false }
+                TextButton("Remove", onClick = onRemove)
+            }
+        }
     }
 }
 

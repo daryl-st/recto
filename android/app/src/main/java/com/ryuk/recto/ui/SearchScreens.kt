@@ -104,9 +104,14 @@ private fun Snippet(hit: Hit, modifier: Modifier) {
     val strong = SpanStyle(palette.accent, fontWeight = FontWeight.Bold)
     Words(
         buildAnnotatedString {
-            append(hit.before)
+            // A cut sentence says so at either end.
+            val before = hit.before.trimStart()
+            if (before.firstOrNull()?.let { it.isLowerCase() || it in ",;:)" } == true || (before.isEmpty() && hit.found.firstOrNull()?.isLowerCase() == true)) append("…")
+            append(before)
             withStyle(strong) { append(hit.found) }
-            append(hit.after)
+            val after = hit.after.trimEnd()
+            append(after)
+            if (after.lastOrNull()?.let { it !in ".!?…\"”’)" } != false) append("…")
         },
         Type.body.copy(fontFamily = Type.title.fontFamily), modifier, maxLines = 3,
     )
@@ -185,6 +190,7 @@ fun LibrarySearch(model: AppModel, onClose: () -> Unit) {
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
         SearchBar(finder.query, "Search your books", finder::look, onClose)
         if (finder.isFruitless) Remark("“${finder.query.trim()}” isn’t in any of your books.")
+        if (finder.query.isBlank()) Remark("Titles, authors, and every word in your books.")
         LaunchedEffect(finder.query) { if (list.firstVisibleItemIndex > 0) list.scrollToItem(0) }
         LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = insets.calculateBottomPadding() + 24.dp)) {
             items(finder.books, key = { "title ${it.id}" }) { Named(it, model) }
@@ -220,7 +226,7 @@ private fun Quoted(found: BookHits, query: String, model: AppModel) {
         Row(Modifier.padding(horizontal = 28.dp, vertical = 4.dp)) {
             Words(shownTitle(found.book.title), Type.label, Modifier.weight(1f).padding(end = 12.dp).semantics { heading() }, palette.muted, maxLines = 1)
             val count = if (found.count >= Search.MANY) "${Search.MANY}+" else "${found.count}"
-            Words(count, Type.label, color = palette.muted)
+            Words("$count found", Type.small, color = palette.muted)
         }
         for (hit in found.hits) {
             Snippet(

@@ -1,5 +1,11 @@
 package com.ryuk.recto.ui
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -173,4 +179,29 @@ fun Toggle(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
             drawCircle(lerp(colors.muted, colors.paper, knob), radius - lerp(7.dp.toPx(), 4.dp.toPx(), knob), Offset(radius + (size.width - 2 * radius) * knob, radius))
         }
     }
+}
+
+/**
+ * Scrolls sideways, and fades out at an edge where there is more to see,
+ * so that the last chip shows it goes on instead of being cut mid-word.
+ */
+@Composable
+fun Modifier.sideways(): Modifier {
+    val state = rememberScrollState()
+    return this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val fade = 28.dp.toPx()
+            if (state.value > 0) {
+                drawRect(Brush.horizontalGradient(0f to Color.Transparent, 1f to Color.Black, endX = fade), size = Size(fade, size.height), blendMode = BlendMode.DstIn)
+            }
+            if (state.value < state.maxValue) {
+                drawRect(
+                    Brush.horizontalGradient(0f to Color.Black, 1f to Color.Transparent, startX = size.width - fade, endX = size.width),
+                    Offset(size.width - fade, 0f), Size(fade, size.height), blendMode = BlendMode.DstIn,
+                )
+            }
+        }
+        .horizontalScroll(state)
 }

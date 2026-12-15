@@ -1,8 +1,9 @@
 package com.ryuk.recto.ui
 
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -96,12 +96,18 @@ fun AboutSheet(book: ShelfBook, model: AppModel, onClose: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
     val stats by produceState<BookStats?>(null, book.id, book.finished) { value = model.bookStats(book.id) }
     BottomSheet(onClose, spacing = Arrangement.spacedBy(2.dp)) {
-        Words(shownTitle(book.title), Type.title, Modifier.semantics { heading() }, maxLines = 3)
-        val series = book.series.takeIf { it.isNotEmpty() }?.let { name ->
-            book.seriesIndex?.let { "$name, book ${if (it % 1f == 0f) it.toInt().toString() else it.toString()}" } ?: name
+        Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Cover(book, model, 76.dp, Modifier.width(76.dp))
+            Column(Modifier.weight(1f).padding(start = 18.dp)) {
+                Words(shownTitle(book.title), Type.title, Modifier.semantics { heading() }, maxLines = 3)
+                if (book.author.isNotEmpty()) Words(book.author, Type.body, Modifier.padding(top = 4.dp), palette.muted, maxLines = 2)
+                val series = book.series.takeIf { it.isNotEmpty() }?.let { name ->
+                    book.seriesIndex?.let { "$name, book ${if (it % 1f == 0f) it.toInt().toString() else it.toString()}" } ?: name
+                }
+                val details = listOfNotNull(series, book.format.takeIf { it.isNotEmpty() }, if (book.finished) "Finished" else if (book.openedAt > 0) "${percent(book.progress)} read" else null)
+                if (details.isNotEmpty()) Words(details.joinToString("  ·  "), Type.small, Modifier.padding(top = 6.dp), palette.muted, maxLines = 2)
+            }
         }
-        val details = listOf(book.author, series.orEmpty(), book.format).filter { it.isNotEmpty() }
-        Words(details.joinToString("  ·  "), Type.small, Modifier.padding(top = 4.dp, bottom = 10.dp), palette.muted, maxLines = 3)
         stats?.let { BookReading(it) }
         Toggle("Finished", book.finished) { finished -> model.library.change { it.setFinished(book.id, finished) } }
         SectionTitle("Collections")
@@ -128,24 +134,38 @@ fun AboutSheet(book: ShelfBook, model: AppModel, onClose: () -> Unit) {
     }
 }
 
-/** How this book was read: time, days, speed, and when it began and ended. */
+/** How this book was read: time, days and speed as three figures, and when it began and ended. */
 @Composable
 private fun BookReading(stats: BookStats) {
     val totals = stats.totals
     if (totals.seconds < 60 && stats.finishedAt == 0L) return
     val zone = java.time.ZoneId.systemDefault()
-    val reading = listOfNotNull(
-        "${duration(totals.seconds)} read".takeIf { totals.seconds >= 60 },
-        (if (totals.days == 1L) "on 1 day" else "on ${totals.days} days").takeIf { totals.days > 0 },
-    ).joinToString(" ") + (speedOf(totals.words, totals.wordSeconds)?.let { ", about $it words a minute" } ?: "")
     val started = stats.firstDay?.let { "Started ${shortDate(java.time.LocalDate.ofEpochDay(it))}" }
     val finished = stats.finishedAt.takeIf { it > 0 }?.let {
         "finished ${shortDate(java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate())}"
     }
-    Column(Modifier.padding(bottom = 10.dp).semantics(mergeDescendants = true) {}) {
-        if (reading.isNotEmpty()) Words(reading.removePrefix(", ").replaceFirstChar { it.uppercase() }, Type.body)
+    val speed = speedOf(totals.words, totals.wordSeconds)
+    Column(Modifier.padding(bottom = 12.dp)) {
+        if (totals.seconds >= 60) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(palette.paper).padding(vertical = 14.dp),
+                Arrangement.SpaceEvenly,
+            ) {
+                Figure(duration(totals.seconds), "read")
+                Figure("${totals.days}", if (totals.days == 1L) "day" else "days")
+                if (speed != null) Figure("$speed", "words a minute")
+            }
+        }
         val dates = listOfNotNull(started, finished).joinToString(", ").replaceFirstChar { it.uppercase() }
-        if (dates.isNotEmpty()) Words(dates, Type.small, Modifier.padding(top = 2.dp), palette.muted)
+        if (dates.isNotEmpty()) Words(dates, Type.small, Modifier.padding(top = 8.dp, start = 4.dp), palette.muted)
+    }
+}
+
+@Composable
+private fun Figure(number: String, meaning: String) {
+    Column(Modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
+        Words(number, Type.title)
+        Words(meaning, Type.small, color = palette.muted)
     }
 }
 
@@ -155,7 +175,7 @@ private fun SectionTitle(text: String) =
 
 @Composable
 private fun Chips(content: @Composable () -> Unit) =
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) { content() }
+    Row(Modifier.fillMaxWidth().sideways(), Arrangement.spacedBy(8.dp)) { content() }
 
 /** A name with a button that asks once more before it removes it. */
 @Composable

@@ -235,7 +235,8 @@ class Typesetter(private val format: PageFormat, private val imageSize: (String)
             .setLineSpacing(0f, (if (kind is BlockKind.Heading) 1.15f else format.lineSpacing) * if (paint === mono) 1f else evenness)
             .setBreakStrategy(if (flows) LineBreaker.BREAK_STRATEGY_HIGH_QUALITY else LineBreaker.BREAK_STRATEGY_SIMPLE)
             .setHyphenationFrequency(
-                if (justify) Layout.HYPHENATION_FREQUENCY_NORMAL else Layout.HYPHENATION_FREQUENCY_NONE,
+                // Justified lines leave wide gaps unless long words may break more often.
+                if (justify) Layout.HYPHENATION_FREQUENCY_FULL else Layout.HYPHENATION_FREQUENCY_NONE,
             )
             .setJustificationMode(
                 if (justify) LineBreaker.JUSTIFICATION_MODE_INTER_WORD else LineBreaker.JUSTIFICATION_MODE_NONE,

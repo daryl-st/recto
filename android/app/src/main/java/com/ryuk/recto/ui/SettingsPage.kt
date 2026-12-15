@@ -16,7 +16,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,7 +28,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,7 +96,7 @@ fun SettingsPage(model: AppModel, actions: LibraryActions, onClose: () -> Unit) 
                     row {
                         Column(Modifier.padding(vertical = 10.dp)) {
                             Words("The screen", Type.body, Modifier.padding(bottom = 4.dp))
-                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth().sideways(), Arrangement.spacedBy(8.dp)) {
                                 for ((label, value) in listOf("Turns freely" to null, "Upright" to "portrait", "Sideways" to "landscape")) {
                                     Chip(label, settings.orientation == value) { settings.chooseOrientation(value) }
                                 }

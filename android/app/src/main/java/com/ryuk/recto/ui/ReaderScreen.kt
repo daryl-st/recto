@@ -115,8 +115,6 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 
@@ -805,7 +803,7 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
         Stepper("Text size", "${style.textSize}", ReadingStyle.TEXT_SIZES, style.textSize) {
             settings.choose(style.copy(textSize = it))
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().sideways(), Arrangement.spacedBy(10.dp)) {
             for (font in BundledFont.entries + settings.fonts.all) {
                 val assets = LocalContext.current.assets
                 val family = remember(font) { FontFamily(font.load(assets)) }

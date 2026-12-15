@@ -92,6 +92,10 @@ Night. Screenshots are not kept in the repo. Nothing here is decided yet.
   the books read the most with a bar each. Charts grow in once, and moving
   between months or years slides.
 
-Still open: search's empty page and its results (8, 9), the ✕ on every note
-(10), chips cut at the edge (12), the details sheet (13), the bottom bar (18),
-gaps in justified text (19).
+Later the same day: search says what it looks through and marks cut
+sentences with "…" and counts as "90 found"; a note is removed by pressing
+and holding it, which asks once in place; rows of chips fade at the edge; a
+book's details start with its cover and show time, days and speed as three
+figures; justified text hyphenates more freely (first page 44 ms, within
+budget). The bottom bar (18) stays: it covers the page's footer while shown,
+so nothing appears twice.

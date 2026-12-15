@@ -27,7 +27,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,7 +47,6 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridItemSpanScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -284,7 +282,7 @@ private fun Header(model: AppModel, onArrange: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             // A handful of books needs no filters.
             if (model.library.books.orEmpty().size >= 8 || collections.isNotEmpty() || shelf.view.isFiltered) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.weight(1f).sideways(), Arrangement.spacedBy(8.dp)) {
                     val choices = listOf("All" to Show.All, "Reading" to Show.Reading, "Unread" to Show.Unread, "Finished" to Show.Finished) +
                         collections.map { it.name to Show.InCollection(it.id) }
                     for ((label, show) in choices) {

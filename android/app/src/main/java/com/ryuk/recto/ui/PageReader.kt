@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
 import android.graphics.Rect
+import android.graphics.RectF
 import android.util.Log
 import android.util.LruCache
 import androidx.compose.runtime.getValue
@@ -141,6 +142,28 @@ class PageReader(
 
     fun isMeasured(index: Int) = index in pages
 
+    /** White edges are cut off. Set by whoever shows the pages; comics keep theirs. */
+    var isCropping by mutableStateOf(false)
+
+    /** The part of each page with something on it, in fractions of the page. */
+    private val crops = mutableStateMapOf<Int, RectF>()
+
+    /** The part of a page that is shown. */
+    fun crop(index: Int): RectF = (if (isCropping && !isComic) crops[index] else null) ?: WHOLE
+
+    /** Measured, and with its edges found if they are cut off. */
+    fun isReady(index: Int) = isMeasured(index) && (!isCropping || isComic || index in crops) || isBroken(index)
+
+    suspend fun prepare(index: Int) {
+        measure(index)
+        if (!isCropping || isComic || index in crops || index !in pages) return
+        // A small copy of the page is enough to find its edges.
+        val piece = whole(index, CROP_SAMPLE)
+        val pixels = attempt(WORKER) { TARGET.withLock { sample(piece, pages.getValue(index)) } }
+        if (isClosed) return
+        crops[index] = pixels?.let { withContext(Dispatchers.Default) { edges(it, piece.area.width(), piece.area.height()) } } ?: WHOLE
+    }
+
     /** The page with its text, if that was read already. */
     fun leaf(index: Int): Leaf? = leaves[index] ?: pages[index]?.let { Leaf(index, it.width, it.height) }
 
@@ -219,6 +242,25 @@ class PageReader(
     }
 
     private suspend fun draw(piece: Piece, page: Page): Bitmap = TARGET.withLock {
+        val buffer = render(piece, page)
+        val bitmap = createBitmap(piece.area.width(), piece.area.height())
+        bitmap.copyPixelsFromBuffer(buffer)
+        bitmap
+    }.forScreen()
+
+    /** The pixels of a part of a page, as ARGB. */
+    private suspend fun sample(piece: Piece, page: Page): IntArray {
+        val buffer = render(piece, page)
+        val bitmap = createBitmap(piece.area.width(), piece.area.height())
+        bitmap.copyPixelsFromBuffer(buffer)
+        return IntArray(bitmap.width * bitmap.height).also {
+            bitmap.getPixels(it, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            bitmap.recycle()
+        }
+    }
+
+    /** Draws into the shared memory, which the caller holds. */
+    private suspend fun render(piece: Piece, page: Page): ByteBuffer {
         val (width, height) = piece.area.width() to piece.area.height()
         val bytes = width * height * 4
         val buffer = TARGET_MEMORY?.takeIf { it.capacity() >= bytes } ?: ByteBuffer.allocateDirect(bytes).also { TARGET_MEMORY = it }
@@ -242,10 +284,8 @@ class PageReader(
         } finally {
             drawing.close()
         }
-        val bitmap = createBitmap(width, height)
-        bitmap.copyPixelsFromBuffer(buffer)
-        bitmap
-    }.forScreen()
+        return buffer
+    }
 
     private suspend fun decode(piece: Piece, page: Page, image: String): Bitmap? {
         val (width, height) = piece.area.width() to piece.area.height()
@@ -434,6 +474,8 @@ class PageReader(
         private const val STRIP = 3.5f
         private const val SETTLED = 4
         private const val LEFT_BEHIND = 20
+        private const val CROP_SAMPLE = 200
+        val WHOLE = RectF(0f, 0f, 1f, 1f)
 
         /** The pages on both sides and a few more. Larger would hardly help, as drawing a page is quick. */
         private val CACHE = (Runtime.getRuntime().maxMemory() / 6).coerceIn(24L shl 20, 36L shl 20).toInt()
@@ -452,6 +494,58 @@ class PageReader(
 
 /** The width at which a page shows all it has. More would only enlarge the pixels of an image. */
 fun PageReader.useful(page: Int, width: Int) = if (isComic) width.coerceAtMost(widthOf(page).toInt().coerceAtLeast(1)) else width
+
+/** The part of a page that is shown, [width] pixels wide. */
+fun PageReader.shown(page: Int, width: Int): Piece {
+    val crop = crop(page)
+    if (crop == PageReader.WHOLE) return whole(page, width)
+    val full = max(1, (width / crop.width()).roundToInt())
+    val height = full * proportion(page)
+    val area = Rect(
+        (crop.left * full).roundToInt(), (crop.top * height).roundToInt(),
+        (crop.right * full).roundToInt().coerceAtMost(full), (crop.bottom * height).roundToInt().coerceAtMost(height.roundToInt()),
+    )
+    if (area.width() < 1 || area.height() < 1) return whole(page, width)
+    return Piece(page, full, area)
+}
+
+/**
+ * Where something is on a page, as fractions of it, with a little room
+ * around. The color of the corners counts as paper. A page with hardly any
+ * white edge is kept whole.
+ */
+fun edges(pixels: IntArray, width: Int, height: Int): RectF {
+    if (width < 8 || height < 8 || pixels.size < width * height) return PageReader.WHOLE
+    val corners = listOf(pixels[0], pixels[width - 1], pixels[(height - 1) * width], pixels[height * width - 1])
+    val paper = corners.groupingBy { it }.eachCount().maxBy { it.value }.key
+    fun differs(color: Int): Boolean {
+        val d = maxOf(
+            kotlin.math.abs((color shr 16 and 0xFF) - (paper shr 16 and 0xFF)),
+            kotlin.math.abs((color shr 8 and 0xFF) - (paper shr 8 and 0xFF)),
+            kotlin.math.abs((color and 0xFF) - (paper and 0xFF)),
+        )
+        return d > 40
+    }
+    var (left, right, top, bottom) = listOf(width, -1, height, -1)
+    // The outermost pixels often carry a scanner's or a printer's line.
+    for (y in 1 until height - 1) for (x in 1 until width - 1) {
+        if (!differs(pixels[y * width + x])) continue
+        if (x < left) left = x
+        if (x > right) right = x
+        if (y < top) top = y
+        if (y > bottom) bottom = y
+    }
+    if (right < 0) return PageReader.WHOLE
+    val room = 0.025f
+    val shown = RectF(
+        (left.toFloat() / width - room).coerceAtLeast(0f), (top.toFloat() / height - room * width / height).coerceAtLeast(0f),
+        ((right + 1f) / width + room).coerceAtMost(1f), ((bottom + 1f) / height + room * width / height).coerceAtMost(1f),
+    )
+    // Cutting a little is not worth a page of a different size, and a lone speck must not fill the screen.
+    if (shown.width() > 0.92f && shown.height() > 0.92f) return PageReader.WHOLE
+    if (shown.width() < 0.25f || shown.height() < 0.1f) return PageReader.WHOLE
+    return shown
+}
 
 /** The whole page at this width. */
 fun PageReader.whole(page: Int, width: Int): Piece {

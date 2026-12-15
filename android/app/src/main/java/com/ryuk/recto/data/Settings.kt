@@ -66,6 +66,10 @@ class Settings(context: Context) {
     var tintsPages by mutableStateOf(store.getBoolean("tintsPages", true))
         private set
 
+    /** White edges of PDF pages are cut off when turning pages. */
+    var cropsPages by mutableStateOf(store.getBoolean("cropsPages", false))
+        private set
+
     /** Of the voice that reads aloud. */
     var speed by mutableStateOf(savedSpeed())
         private set
@@ -120,12 +124,14 @@ class Settings(context: Context) {
         fonts.remove(font)
     }
 
-    fun choosePages(scroll: Boolean = scrollsPages, tint: Boolean = tintsPages) {
+    fun choosePages(scroll: Boolean = scrollsPages, tint: Boolean = tintsPages, crop: Boolean = cropsPages) {
         scrollsPages = scroll
         tintsPages = tint
+        cropsPages = crop
         store.edit {
             putBoolean("scrollsPages", scroll)
             putBoolean("tintsPages", tint)
+            putBoolean("cropsPages", crop)
         }
     }
 
@@ -256,6 +262,7 @@ class Settings(context: Context) {
         scrollSpeed = savedScrollSpeed()
         scrollsPages = store.getBoolean("scrollsPages", false)
         tintsPages = store.getBoolean("tintsPages", true)
+        cropsPages = store.getBoolean("cropsPages", false)
         volumeKeys = store.getBoolean("volumeKeys", false)
         tapsForward = store.getBoolean("tapsForward", false)
         edgeBrightness = store.getBoolean("edgeBrightness", false)
@@ -284,7 +291,7 @@ class Settings(context: Context) {
     private companion object {
         val WORDS = setOf("theme", "font", "sort", "orientation")
         val NUMBERS = setOf("textSize", "spacing", "margins", "scrollSpeed")
-        val SWITCHES = setOf("scroll", "bookStyle", "justify", "scrollsPages", "tintsPages", "volumeKeys", "tapsForward", "edgeBrightness")
+        val SWITCHES = setOf("scroll", "bookStyle", "justify", "scrollsPages", "tintsPages", "cropsPages", "volumeKeys", "tapsForward", "edgeBrightness")
     }
 
     private inline fun <reified T : Enum<T>> named(name: String?, default: T) =

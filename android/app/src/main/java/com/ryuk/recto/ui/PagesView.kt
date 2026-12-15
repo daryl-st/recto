@@ -90,12 +90,17 @@ import kotlinx.coroutines.launch
 fun PagesView(reader: PageReader, surface: Surface, settings: Settings, margins: PaddingValues, chrome: Boolean, onChrome: (Boolean) -> Unit) {
     val size = LocalWindowInfo.current.containerSize
     if (size.width <= 0 || size.height <= 0) return
-    SideEffect { reader.isPaged = !settings.scrollsPages && !reader.isStrip }
+    SideEffect {
+        reader.isPaged = !settings.scrollsPages && !reader.isStrip
+        reader.isCropping = settings.cropsPages && reader.isPaged
+    }
     val colors = palette
     val tint = if (reader.isComic || !settings.tintsPages) null else remember(colors) { tintOf(colors) }
     // A new size lays everything out again.
     key(size) {
         if (settings.scrollsPages || reader.isStrip) ScrollingPages(reader, surface, size, tint, margins, chrome, onChrome)
+        // Turned sideways, a comic shows two pages, as a printed one does.
+        else if (reader.isComic && size.width > size.height) TurningSpreads(reader, surface, settings.tapsForward, size, tint, margins, chrome, onChrome)
         else TurningPages(reader, surface, settings.tapsForward, size, tint, margins, chrome, onChrome)
     }
 }
@@ -286,8 +291,8 @@ private fun TurningPages(
         zooms.keys.retainAll(current - 1..current + 1)
     }
     fun shown(page: Int): Shown? = reader.leaf(page)?.let { leaf ->
-        val z = zoomOf(page)
-        Shown(leaf, z.origin, z.content.width * z.scale / leaf.width)
+        val whole = Whole.of(zoomOf(page), reader.crop(page))
+        Shown(leaf, whole.origin, whole.width / leaf.width)
     }
     surface.selecting.viewport = remember(reader) {
         object : Viewport {
@@ -323,9 +328,21 @@ private fun TurningPages(
     }
 }
 
-/** The whole page inside the screen. */
+/** Where the whole page is on screen, when only [crop] of it fills the content of [zoom]. */
+private class Whole(val origin: Offset, val width: Float, val height: Float) {
+    companion object {
+        fun of(zoom: Zoom, crop: RectF): Whole {
+            val width = zoom.content.width * zoom.scale / crop.width()
+            val height = zoom.content.height * zoom.scale / crop.height()
+            return Whole(zoom.origin - Offset(crop.left * width, crop.top * height), width, height)
+        }
+    }
+}
+
+/** The shown part of a page inside the screen. */
 private fun fit(reader: PageReader, page: Int, size: IntSize): IntSize {
-    val proportion = reader.proportion(page)
+    val crop = reader.crop(page)
+    val proportion = reader.proportion(page) * crop.height() / crop.width()
     val width = min(size.width.toFloat(), size.height / proportion)
     return IntSize(width.roundToInt().coerceAtLeast(1), (width * proportion).roundToInt().coerceAtLeast(1))
 }
@@ -335,16 +352,18 @@ private fun PageSheet(
     reader: PageReader, page: Int, zoom: Zoom, surface: Surface, size: IntSize, tint: ColorMatrixColorFilter?, margins: PaddingValues, isCurrent: Boolean,
 ) {
     val colors = palette
-    LaunchedEffect(page) {
+    LaunchedEffect(page, reader.isCropping) {
         if (!isCurrent) delay(NEIGHBOR)
-        reader.measure(page)
+        reader.prepare(page)
     }
     val fitted = fit(reader, page, size).also { zoom.content = it }
-    val piece = reader.whole(page, fitted.width)
-    var bitmap by remember(piece) { mutableStateOf(reader.ready(piece)) }
+    val isReady = reader.isReady(page)
+    val piece = reader.shown(page, fitted.width)
+    // Until its edges are found, the page is not shown at all, rather than whole first.
+    var bitmap by remember(piece, isReady) { mutableStateOf(if (isReady) reader.ready(piece) else null) }
     var detail by remember(piece) { mutableStateOf<Detail?>(null) }
-    LaunchedEffect(piece, reader.isMeasured(page), isCurrent) {
-        if (!reader.isMeasured(page)) return@LaunchedEffect
+    LaunchedEffect(piece, isReady, isCurrent) {
+        if (!isReady) return@LaunchedEffect
         // The page being read comes before the ones around it, and stops their drawing.
         if (bitmap == null && !isCurrent) delay(NEIGHBOR)
         if (bitmap == null) bitmap = reader.picture(piece)
@@ -355,8 +374,9 @@ private fun PageSheet(
         snapshotFlow { Triple(zoom.isMoving, zoom.scale, zoom.origin) }.collectLatest { (isMoving, scale, origin) ->
             if (isMoving) return@collectLatest
             delay(60)
-            val area = RectF(0f, 0f, size.width.toFloat(), size.height.toFloat()).apply { offset(-origin.x, -origin.y) }
-            detail = sharper(reader, page, fitted.width, scale, area)
+            val whole = Whole.of(zoom, reader.crop(page))
+            val area = RectF(0f, 0f, size.width.toFloat(), size.height.toFloat()).apply { offset(-whole.origin.x, -whole.origin.y) }
+            detail = sharper(reader, page, (whole.width / scale).roundToInt(), scale, area)
         }
     }
     Holding(reader, bitmap)
@@ -379,9 +399,9 @@ private fun PageSheet(
     Box(Modifier.fillMaxSize().drawBehind { drawRect(colors.paper) }.then(semantics)) {
         Box(
             Modifier.fillMaxSize().clipToBounds().drawBehind {
-                val shown = zoom.content.width * zoom.scale
-                drawPage(zoom.origin, shown, zoom.content.height * zoom.scale, bitmap, detail, tint, reader.isComic, colors)
-                drawMarks(marks, zoom.origin, shown / (leaf?.width ?: 1f), colors.isDark)
+                val whole = Whole.of(zoom, reader.crop(page))
+                drawPage(whole.origin, whole.width, whole.height, bitmap, detail, tint, reader.isComic, colors, piece)
+                drawMarks(marks, whole.origin, whole.width / (leaf?.width ?: 1f), colors.isDark)
                 if (bitmap != null) reader.onDrawn()
             },
         )
@@ -390,6 +410,145 @@ private fun PageSheet(
         if (leaf != null && surface.marks?.bookmarksOn(leaf)?.isNotEmpty() == true) {
             Ribbon(Modifier.align(Alignment.TopEnd).padding(end = margins.calculateEndPadding(LocalLayoutDirection.current)), margins.calculateTopPadding() - 4.dp)
         }
+    }
+}
+
+// --- Two pages side by side ------------------------------------------------
+
+/** The cover stands alone; after it, pages go in pairs. A spread is named by its first page. */
+private fun spreadOf(page: Int) = if (page <= 0) 0 else page - (page - 1) % 2
+
+private fun nextSpread(start: Int) = if (start == 0) 1 else start + 2
+
+private fun previousSpread(start: Int) = if (start <= 1) 0 else start - 2
+
+/** In reading order. */
+private fun PageReader.pagesOf(start: Int) = if (start == 0 || !hasPage(start + 1)) listOf(start) else listOf(start, start + 1)
+
+@Composable
+private fun TurningSpreads(
+    reader: PageReader, surface: Surface, tapsForward: Boolean, size: IntSize, tint: ColorMatrixColorFilter?, margins: PaddingValues, chrome: Boolean, onChrome: (Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val start = spreadOf(reader.current)
+    val zooms = remember(reader) { HashMap<Int, Zoom>() }
+    fun zoomOf(spread: Int) = zooms.getOrPut(spread) { Zoom(size, MAX_ZOOM) }
+    LaunchedEffect(start) {
+        delay(600)
+        zooms.forEach { (spread, zoom) -> if (spread != start) zoom.reset() }
+        zooms.keys.retainAll(setOf(previousSpread(start), start, nextSpread(start)))
+    }
+    surface.selecting.viewport = remember(reader) {
+        object : Viewport {
+            override fun visible() = emptyList<Shown>()
+
+            override suspend fun advance(direction: Int, step: Int) = false
+        }
+    }
+    val forward = if (reader.isRightToLeft) -1 else 1
+    /** Turns by one spread in reading order. */
+    fun turn(direction: Int): Boolean {
+        val here = spreadOf(reader.current)
+        val target = if (direction > 0) nextSpread(here).takeIf(reader::hasPage) else previousSpread(here).takeIf { here > 0 }
+        target?.let(reader::scrolledTo)
+        return target != null
+    }
+    val isChrome by rememberUpdatedState(chrome)
+    val show by rememberUpdatedState(onChrome)
+    val middle = remember(reader) { MiddleTap(scope, { show(!isChrome) }) { point -> show(false); zoomOf(spreadOf(reader.current)).toggle(scope, point) } }
+    var tapped by remember { mutableStateOf(Offset.Zero) }
+    val after = nextSpread(start).takeIf(reader::hasPage)
+    val before = previousSpread(start).takeIf { start > 0 }
+    Box(Modifier.fillMaxSize().zooming(zoomOf(start), scope, isFree = false) { false }) {
+        PageTurner(
+            if (forward > 0) before else after, start, if (forward > 0) after else before,
+            onTurn = {
+                onChrome(false)
+                turn(it * forward)
+            },
+            onTap = { tapped = it; false },
+            onMiddleTap = { middle.tap(tapped) },
+            gestures = Modifier,
+            turns = remember(surface.turns, forward) { surface.turns.map { it * forward } },
+            left = if (tapsForward) forward else -1,
+            right = if (tapsForward) forward else 1,
+        ) { spread -> SpreadSheet(reader, spread, zoomOf(spread), surface, size, tint, margins, isCurrent = spread == start, turn = ::turn) }
+    }
+}
+
+@Composable
+private fun SpreadSheet(
+    reader: PageReader, start: Int, zoom: Zoom, surface: Surface, size: IntSize, tint: ColorMatrixColorFilter?, margins: PaddingValues, isCurrent: Boolean,
+    turn: (Int) -> Boolean,
+) {
+    val colors = palette
+    val pages = reader.pagesOf(start)
+    // From left to right on the screen.
+    val shown = if (reader.isRightToLeft) pages.reversed() else pages
+    LaunchedEffect(start) {
+        if (!isCurrent) delay(NEIGHBOR)
+        pages.forEach { reader.measure(it) }
+    }
+    val fits = if (shown.size == 1) listOf(fit(reader, shown[0], size)) else shown.map { fit(reader, it, IntSize(size.width / 2, size.height)) }
+    // Two pages meet in the middle; one alone is in the middle.
+    val places = if (shown.size == 1) {
+        listOf(Offset((size.width - fits[0].width) / 2f, (size.height - fits[0].height) / 2f))
+    } else {
+        listOf(
+            Offset(size.width / 2f - fits[0].width, (size.height - fits[0].height) / 2f),
+            Offset(size.width / 2f, (size.height - fits[1].height) / 2f),
+        )
+    }
+    val pieces = shown.mapIndexed { i, page -> reader.whole(page, fits[i].width) }
+    val isMeasured = pages.all(reader::isMeasured)
+    val bitmaps = remember(start) { mutableStateMapOf<Piece, Bitmap>() }
+    val details = remember(start) { mutableStateMapOf<Int, Detail>() }
+    LaunchedEffect(pieces, isMeasured, isCurrent) {
+        if (!isMeasured) return@LaunchedEffect
+        if (!isCurrent) delay(NEIGHBOR)
+        for (piece in pieces) if (piece !in bitmaps) reader.picture(piece)?.let { bitmaps[piece] = it }
+    }
+    LaunchedEffect(pieces, isCurrent) {
+        if (!isCurrent) return@LaunchedEffect
+        snapshotFlow { Triple(zoom.isMoving, zoom.scale, zoom.origin) }.collectLatest { (isMoving, scale, origin) ->
+            if (isMoving) return@collectLatest
+            delay(60)
+            shown.forEachIndexed { i, page ->
+                val at = origin + places[i] * scale
+                val area = RectF(0f, 0f, size.width.toFloat(), size.height.toFloat()).apply { offset(-at.x, -at.y) }
+                val detail = sharper(reader, page, fits[i].width, scale, area)
+                if (detail != null) details[page] = detail else details.remove(page)
+            }
+        }
+    }
+    for (piece in pieces) key(piece) { Holding(reader, bitmaps[piece]) }
+    for (page in shown) key(page) { Holding(reader, details[page]?.bitmap) }
+    val description = pages.joinToString(" and ", "Page${if (pages.size > 1) "s" else ""} ") { "${it + 1}" }
+    val semantics = if (isCurrent) {
+        Modifier.semantics {
+            contentDescription = description
+            customActions = listOf(
+                CustomAccessibilityAction("Next pages") { turn(1) },
+                CustomAccessibilityAction("Previous pages") { turn(-1) },
+            )
+        }
+    } else {
+        Modifier.clearAndSetSemantics {}
+    }
+    Box(Modifier.fillMaxSize().drawBehind { drawRect(colors.paper) }.then(semantics)) {
+        Box(
+            Modifier.fillMaxSize().clipToBounds().drawBehind {
+                shown.forEachIndexed { i, page ->
+                    val at = zoom.origin + places[i] * zoom.scale
+                    drawPage(at, fits[i].width * zoom.scale, fits[i].height * zoom.scale, bitmaps[pieces[i]], details[page], tint, isComic = true, colors)
+                }
+                if (pieces.any { it in bitmaps }) reader.onDrawn()
+            },
+        )
+        if (pages.all(reader::isBroken)) Unreadable(Modifier.align(Alignment.Center))
+        else if (isCurrent && pieces.none { it in bitmaps }) Patience(Modifier.align(Alignment.Center))
+        val marked = pages.any { page -> reader.leaf(page)?.let { surface.marks?.bookmarksOn(it)?.isNotEmpty() } == true }
+        if (marked) Ribbon(Modifier.align(Alignment.TopEnd).padding(end = margins.calculateEndPadding(LocalLayoutDirection.current)), margins.calculateTopPadding() - 4.dp)
     }
 }
 
@@ -434,12 +593,21 @@ private suspend fun sharper(reader: PageReader, page: Int, width: Int, scale: Fl
     return reader.picture(piece, keeps = false)?.let { Detail(piece, it) }
 }
 
-/** [width] and [height] are those of the whole page on the screen, starting at [origin]. */
+/**
+ * [width] and [height] are those of the whole page on the screen, starting
+ * at [origin]. [bitmap] shows [piece] of it, or all of it if that is null.
+ */
 private fun DrawScope.drawPage(
     origin: Offset, width: Float, height: Float, bitmap: Bitmap?, detail: Detail?, tint: ColorMatrixColorFilter?, isComic: Boolean, colors: Palette,
+    piece: Piece? = null,
 ) = drawIntoCanvas { canvas ->
     PICTURE.colorFilter = tint
     val area = RectF(origin.x, origin.y, origin.x + width, origin.y + height)
+    if (piece != null) {
+        val ratio = width / piece.width
+        area.set(piece.area.left * ratio, piece.area.top * ratio, piece.area.right * ratio, piece.area.bottom * ratio)
+        area.offset(origin.x, origin.y)
+    }
     if (bitmap != null && !bitmap.isRecycled) {
         canvas.nativeCanvas.drawBitmap(bitmap, null, area, PICTURE)
     } else if (!isComic) {

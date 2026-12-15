@@ -857,6 +857,7 @@ private fun PagesSheet(reader: PageReader, settings: Settings, onClose: () -> Un
                 Toggle("Turn pages from right to left", reader.isRightToLeft, reader::choose)
             } else {
                 Toggle("Color pages like the theme", settings.tintsPages) { settings.choosePages(tint = it) }
+                if (!settings.scrollsPages) Toggle("Cut off white edges", settings.cropsPages) { settings.choosePages(crop = it) }
             }
             Controls(settings, turns = !reader.isStrip && !settings.scrollsPages)
         }

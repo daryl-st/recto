@@ -26,9 +26,15 @@ class MainActivity : ComponentActivity() {
     private val model by viewModels<AppModel>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.ryuk.recto.data.Crashes.install(applicationContext)
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) openFrom(intent)
+        if (savedInstanceState == null) {
+            openFrom(intent)
+        } else if (!model.isReading) {
+            // Android stopped Recto in the background while a book was open: open it again.
+            savedInstanceState.getString(BOOK)?.let { model.open(android.net.Uri.parse(it), savedInstanceState.getLong(BOOK_ID)) }
+        }
         setContent {
             val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 uri?.let(model::open)
@@ -46,9 +52,23 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val uri = model.openUri
+        if (model.isReading && model.openId != 0L && uri != null) {
+            outState.putString(BOOK, uri.toString())
+            outState.putLong(BOOK_ID, model.openId)
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         model.onReturn()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        model.trim(level)
     }
 
     override fun onStop() {
@@ -71,3 +91,6 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_VIEW) intent.data?.let(model::open)
     }
 }
+
+private const val BOOK = "book"
+private const val BOOK_ID = "bookId"

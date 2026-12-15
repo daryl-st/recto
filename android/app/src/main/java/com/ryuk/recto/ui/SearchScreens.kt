@@ -65,7 +65,7 @@ private fun SearchBar(query: String, hint: String, onChange: (String) -> Unit, o
     val focus = remember { FocusRequester() }
     val keyboard = LocalFocusManager.current
     LaunchedEffect(focus) { if (query.isEmpty()) focus.requestFocus() }
-    Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton("Back", onClick = onClose, draw = BackIcon)
         BasicTextField(
             field,

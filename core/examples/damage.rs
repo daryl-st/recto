@@ -25,6 +25,11 @@ fn main() {
     let rounds: u64 = arguments.next().and_then(|n| n.parse().ok()).expect("the number of rounds comes first");
     for path in arguments {
         let original = std::fs::read(&path).expect("cannot read");
+        if original.is_empty() {
+            // Nothing to damage; opening it once is enough.
+            println!("{path}: empty, {}", if read(original, &path) { "opens" } else { "refused" });
+            continue;
+        }
         let mut state = 0x2545_F491_4F6C_DD1Du64;
         let mut random = |below: usize| {
             state ^= state << 13;

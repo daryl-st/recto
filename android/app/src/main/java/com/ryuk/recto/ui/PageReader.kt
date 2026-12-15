@@ -467,6 +467,9 @@ class PageReader(
         Log.i("RectoPerf", "first page after ${(System.nanoTime() - startedAt) / 1_000_000} ms")
     }
 
+    /** Pictures on screen are held, so they stay. */
+    override fun trim(hard: Boolean) = pictures.trimToSize(if (hard) 0 else pictures.size() / 2)
+
     override fun close() {
         isClosed = true
         pictures.evictAll()

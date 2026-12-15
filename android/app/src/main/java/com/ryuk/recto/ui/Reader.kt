@@ -378,6 +378,8 @@ class Reader(
         Log.i("RectoPerf", "first page after ${(System.nanoTime() - startedAt) / 1_000_000} ms")
     }
 
+    override fun trim(hard: Boolean) = pictures.trimToSize(if (hard) 0 else pictures.size() / 2)
+
     override fun close() {
         loading?.cancel()
         // Freed after any layout that is still running.

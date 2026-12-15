@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.util.lerp
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.lerp
@@ -95,7 +97,7 @@ fun TextButton(text: String, modifier: Modifier = Modifier, onClick: () -> Unit)
 fun Chip(label: String, chosen: Boolean, onClick: () -> Unit) {
     // The visible pill is smaller than the area that reacts to touch.
     Box(
-        Modifier.height(48.dp).clip(CircleShape).selectable(chosen, role = Role.RadioButton, onClick = onClick),
+        Modifier.heightIn(min = 48.dp).clip(CircleShape).selectable(chosen, role = Role.RadioButton, onClick = onClick),
         Alignment.Center,
     ) {
         Words(
@@ -153,14 +155,22 @@ fun Toggle(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
     val knob by animateFloatAsState(if (on) 1f else 0f, tween(160), label = "toggle")
     val colors = palette
     Row(
-        Modifier.fillMaxWidth().height(48.dp).toggleable(on, role = Role.Switch, onValueChange = onChange),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(on, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Words(label, Type.body, Modifier.weight(1f).padding(end = 16.dp))
         Canvas(Modifier.size(width = 46.dp, height = 28.dp)) {
             val radius = size.height / 2
-            drawRoundRect(lerp(colors.line, colors.accent, knob), cornerRadius = CornerRadius(radius))
-            drawCircle(colors.paper, radius - 4.dp.toPx(), Offset(radius + (size.width - 2 * radius) * knob, radius))
+            // Off is an outline with a dark knob, so that it can be seen against any background.
+            val border = 1.5.dp.toPx()
+            drawRoundRect(lerp(colors.muted, colors.accent, knob), cornerRadius = CornerRadius(radius))
+            if (knob < 1f) {
+                drawRoundRect(
+                    lerp(colors.surface, colors.accent, knob), Offset(border, border), Size(size.width - 2 * border, size.height - 2 * border),
+                    CornerRadius(radius - border),
+                )
+            }
+            drawCircle(lerp(colors.muted, colors.paper, knob), radius - lerp(7.dp.toPx(), 4.dp.toPx(), knob), Offset(radius + (size.width - 2 * radius) * knob, radius))
         }
     }
 }

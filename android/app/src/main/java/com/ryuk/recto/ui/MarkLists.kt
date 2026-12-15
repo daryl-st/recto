@@ -163,7 +163,7 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
     val insets = WindowInsets.safeDrawing.asPaddingValues()
     val export = rememberExport(model, 0, "Recto notes")
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton("Back to the shelf", onClick = onClose, draw = BackIcon)
             Words("Notes", Type.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() })
             if (!books.isNullOrEmpty()) TextButton("Save all", onClick = export)

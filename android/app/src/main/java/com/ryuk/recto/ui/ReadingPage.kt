@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -58,7 +59,7 @@ fun ReadingPage(model: AppModel, onClose: () -> Unit) {
     val earliest = minOf(today.withDayOfYear(1), weekStart)
     val recent by produceState<Period?>(null, goals) { value = model.period(earliest.toEpochDay(), today.toEpochDay() + 1) }
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
-        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton("Back to the shelf", onClick = onClose, draw = BackIcon)
             Words("Reading", Type.title, Modifier.weight(1f).padding(start = 12.dp).semantics { heading() })
             TextButton("Goals") { settingGoals = true }

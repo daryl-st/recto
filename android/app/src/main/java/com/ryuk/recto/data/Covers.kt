@@ -52,6 +52,8 @@ class Covers(context: Context) {
         saved[id] = (saved[id] ?: 0) + 1
     }
 
+    fun trim(hard: Boolean) = cache.trimToSize(if (hard) 0 else cache.size() / 2)
+
     /** Book ids are reused, so a forgotten book's cover must go at once. */
     fun delete(id: Long) {
         file(id).delete()

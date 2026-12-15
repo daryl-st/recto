@@ -63,7 +63,7 @@ data class Locked(val uri: Uri, val id: Long, val place: Place?, val found: Stri
 class Message(val text: String, val action: String? = null, val onAction: () -> Unit = {})
 
 class AppModel(application: Application) : AndroidViewModel(application) {
-    val library = Library(application, viewModelScope)
+    val library = Library(application, viewModelScope).also { it.onSaveFailed = { message = Message("Recto can't save to your library. Your phone may be out of space.") } }
     val settings = Settings(application)
     val covers = Covers(application)
     val scanner = Scanner(application, library, covers, viewModelScope)
@@ -112,6 +112,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** The book on screen, or 0 while it is not known yet. */
     var openId by mutableLongStateOf(0)
         private set
+
+    /** Where the book on screen was opened from. */
+    var openUri: Uri? = null
+        private set
     var reader by mutableStateOf<OpenBook?>(null)
         private set
     var marks by mutableStateOf<Marks?>(null)
@@ -128,6 +132,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private var counting: Job? = null
 
     init {
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) { com.ryuk.recto.data.Crashes.takeLast(application) } ?: return@launch
+            message = Message("Recto closed unexpectedly last time.", "Share report") { shareReport(report) }
+        }
         viewModelScope.launch {
             snapshotFlow { Triple(library.books, library.collections, view) }.collectLatest { (books, collections, view) ->
                 shelf = withContext(Dispatchers.Default) { arranger.arrange(books ?: return@withContext null, collections, view) }
@@ -173,6 +181,24 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         keys.isVisible = false
         clock.pause()
         sync.write()
+    }
+
+    /** Passes a crash report to whatever app the reader picks, such as email. */
+    private fun shareReport(report: String) {
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_SUBJECT, "Recto crash report")
+            .putExtra(Intent.EXTRA_TEXT, report)
+        val chooser = Intent.createChooser(send, "Share the report").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { getApplication<Application>().startActivity(chooser) }
+    }
+
+    /** Android is short of memory: give back what can be made again. */
+    fun trim(level: Int) {
+        // Out of sight, everything can go; while in use, half.
+        val hard = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        // Covers are not on screen while reading.
+        covers.trim(hard || isReading)
+        reader?.trim(hard)
     }
 
     fun onReturn() {
@@ -224,6 +250,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         close()
         isReading = true
         openId = id
+        openUri = uri
         scanner.paused.value = true
         opening = viewModelScope.launch {
             var book: Book? = null
@@ -240,7 +267,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     }
                     book = opened
                     address = at
-                    if (password != null) library.use { it.savePassword(opened.fingerprint(), password) }
+                    // Without room to keep it, it is asked for again next time.
+                    if (password != null) runCatching { library.use { it.savePassword(opened.fingerprint(), password) } }
                     opened.info()
                 }
                 val opened = book ?: return@launch

@@ -391,6 +391,9 @@ private fun PageSheet(
                 CustomAccessibilityAction("Next page") { reader.turn(1) },
                 CustomAccessibilityAction("Previous page") { reader.turn(-1) },
                 CustomAccessibilityAction("Bookmark") { leaf?.let { surface.marks?.toggleBookmark(it) }; true },
+                CustomAccessibilityAction("Select text") {
+                    leaf?.text?.takeIf { it.isNotBlank() }?.let { surface.onChooseText(page, listOf(com.ryuk.recto.speech.Passage(0, it))) } != null
+                },
             )
         }
     } else {

@@ -622,6 +622,7 @@ pub fn fingerprint(source: &mut (impl Read + Seek)) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Annotation, Error};
     use std::io::Cursor;
 
     fn store() -> Store {
@@ -640,6 +641,41 @@ mod tests {
 
     fn at(offset: u32) -> Position {
         Position { chapter: 2, offset, quote: "q".into(), normalizer: 1 }
+    }
+
+    /// A phone with no room left: every write fails with an error and
+    /// nothing is lost or damaged, and all works again once there is room.
+    #[test]
+    fn survives_a_full_disk() {
+        let path = std::env::temp_dir().join(format!("recto-full-{}.db", std::process::id()));
+        let path = path.to_str().unwrap().to_owned();
+        let mut store = Store::open(&path).unwrap();
+        let (id, _) = store.record_open(&file("f1", "Kept"), "a", 10).unwrap();
+        store.save_position(id, &at(7), 0.5, 20).unwrap();
+        let pages: i64 = store.db.pragma_query_value(None, "page_count", |r| r.get(0)).unwrap();
+        store.db.pragma_update(None, "max_page_count", pages).unwrap();
+        let big = "x".repeat(200_000);
+        let mut failed = 0;
+        for i in 0..20 {
+            let note = Annotation { book: id, start: i, end: i + 1, quote: big.clone(), note: big.clone(), created_at: 30, ..Default::default() };
+            failed += usize::from(matches!(store.save_annotation(&note), Err(Error::Storage(_))));
+        }
+        assert!(failed > 0);
+        let _ = store.record_open(&file("f2", &big), "b", 40);
+        let _ = store.add_reading(id, 100, 60, 10, 10);
+        let _ = store.backup("{}", 50);
+        // What was there is still there, and the file is whole.
+        let check: String = store.db.pragma_query_value(None, "integrity_check", |r| r.get(0)).unwrap();
+        assert_eq!(check, "ok");
+        assert_eq!(store.books().unwrap().iter().find(|b| b.id == id).unwrap().title, "Kept");
+        drop(store);
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.record_open(&file("f1", "Kept"), "a", 60).unwrap().1, at(7));
+        store.save_position(id, &at(9), 0.6, 70).unwrap();
+        drop(store);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{path}{suffix}"));
+        }
     }
 
     fn found(names: &[&str]) -> Vec<FoundFile> {

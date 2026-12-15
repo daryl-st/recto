@@ -163,6 +163,11 @@ class Page(
         x >= it.x && x < it.x + it.width && y >= it.y && y < it.y + it.height && minOf(it.width, it.height) > 64 * format.density
     }
 
+    /** The text on the page and where it is in the chapter, for choosing some of it without touching. */
+    val passages by lazy(LazyThreadSafetyMode.NONE) {
+        items.filterIsInstance<TextItem>().map { com.ryuk.recto.speech.Passage(it.blockStart + it.layout.getLineStart(it.firstLine), it.text.toString()) }
+    }
+
     /** What a screen reader speaks. */
     val text by lazy(LazyThreadSafetyMode.NONE) {
         items.mapNotNull {

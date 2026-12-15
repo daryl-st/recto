@@ -74,5 +74,8 @@ interface OpenBook {
 
     /** An unsaved annotation; a bookmark if there is nothing between the offsets. */
     fun annotate(book: Long, chapter: Int, from: Int, to: Int): Annotation
+    /** Gives back memory that can be made again, all of it if [hard], when Android runs short. */
+    fun trim(hard: Boolean) {}
+
     fun close()
 }

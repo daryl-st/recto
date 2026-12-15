@@ -131,6 +131,8 @@ class Surface(
     val turns: Flow<Int> = emptyFlow(),
     val narrator: Narrator? = null,
     val auto: AutoScroll = AutoScroll(),
+    /** Lets a screen reader choose text on a page, as touching cannot. */
+    val onChooseText: (chapter: Int, passages: List<com.ryuk.recto.speech.Passage>) -> Unit = { _, _ -> },
     /** Shows a picture on the whole screen. */
     val onPicture: (ImageItem) -> Unit = {},
 )
@@ -161,7 +163,8 @@ fun ReaderScreen(
     var picture by remember(open) { mutableStateOf<ImageItem?>(null) }
     var defining by remember(open) { mutableStateOf<List<Definition>?>(null) }
     val auto = remember(open) { AutoScroll(settings::scrollSpeed) }
-    val surface = Surface(marks, finder, selecting, keys.turns, aloud.narrator, auto) { picture = it }
+    var choosing by remember(open) { mutableStateOf<Pair<Int, List<com.ryuk.recto.speech.Passage>>?>(null) }
+    val surface = Surface(marks, finder, selecting, keys.turns, aloud.narrator, auto, onChooseText = { chapter, passages -> choosing = chapter to passages }) { picture = it }
     val haptics = LocalHapticFeedback.current
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     // A new layout moves the text away from under the handles.
@@ -278,7 +281,7 @@ fun ReaderScreen(
                     .fillMaxWidth()
                     .background(palette.surface)
                     .padding(top = margins.calculateTopPadding() - PAGE_TOP, start = 8.dp, end = 8.dp)
-                    .height(60.dp),
+                    .heightIn(min = 60.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton("Back to library", onClick = onBack, draw = BackIcon)
@@ -324,6 +327,12 @@ fun ReaderScreen(
                 isSearching = false
                 onChrome(false)
             }
+        }
+    }
+    choosing?.let { (chapter, passages) ->
+        ChooseTextSheet(chapter, passages, marks, onClose = { choosing = null }) {
+            choosing = null
+            selecting.selection = it
         }
     }
     noting?.let { selection ->
@@ -396,6 +405,7 @@ private fun PageView(page: Page, reader: Reader, surface: Surface, margins: Padd
                 CustomAccessibilityAction("Next page") { reader.turn(1) },
                 CustomAccessibilityAction("Previous page") { reader.turn(-1) },
                 CustomAccessibilityAction("Bookmark") { surface.marks?.toggleBookmark(page); true },
+                CustomAccessibilityAction("Select text") { surface.onChooseText(page.chapter, page.passages); true },
             )
         }
     } else {

@@ -39,6 +39,14 @@ class Library(private val context: Context, private val scope: CoroutineScope) {
     var collections by mutableStateOf(emptyList<Collection>())
         private set
 
+    /** Told on the main thread when something could not be saved, as when the phone is full. */
+    var onSaveFailed: () -> Unit = {}
+
+    private fun failed(e: BookException, what: String) {
+        Log.w("Recto", "could not $what", e)
+        if (e is BookException.Storage) scope.launch(Dispatchers.Main) { onSaveFailed() }
+    }
+
     /** Reading progress that [books] does not show yet. */
     private var moved: Pair<Long, Float>? = null
 
@@ -55,7 +63,7 @@ class Library(private val context: Context, private val scope: CoroutineScope) {
             try {
                 use(block)
             } catch (e: BookException) {
-                Log.w("Recto", "could not change the library", e)
+                failed(e, "change the library")
             }
             refresh()
         }
@@ -92,7 +100,7 @@ class Library(private val context: Context, private val scope: CoroutineScope) {
             try {
                 store.savePosition(id, position, progress, now)
             } catch (e: BookException) {
-                Log.w("Recto", "could not save the position", e)
+                failed(e, "save the position")
             }
         }
     }

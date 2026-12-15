@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -212,20 +214,62 @@ private fun Ring(label: String, done: Long, wanted: Long, isTime: Boolean, onCli
 /** Two numbers worth a glance: speed, and books finished this year. */
 @Composable
 private fun Tiles(model: AppModel, period: Period, today: LocalDate) {
+    val colors = palette
     val month by produceState<Period?>(null) { value = model.period(today.toEpochDay() - 29, today.toEpochDay() + 1) }
     val speed = month?.let { speedOf(it.totals.words, it.totals.wordSeconds) }
     val thisYear = period.finished.count { finishedOn(it).year == today.year }
-    Row(Modifier.fillMaxWidth().padding(top = 28.dp), Arrangement.spacedBy(12.dp)) {
-        Tile(speed?.toString() ?: "–", if (speed == null) "words a minute, once Recto has seen a few minutes of reading" else "words a minute, reading steadily", Modifier.weight(1f))
-        Tile("$thisYear", if (thisYear == 1) "book finished this year" else "books finished this year", Modifier.weight(1f))
+    val grow = growing(speed to thisYear)
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(top = 28.dp), Arrangement.spacedBy(12.dp)) {
+        Tile("Speed", speed?.toString() ?: "–", if (speed == null) "Needs a few minutes of reading" else "words a minute", Modifier.weight(1f)) {
+            // Where the speed sits between slow and fast reading.
+            Canvas(Modifier.fillMaxWidth().height(10.dp)) {
+                val y = size.height / 2
+                val stroke = 3.dp.toPx()
+                drawLine(colors.line, Offset(stroke, y), Offset(size.width - stroke, y), stroke, StrokeCap.Round)
+                if (speed != null) {
+                    val share = ((speed - SLOW) / (FAST - SLOW).toFloat()).coerceIn(0f, 1f) * grow.value
+                    val x = stroke + (size.width - 2 * stroke) * share
+                    drawLine(colors.accent, Offset(stroke, y), Offset(x, y), stroke, StrokeCap.Round)
+                    drawCircle(colors.accent, 5.dp.toPx(), Offset(x, y))
+                }
+            }
+        }
+        Tile("${today.year}", "$thisYear", if (thisYear == 1) "book finished" else "books finished", Modifier.weight(1f)) {
+            // A spine for each book, up to a shelf's worth.
+            Canvas(Modifier.fillMaxWidth().height(22.dp)) {
+                val spine = 6.dp.toPx()
+                val gap = 3.dp.toPx()
+                val fits = ((size.width + gap) / (spine + gap)).toInt()
+                val shown = minOf(thisYear, fits)
+                if (shown == 0) {
+                    drawLine(colors.line, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
+                }
+                for (i in 0 until shown) {
+                    val appear = ((grow.value * (shown + 2)) - i).coerceIn(0f, 1f)
+                    val tall = size.height * (0.72f + 0.28f * ((i * 37) % 5) / 4f) * appear
+                    drawRoundRect(
+                        if (i % 3 == 1) colors.accent.copy(alpha = 0.6f) else colors.accent,
+                        Offset(i * (spine + gap), size.height - tall), Size(spine, tall), CornerRadius(1.5.dp.toPx()),
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun Tile(number: String, label: String, modifier: Modifier) {
-    Card(modifier.semantics(mergeDescendants = true) {}) {
-        Words(number, Type.display, Modifier.padding(top = 10.dp))
-        Words(label, Type.small, Modifier.padding(top = 2.dp, bottom = 12.dp), palette.muted, maxLines = 3)
+private fun Tile(label: String, number: String, meaning: String, modifier: Modifier, picture: @Composable () -> Unit) {
+    Column(
+        modifier.fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(palette.surface).padding(16.dp)
+            .semantics(mergeDescendants = true) {},
+    ) {
+        Words(label, Type.small, color = palette.muted)
+        Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.Bottom) {
+            Words(number, Type.display)
+        }
+        Words(meaning, Type.small, Modifier.padding(bottom = 14.dp), palette.ink, maxLines = 2)
+        Spacer(Modifier.weight(1f))
+        picture()
     }
 }
 
@@ -250,7 +294,8 @@ private fun MonthInReading(model: AppModel, today: LocalDate) {
             Column {
                 Summary(period, month.lengthOfMonth())
                 Calendar(month, period, today, model)
-                period?.let { Books(it, model) }
+                // Books finished this month are on the calendar already.
+                period?.let { MostRead(it, model) }
             }
         }
     }
@@ -349,7 +394,7 @@ private fun YearInReading(model: AppModel, today: LocalDate) {
                         val name = first.plusMonths(busiest.toLong()).month.getDisplayName(TextStyle.FULL_STANDALONE, Locale.getDefault())
                         Words("Most reading in $name: ${duration(months[busiest])}", Type.small, Modifier.padding(top = 10.dp), palette.muted)
                     }
-                    Books(p, model)
+                    Finished(p, year, model)
                 }
             }
         }
@@ -438,41 +483,49 @@ private fun Summary(period: Period?, of: Int) {
     Words(parts.joinToString("  ·  "), Type.body, Modifier.padding(top = 2.dp), palette.muted)
 }
 
-/** Books finished, as a row of covers, and the books read the most, with how long. */
+/** The year's finished books, as a shelf of covers with the day each was finished. */
 @Composable
-private fun Books(period: Period, model: AppModel) {
-    val colors = palette
-    if (period.finished.isNotEmpty()) {
-        SectionTitle("Finished")
-        val format = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            items(period.finished, key = { it.id }) { book ->
-                Column(Modifier.width(76.dp).semantics(mergeDescendants = true) {}) {
-                    CoverOf(book.id, book.title, model, 76.dp, Modifier.fillMaxWidth())
-                    Words(shownTitle(book.title), Type.small, Modifier.padding(top = 6.dp), maxLines = 2)
-                    Words(finishedOn(book).format(format), Type.small, color = colors.muted)
-                }
+private fun Finished(period: Period, year: Int, model: AppModel) {
+    if (period.finished.isEmpty()) return
+    val count = period.finished.size
+    SectionTitle("$year  ·  ${if (count == 1) "1 book finished" else "$count books finished"}")
+    val format = DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(period.finished, key = { it.id }) { book ->
+            Column(
+                Modifier.width(64.dp).semantics(mergeDescendants = true) {
+                    contentDescription = "${shownTitle(book.title)}, finished ${shortDate(finishedOn(book))}"
+                },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CoverOf(book.id, book.title, model, 64.dp, Modifier.fillMaxWidth())
+                Words(finishedOn(book).format(format), Type.small, Modifier.padding(top = 6.dp).clearAndSetSemantics {}, palette.muted)
             }
         }
     }
+}
+
+/** The books read the most, each with a bar for how long. */
+@Composable
+private fun MostRead(period: Period, model: AppModel) {
+    val colors = palette
     val most = period.books.filter { it.seconds >= 60 }.take(3)
-    if (most.isNotEmpty()) {
-        SectionTitle("Read the most")
-        val longest = most.first().seconds.coerceAtLeast(1)
-        val grow = growing(most.map { it.id to it.seconds })
-        for (book in most) {
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
-                CoverOf(book.id, book.title, model, 36.dp, Modifier.width(36.dp), shape = RoundedCornerShape(4.dp))
-                Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                    Words(shownTitle(book.title), Type.body, maxLines = 1)
-                    Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Canvas(Modifier.weight(1f).height(6.dp).clearAndSetSemantics {}) {
-                            val length = size.width * book.seconds / longest * grow.value
-                            drawRoundRect(colors.line, Offset.Zero, size, CornerRadius(size.height / 2))
-                            drawRoundRect(colors.accent, Offset.Zero, Size(length.coerceAtLeast(size.height), size.height), CornerRadius(size.height / 2))
-                        }
-                        Words(duration(book.seconds), Type.small, Modifier.padding(start = 12.dp).width(72.dp), colors.muted, align = TextAlign.End)
-                    }
+    if (most.isEmpty()) return
+    SectionTitle("Read the most")
+    val longest = most.first().seconds.coerceAtLeast(1)
+    val grow = growing(most.map { it.id to it.seconds })
+    for (book in most) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+            CoverOf(book.id, book.title, model, 36.dp, Modifier.width(36.dp), shape = RoundedCornerShape(4.dp))
+            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Words(shownTitle(book.title), Type.body, Modifier.weight(1f), maxLines = 1)
+                    Words(duration(book.seconds), Type.small, Modifier.padding(start = 12.dp), colors.muted)
+                }
+                Canvas(Modifier.padding(top = 6.dp).fillMaxWidth().height(6.dp).clearAndSetSemantics {}) {
+                    val length = size.width * book.seconds / longest * grow.value
+                    drawRoundRect(colors.line, Offset.Zero, size, CornerRadius(size.height / 2))
+                    drawRoundRect(colors.accent, Offset.Zero, Size(length.coerceAtLeast(size.height), size.height), CornerRadius(size.height / 2))
                 }
             }
         }
@@ -519,6 +572,10 @@ fun speedOf(words: Long, seconds: Long, least: Long = MIN_SPEED_TIME): Long? =
 fun shortDate(day: LocalDate): String = day.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
 
 private const val MIN_SPEED_TIME = 5 * 60L
+
+/** The ends of the speed line, in words a minute. */
+private const val SLOW = 100
+private const val FAST = 500
 private const val MONTHS_BACK = 120
 private const val YEARS_BACK = 30
 private val DAY_MINUTES = listOf(0, 10, 15, 20, 30, 45, 60, 90, 120)

@@ -404,8 +404,15 @@ fun CoverOf(id: Long, title: String, model: AppModel, width: Dp, modifier: Modif
             if (colors.isDark) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
         } else {
             val cloth = CLOTH[(title.hashCode() and Int.MAX_VALUE) % CLOTH.size]
-            Box(Modifier.fillMaxSize().background(cloth).padding(if (width < 56.dp) 4.dp else 8.dp)) {
-                Words(shownTitle(title), (if (width < 56.dp) Type.small.copy(fontSize = 8.sp, lineHeight = 10.sp) else Type.small).copy(fontFamily = Type.title.fontFamily), color = Color(0xFFFFF6E9), maxLines = 5)
+            if (width < 56.dp) {
+                // Too small for a title: its first letter, like a monogram.
+                Box(Modifier.fillMaxSize().background(cloth), Alignment.Center) {
+                    Words(shownTitle(title).trimStart().take(1).uppercase(), Type.title, color = Color(0xFFFFF6E9))
+                }
+            } else {
+                Box(Modifier.fillMaxSize().background(cloth).padding(8.dp)) {
+                    Words(shownTitle(title), Type.small.copy(fontFamily = Type.title.fontFamily), color = Color(0xFFFFF6E9), maxLines = 5)
+                }
             }
         }
     }

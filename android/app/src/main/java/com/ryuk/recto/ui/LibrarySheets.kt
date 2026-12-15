@@ -35,13 +35,15 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import com.ryuk.recto.core.ShelfBook
+import com.ryuk.recto.data.Migration
 import com.ryuk.recto.data.Show
 import com.ryuk.recto.data.Sort
 
 /** Where books come from. */
 @Composable
 fun AddSheet(
-    model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onBackUp: () -> Unit, onRestore: () -> Unit, onClose: () -> Unit,
+    model: AppModel, onPickFile: () -> Unit, onPickFolder: () -> Unit, onBackUp: () -> Unit, onRestore: () -> Unit,
+    onBringOver: (Migration.App) -> Unit, onChooseSync: () -> Unit, onClose: () -> Unit,
 ) {
     val folders = model.library.folders
     BottomSheet(onClose, spacing = Arrangement.spacedBy(6.dp)) {
@@ -64,8 +66,40 @@ fun AddSheet(
             ActionRow("Save a backup", "Reading places, notes, collections and settings, in one file.", onClick = onBackUp)
         }
         ActionRow("Restore a backup", "It adds to what is here and deletes nothing.", onClick = onRestore)
+        SectionTitle("Coming from another app")
+        val running = model.migration.status
+        if (running != null) {
+            Words(running, Type.small, Modifier.padding(vertical = 16.dp), palette.muted)
+        } else {
+            ActionRow("From KOReader", "Reading places, highlights and notes from the folders KOReader keeps next to your books.") {
+                onBringOver(Migration.App.KOReader)
+            }
+            ActionRow("From ReadEra", "Choose a backup that ReadEra saved.") { onBringOver(Migration.App.ReadEra) }
+            ActionRow("From Moon+ Reader", "Choose a backup that Moon+ Reader saved.") { onBringOver(Migration.App.Moon) }
+        }
+        SectionTitle("Sync")
+        val sync = model.sync
+        if (sync.folder == null) {
+            ActionRow("Sync with your other devices", SYNC_NOTE, onClick = onChooseSync)
+        } else {
+            val detail = sync.status ?: sync.syncedAt.takeIf { it > 0 }?.let { "Synced ${syncTime(it)}" }
+                ?: "Reading places and notes stay the same on each device"
+            Removable(sync.folderName, detail, "Stop syncing", sync::stop)
+            ActionRow("Sync now", onClick = sync::now)
+        }
     }
 }
+
+/** "at 15:03" today, else the day too. */
+private fun syncTime(millis: Long): String {
+    val time = java.time.Instant.ofEpochMilli(millis).atZone(java.time.ZoneId.systemDefault())
+    val clock = java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT).format(time)
+    return if (time.toLocalDate() == java.time.LocalDate.now()) "at $clock"
+    else "on ${java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM).format(time)}"
+}
+
+private const val SYNC_NOTE =
+    "Choose a folder that an app such as Syncthing keeps the same on each device. Recto keeps one small file there and never goes online itself."
 
 /** Order, format and collections. */
 @Composable

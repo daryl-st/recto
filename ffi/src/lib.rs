@@ -4,7 +4,7 @@ use recto_core as core;
 use std::fs::File;
 use std::io::BufReader;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 uniffi::setup_scaffolding!();
 
@@ -714,6 +714,12 @@ pub struct Annotation {
     pub section: String,
     pub progress: f32,
     pub created_at: i64,
+    /// The same on every device it is synced to. Given by the store.
+    #[uniffi(default = "")]
+    pub uid: String,
+    /// Set by the store.
+    #[uniffi(default = 0)]
+    pub changed_at: i64,
 }
 
 impl From<core::Annotation> for Annotation {
@@ -731,6 +737,8 @@ impl From<core::Annotation> for Annotation {
             section: a.section,
             progress: a.progress,
             created_at: a.created_at,
+            uid: a.uid,
+            changed_at: a.changed_at,
         }
     }
 }
@@ -751,6 +759,8 @@ impl From<Annotation> for core::Annotation {
             section: a.section,
             progress: a.progress,
             created_at: a.created_at,
+            uid: a.uid,
+            changed_at: a.changed_at,
         }
     }
 }
@@ -961,6 +971,29 @@ impl Store {
         Ok(days.into_iter().map(|d| ReadingDay { day: d.day, seconds: d.seconds }).collect())
     }
 
+    /// This device's sync file. `device` is its id, `name` what people call it.
+    pub fn sync_file(&self, device: String, name: String, now: i64) -> Result<String, BookError> {
+        Ok(self.lock().sync_file(&device, &name, now)?)
+    }
+
+    /// Takes in another device's sync file. What changed last wins.
+    pub fn merge_sync(&self, file: String) -> Result<Merged, BookError> {
+        let merged = self.lock().merge_sync(&file)?;
+        Ok(Merged { books: merged.books, annotations: merged.annotations })
+    }
+
+    /// The book in the library that another app's book number `index` is.
+    pub fn find_foreign(&self, foreign: &Foreign, index: u32) -> Result<Option<i64>, BookError> {
+        let Some(book) = foreign.books.get(index as usize) else { return Ok(None) };
+        Ok(self.lock().find_foreign(book)?)
+    }
+
+    /// Adds what was placed in a book. Running it twice adds nothing more.
+    pub fn import(&self, book: i64, placement: &Placement) -> Result<Imported, BookError> {
+        let imported = self.lock().import(book, &placement.placed, placement.read_at, placement.finished)?;
+        Ok(Imported { annotations: imported.annotations, moved: imported.moved, missed: placement.placed.missed })
+    }
+
     /// How this book should look. Empty means like every other book.
     pub fn style(&self, book: i64) -> Result<String, BookError> {
         Ok(self.lock().style(book)?)
@@ -1015,4 +1048,89 @@ pub struct Restored {
     pub books: u32,
     /// Empty if the backup had none.
     pub settings: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct Merged {
+    pub books: u32,
+    pub annotations: u32,
+}
+
+/// One of KOReader's settings files, and when it was written.
+#[derive(uniffi::Record)]
+pub struct SidecarFile {
+    pub text: String,
+    pub modified: i64,
+}
+
+/// What another reading app knows: books, places and annotations.
+#[derive(uniffi::Object)]
+pub struct Foreign {
+    app: &'static str,
+    books: Vec<core::ForeignBook>,
+}
+
+#[uniffi::export]
+impl Foreign {
+    /// KOReader's settings files; ones that cannot be read are left out.
+    /// `offset` is how far local time is ahead of UTC, in milliseconds.
+    #[uniffi::constructor]
+    pub fn koreader(files: Vec<SidecarFile>, offset: i64) -> Self {
+        let books = files.iter().filter_map(|f| core::read_koreader(&f.text, f.modified, offset).ok()).collect();
+        Self { app: "koreader", books }
+    }
+
+    /// A ReadEra backup. Takes ownership of `fd` and closes it.
+    #[uniffi::constructor]
+    pub fn readera(fd: i32) -> Result<Self, BookError> {
+        let books = core::read_readera(BufReader::new(take(fd)?))?;
+        Ok(Self { app: "readera", books })
+    }
+
+    /// A Moon+ Reader backup. Takes ownership of `fd` and closes it.
+    /// `scratch` is a file it may use meanwhile.
+    #[uniffi::constructor]
+    pub fn moon(fd: i32, scratch: String) -> Result<Self, BookError> {
+        let books = core::read_moon(BufReader::new(take(fd)?), std::path::Path::new(&scratch))?;
+        Ok(Self { app: "moon", books })
+    }
+
+    pub fn count(&self) -> u32 {
+        self.books.len() as u32
+    }
+
+    /// The title, or else the file name.
+    pub fn title(&self, index: u32) -> String {
+        self.books.get(index as usize).map_or_else(String::new, |b| {
+            if b.title.is_empty() { b.file_name.clone() } else { b.title.clone() }
+        })
+    }
+
+    /// Whether it has anything worth bringing over.
+    pub fn has_anything(&self, index: u32) -> bool {
+        self.books.get(index as usize).is_some_and(|b| b.place.is_some() || !b.marks.is_empty() || b.finished.is_some())
+    }
+
+    /// Finds book number `index`'s places and annotations in Recto's text.
+    pub fn place(&self, index: u32, book: &Book) -> Arc<Placement> {
+        let Some(foreign) = self.books.get(index as usize) else { return Arc::new(Placement::default()) };
+        let placed = core::place(&mut book.lock(), self.app, foreign);
+        Arc::new(Placement { placed, read_at: foreign.read_at, finished: foreign.finished })
+    }
+}
+
+/// Another app's places and annotations, found in one book.
+#[derive(uniffi::Object, Default)]
+pub struct Placement {
+    placed: core::Placed,
+    read_at: i64,
+    finished: Option<bool>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Imported {
+    pub annotations: u32,
+    pub moved: bool,
+    /// Highlights whose text could not be found.
+    pub missed: u32,
 }

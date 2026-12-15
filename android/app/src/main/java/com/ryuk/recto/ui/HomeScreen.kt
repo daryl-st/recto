@@ -38,6 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ryuk.recto.core.ShelfBook
+import com.ryuk.recto.data.Migration
 import com.ryuk.recto.data.Show
 import com.ryuk.recto.data.Sort
 import java.time.LocalDate
@@ -141,12 +143,41 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
     val close = { sheet = null }
     val backUp = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(model::backUp) }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::restore) }
+    var backupOf by rememberSaveable { mutableStateOf<Migration.App?>(null) }
+    val foreignBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val app = backupOf
+        if (uri != null && app != null) model.bringOver(app, uri)
+    }
+    val foreignFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        tree?.let { model.bringOver(Migration.App.KOReader, it) }
+    }
+    val syncFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree -> tree?.let(model.sync::choose) }
+    // KOReader's notes were not in the library's folders, so ask where they are.
+    LaunchedEffect(model.askForFolder) {
+        if (model.askForFolder == null) return@LaunchedEffect
+        model.askForFolder = null
+        model.message = Message("Choose the folder with your books, or KOReader's own folder.")
+        foreignFolder.launch(null)
+    }
     when (val open = sheet) {
         HomeSheet.Add -> AddSheet(
             model, { close(); onPickFile() }, { close(); onPickFolder() },
             { close(); backUp.launch("Recto backup ${LocalDate.now()}.json") },
             // File managers disagree about what kind of file this is.
-            { close(); restore.launch(arrayOf("application/json", "text/*", "application/octet-stream")) }, close,
+            { close(); restore.launch(arrayOf("application/json", "text/*", "application/octet-stream")) },
+            { app ->
+                // The sheet would hide what came of it.
+                close()
+                if (app == Migration.App.KOReader) {
+                    if (model.library.folders.isEmpty()) foreignFolder.launch(null) else model.bringOver(app, null)
+                } else {
+                    backupOf = app
+                    // Their backups have endings of their own that no file manager knows.
+                    foreignBackup.launch(arrayOf("*/*"))
+                }
+            },
+            { close(); syncFolder.launch(null) },
+            close,
         )
         HomeSheet.Arrange -> ArrangeSheet(model, close)
         is HomeSheet.About -> {

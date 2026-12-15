@@ -1,5 +1,6 @@
 //! Bookmarks, highlights and notes, and how they leave the app again.
 
+use crate::store::{NEW_UID, NOW};
 use crate::{Book, NORMALIZER_VERSION, Result, Store};
 use rusqlite::{Row, params};
 use std::collections::BTreeMap;
@@ -27,6 +28,11 @@ pub struct Annotation {
     pub progress: f32,
     /// Milliseconds since 1970.
     pub created_at: i64,
+    /// The same everywhere the annotation is synced to. Empty until it is
+    /// saved, and then given by the store.
+    pub uid: String,
+    /// When it last changed, in milliseconds since 1970. Set by the store.
+    pub changed_at: i64,
 }
 
 impl Annotation {
@@ -44,8 +50,8 @@ pub struct MarkedBook {
     pub annotations: Vec<Annotation>,
 }
 
-const COLUMNS: &str =
-    "a.id, a.book_id, a.chapter, a.start, a.end, a.quote, a.normalizer, a.color, a.note, a.section, a.progress, a.created_at";
+const COLUMNS: &str = "a.id, a.book_id, a.chapter, a.start, a.end, a.quote, a.normalizer, a.color, a.note, a.section,
+    a.progress, a.created_at, a.uid, a.changed_at";
 
 fn read(r: &Row) -> rusqlite::Result<Annotation> {
     Ok(Annotation {
@@ -61,6 +67,8 @@ fn read(r: &Row) -> rusqlite::Result<Annotation> {
         section: r.get(9)?,
         progress: r.get(10)?,
         created_at: r.get(11)?,
+        uid: r.get::<_, Option<String>>(12)?.unwrap_or_default(),
+        changed_at: r.get(13)?,
     })
 }
 
@@ -97,23 +105,34 @@ impl Store {
         let id = (a.id != 0).then_some(a.id);
         Ok(self
             .db
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "INSERT INTO annotations
-                 (id, book_id, chapter, start, end, quote, normalizer, color, note, section, progress, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 (id, book_id, chapter, start, end, quote, normalizer, color, note, section, progress, created_at, uid, changed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, coalesce(nullif(?13, ''), {NEW_UID}), {NOW})
                  ON CONFLICT (id) DO UPDATE SET chapter = ?3, start = ?4, end = ?5, quote = ?6, normalizer = ?7,
-                 color = ?8, note = ?9, section = ?10, progress = ?11 RETURNING id",
-            )?
+                 color = ?8, note = ?9, section = ?10, progress = ?11,
+                 changed_at = iif(color = ?8 AND note = ?9 AND quote = ?6, changed_at, {NOW}) RETURNING id"
+            ))?
             .query_row(
                 params![
                     id, a.book, a.chapter, a.start, a.end, a.quote, a.normalizer, a.color, a.note, a.section, a.progress,
-                    a.created_at
+                    a.created_at, a.uid
                 ],
                 |r| r.get(0),
             )?)
     }
 
+    /// Removes it, and remembers that it was, so that syncing removes it
+    /// everywhere else too.
     pub fn remove_annotation(&self, id: i64) -> Result<()> {
+        self.db.execute(
+            &format!(
+                "INSERT OR REPLACE INTO removed (uid, fingerprint, removed_at)
+                 SELECT a.uid, b.fingerprint, {NOW} FROM annotations a JOIN books b ON b.id = a.book_id
+                 WHERE a.id = ?1 AND a.uid IS NOT NULL AND b.fingerprint IS NOT NULL"
+            ),
+            [id],
+        )?;
         self.db.execute("DELETE FROM annotations WHERE id = ?1", [id])?;
         Ok(())
     }
@@ -242,7 +261,10 @@ mod tests {
         assert_eq!(changed.iter().map(|a| a.id).collect::<Vec<_>>(), [early, late]);
         changed[1].note = "A thought".into();
         assert_eq!(store.save_annotation(&changed[1]).unwrap(), late);
-        assert_eq!(store.annotations(book).unwrap(), changed);
+        let saved = store.annotations(book).unwrap();
+        assert!(saved[1].changed_at >= changed[1].changed_at);
+        changed[1].changed_at = saved[1].changed_at;
+        assert_eq!(saved, changed);
         // Losing the file does not lose the notes.
         store.forget(book).unwrap();
         store.drop_lost().unwrap();

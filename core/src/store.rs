@@ -11,6 +11,10 @@ use std::io::{Read, Seek, SeekFrom};
 
 /// Reading this far counts as finished. The last page reads as 1.
 const FINISHED: f32 = 0.995;
+/// The present moment in milliseconds since 1970, in SQL.
+pub(crate) const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
+/// A new random id of 32 hexadecimal digits, in SQL.
+pub(crate) const NEW_UID: &str = "lower(hex(randomblob(16)))";
 
 /// A place in a book that survives any change of layout.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -208,6 +212,21 @@ const MIGRATIONS: &[&str] = &["
         seconds     INTEGER NOT NULL,
         PRIMARY KEY (book_id, day)
     ) WITHOUT ROWID;
+", "
+    -- For syncing: every annotation has an id of its own and the moment it
+    -- last changed, and a removed one leaves its id behind.
+    ALTER TABLE annotations ADD COLUMN uid TEXT;
+    ALTER TABLE annotations ADD COLUMN changed_at INTEGER NOT NULL DEFAULT 0;
+    UPDATE annotations SET uid = lower(hex(randomblob(16))), changed_at = created_at;
+    CREATE UNIQUE INDEX annotations_uid ON annotations (uid);
+    CREATE TABLE removed (
+        uid         TEXT PRIMARY KEY,
+        fingerprint TEXT NOT NULL,
+        removed_at  INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX removed_fingerprint ON removed (fingerprint);
+    -- When finished last changed.
+    ALTER TABLE books ADD COLUMN finished_at INTEGER NOT NULL DEFAULT 0;
 "];
 
 impl Store {
@@ -295,7 +314,9 @@ impl Store {
         self.db
             .prepare_cached(
                 "UPDATE books SET chapter = ?2, offset = ?3, quote = ?4, normalizer = ?5, progress = ?6, moved_at = ?7,
-                 finished = CASE WHEN ?6 >= ?8 THEN 1 WHEN ?6 < 0.05 THEN 0 ELSE finished END WHERE id = ?1",
+                 finished = CASE WHEN ?6 >= ?8 THEN 1 WHEN ?6 < 0.05 THEN 0 ELSE finished END,
+                 finished_at = iif((CASE WHEN ?6 >= ?8 THEN 1 WHEN ?6 < 0.05 THEN 0 ELSE finished END) <> finished, ?7, finished_at)
+                 WHERE id = ?1",
             )?
             .execute(params![
                 id, position.chapter, position.offset, position.quote, position.normalizer, progress, now, FINISHED
@@ -304,7 +325,10 @@ impl Store {
     }
 
     pub fn set_finished(&self, id: i64, finished: bool) -> Result<()> {
-        self.db.execute("UPDATE books SET finished = ?2 WHERE id = ?1", params![id, finished])?;
+        self.db.execute(
+            &format!("UPDATE books SET finished = ?2, finished_at = {NOW} WHERE id = ?1 AND finished <> ?2"),
+            params![id, finished],
+        )?;
         Ok(())
     }
 
@@ -557,6 +581,7 @@ fn clean_up(tx: &Transaction) -> Result<Vec<i64>> {
         .prepare(
             "DELETE FROM books WHERE opened_at = 0 AND NOT finished
              AND NOT EXISTS (SELECT 1 FROM files WHERE book_id = books.id)
+             AND NOT EXISTS (SELECT 1 FROM annotations WHERE book_id = books.id)
              AND NOT EXISTS (SELECT 1 FROM collection_books WHERE book_id = books.id) RETURNING id",
         )?
         .query_map([], |r| r.get(0))?

@@ -4,7 +4,7 @@ Draft v0.2. App name: Recto. Written December 9, 2026; amended December 12, 2026
 
 ## 1. Purpose of this document
 
-This document defines what we are building, why it should win users from the incumbent reading apps, how it is put together, and in what order we build it so that complexity never outruns the value delivered. It is deliberately opinionated, but every major fork in the road is marked as a numbered decision (D1, D2, and so on) in Section 11. All but D9 are now decided. Reopening one gets a conversation first, and this document is updated afterwards.
+This document defines what we are building, why it should win users from the incumbent reading apps, how it is put together, and in what order we build it so that complexity never outruns the value delivered. It is deliberately opinionated, but every major fork in the road is marked as a numbered decision (D1, D2, and so on) in Section 11. All of them are now decided. Reopening one gets a conversation first, and this document is updated afterwards.
 
 ## 2. Product vision
 
@@ -185,7 +185,7 @@ New formats never change the document model. New features never add a setting wi
 
 ## 11. Open decisions for discussion
 
-D1 to D8, D10, and D11 are decided; D9 remains open. Each open item lists the question, why it matters, and a current lean.
+All decisions are made. Each item lists the question and the decision.
 
 **D1. Platform scope. Decided: Android first.** Desktop follows later as a separate UI shell on the same Rust core, which stays platform-neutral so other shells remain possible.
 
@@ -203,7 +203,7 @@ D1 to D8, D10, and D11 are decided; D9 remains open. Each open item lists the qu
 
 **D8. Tokenization for search. Decided: English and similar space-delimited languages first.** The default FTS5 tokenizer with diacritic folding, prefix indexes for search-as-you-type, and no stemming in the first release. Tokenization sits behind an interface, and each index records its tokenizer version, so adding CJK support later (bigram splitting) means a background re-index, not a redesign.
 
-**D9. Data portability and sync format.** What is the canonical on-disk format for annotations and positions, and how does sync work without a server? Lean: sidecar files plus the database export, synchronized by whatever file-sync tool the user already runs.
+**D9. Data portability and sync format. Decided: one file per device in a synced folder.** The reader picks a folder that a file-sync tool they already run keeps the same on each device. Each device writes only its own file, holding all it knows, and reads everyone else's, so the sync tool never sees one file changed in two places. Every annotation has an id of its own and the moment it last changed, removed ones leave their id behind, and what changed last wins. The format is the backup format with these additions, documented in `docs/sync.md`. Sidecar files next to each book were considered and left out: they need write access to book folders and can conflict.
 
 **D10. What "free" means for sustainability. Decided: free to use is a promise.** The app stays fully free and unrestricted, with no ads. How the project sustains itself is revisited after the beta.
 
@@ -232,3 +232,5 @@ D1 to D8, D10, and D11 are decided. Stage 0 starts with the Compose spike and th
 **December 14, 2026.** Stage 5 comes with one English dictionary inside the app, instead of dictionaries the reader installs. It is Open English WordNet 2026+ (CC BY 4.0) in a compact format of our own, with short explanations added for the small words and contractions it leaves out. It adds 7.5 MB. Installing StarDict files and other languages are postponed. Books that say they are in another language offer no lookup.
 
 **December 14, 2026.** The app ID is now `com.ryuk.recto`, like the other apps by the same author. Nothing had been published under the old one. Copies for testing are called "Recto test" on the home screen.
+
+**December 15, 2026.** Stage 7 started. D9 decided: syncing uses one file per device in a folder that another app keeps the same everywhere (`docs/sync.md`); the user chose this over sidecar files next to the books. Annotations now carry an id and a change time, and removals are remembered. Importers read KOReader's `.sdr` folders and the backups of ReadEra and Moon+ Reader; another app's places are found again by the text of each highlight, with its chapter and share of the book only choosing between matches.

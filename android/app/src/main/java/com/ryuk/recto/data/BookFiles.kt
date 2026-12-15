@@ -4,8 +4,10 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.ryuk.recto.core.Book
+import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.InputStream
 
 /** Opens books wherever they are. */
 class BookFiles(private val context: Context, private val library: Library) {
@@ -32,4 +34,16 @@ class BookFiles(private val context: Context, private val library: Library) {
         } ?: throw FileNotFoundException()
         return Book.open(file.detachFd(), name ?: "Untitled")
     }
+}
+
+/** Like readNBytes, which Android only has from version 13. */
+fun InputStream.readAtMost(limit: Int): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (out.size() < limit) {
+        val count = read(buffer, 0, minOf(buffer.size, limit - out.size()))
+        if (count < 0) break
+        out.write(buffer, 0, count)
+    }
+    return out.toByteArray()
 }

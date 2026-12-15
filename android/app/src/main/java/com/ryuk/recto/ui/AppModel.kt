@@ -28,19 +28,20 @@ import com.ryuk.recto.data.BookFiles
 import com.ryuk.recto.data.Covers
 import com.ryuk.recto.data.Library
 import com.ryuk.recto.data.Lookup
+import com.ryuk.recto.data.Migration
 import com.ryuk.recto.data.ReadingClock
 import com.ryuk.recto.data.Scanner
 import com.ryuk.recto.data.Search
+import com.ryuk.recto.data.readAtMost
 import com.ryuk.recto.data.Settings
 import com.ryuk.recto.data.Shelf
+import com.ryuk.recto.data.Sync
 import com.ryuk.recto.data.ShelfView
 import com.ryuk.recto.layout.PageFormat
 import com.ryuk.recto.speech.ReadAloud
 import com.ryuk.recto.speech.Silence
-import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStream
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +65,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val files = BookFiles(application, library)
     private val search = Search(application, library, files, scanner.paused, viewModelScope)
     private val arranger = Arranger()
+    val migration = Migration(application, library, files)
+    val sync = Sync(application, library, viewModelScope).also {
+        it.onChanged = { if (page == HomePage.Notebook && !isReading) readNotebook() }
+    }
+
+    /** Set when an app's files were not where Recto looked, so someone should choose the folder. */
+    var askForFolder by mutableStateOf<Migration.App?>(null)
 
     val lookup = Lookup(application)
     /** While a voice is reading, the volume keys are for its volume. */
@@ -120,6 +128,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             scanner.onFinished = search::catchUp
             scanner.scanIfStale()
             search.catchUp()
+            sync.now()
+        }
+    }
+
+    /**
+     * Brings over what another app knows. For KOReader, [from] is a folder,
+     * or null to look in the library's folders first.
+     */
+    fun bringOver(app: Migration.App, from: Uri?) {
+        if (migration.isRunning) return
+        viewModelScope.launch {
+            val outcome = withContext(NonCancellable) {
+                if (app == Migration.App.KOReader) migration.fromKOReader(from) else migration.fromBackup(app, from ?: return@withContext null)
+            } ?: return@launch
+            if (outcome.foundNothing && app == Migration.App.KOReader && from == null) {
+                askForFolder = app
+                return@launch
+            }
+            message = Message(outcome.text)
+            if (page == HomePage.Notebook) readNotebook()
+            sync.write()
         }
     }
 
@@ -131,12 +160,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun onLeave() {
         keys.isVisible = false
         clock.pause()
+        sync.write()
     }
 
     fun onReturn() {
         clock.resume()
         keys.isVisible = true
-        if (shelf != null) scanner.scanIfStale()
+        if (shelf != null) {
+            scanner.scanIfStale()
+            sync.now()
+        }
     }
 
     /** Takes a book that was picked by hand off the shelf. */
@@ -241,6 +274,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             // The shelf must be right in its first frame, not a moment later.
             library.settle()
             library.books?.let { shelf = arranger.arrange(it, library.collections, view) }
+            sync.write()
         }
         isReading = false
     }
@@ -314,6 +348,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 }
                 val restored = withContext(NonCancellable) { library.use { it.restore(text) } }
                 settings.restore(restored.settings)
+                sync.write()
                 view = view.copy(sort = settings.sort)
                 library.refresh()
                 val known = library.books.orEmpty().isNotEmpty()
@@ -399,15 +434,3 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
 /** As large as the core accepts. */
 private const val MAX_BACKUP = 64 shl 20
-
-/** Like readNBytes, which Android only has from version 13. */
-private fun InputStream.readAtMost(limit: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    val buffer = ByteArray(64 * 1024)
-    while (out.size() < limit) {
-        val count = read(buffer, 0, minOf(buffer.size, limit - out.size()))
-        if (count < 0) break
-        out.write(buffer, 0, count)
-    }
-    return out.toByteArray()
-}

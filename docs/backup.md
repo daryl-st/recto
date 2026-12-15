@@ -24,8 +24,10 @@ Each book:
 | `style` | How this book looks if not like the others, or empty |
 | `collections` | Names of collections |
 | `reading` | `day`, counted from 1970 where the reader was, and `seconds` |
-| `annotations` | `chapter`, `start`, `end`, `quote`, `normalizer`, `color`, `note`, `section`, `progress`, `created` |
+| `annotations` | `id`, `chapter`, `start`, `end`, `quote`, `normalizer`, `color`, `note`, `section`, `progress`, `created`, `changed` |
 
 An annotation with the same `start` and `end` is a bookmark. Offsets count UTF-16 code units in the text of the chapter as Recto reads it; `normalizer` is the version of those reading rules. The quote finds the place again if either the file or the rules changed.
 
-Restoring adds to the library and deletes nothing. Books are recognized by their fingerprint, so it does not matter whether their files are found before or after. If a book was read in both places, the later reading place wins.
+An annotation's `id` is the same wherever it is synced to (`docs/sync.md`); `changed` is when it last changed. Backups made before December 15, 2026 have neither.
+
+Restoring adds to the library and deletes nothing. Books are recognized by their fingerprint, so it does not matter whether their files are found before or after. If a book was read in both places, the later reading place wins. An annotation that is already there, by its id or by its text and the moment it was made, is not added again.

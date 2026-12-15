@@ -11,6 +11,7 @@ mod error;
 mod fb2;
 mod flow;
 mod font;
+mod import;
 mod markdown;
 mod mobi;
 mod model;
@@ -21,6 +22,7 @@ mod path;
 mod scan;
 mod search;
 mod store;
+mod sync;
 mod text;
 mod txt;
 mod xml;
@@ -31,11 +33,13 @@ pub use annotations::{Annotation, MarkedBook, markdown, relocate_annotations};
 pub use backup::{ReadingDay, Restored};
 pub use error::{Error, Result};
 pub use font::{FontInfo, font_info};
+pub use import::{ForeignBook, ForeignMark, Hint, Imported, Placed, place, read_koreader, read_moon, read_readera};
 pub use model::*;
 pub use pages::*;
 pub use scan::{FormatName, Scan, scan};
 pub use search::{Hit, Index, Query, SearchText, index_words};
 pub use store::*;
+pub use sync::Merged;
 
 /// Bump whenever normalized chapter text can change for an unchanged file.
 /// Saved locators carry this so they can be re-anchored by their quote.

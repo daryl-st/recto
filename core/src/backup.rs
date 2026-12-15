@@ -5,11 +5,12 @@
 //! or after their files are found. Restoring adds to what is there: the later
 //! reading place wins and nothing is deleted.
 
+use crate::store::NEW_UID;
 use crate::{Error, Result, Store};
 use rusqlite::{OptionalExtension, params};
 
 /// Far more than a lifetime of notes.
-const MAX_SIZE: usize = 64 << 20;
+pub(crate) const MAX_SIZE: usize = 64 << 20;
 const VERSION: i64 = 1;
 
 /// Seconds read on one day, counted in days since 1970 where the reader is.
@@ -45,7 +46,8 @@ impl Store {
                         FROM reading WHERE book_id = b.id)),
                     'annotations', json((SELECT json_group_array(json_object(
                         'chapter', chapter, 'start', start, 'end', end, 'quote', quote, 'normalizer', normalizer,
-                        'color', color, 'note', note, 'section', section, 'progress', progress, 'created', created_at))
+                        'color', color, 'note', note, 'section', section, 'progress', progress, 'created', created_at,
+                        'id', uid, 'changed', changed_at))
                         FROM annotations WHERE book_id = b.id))))
                 FROM books b WHERE fingerprint IS NOT NULL AND (opened_at > 0 OR finished OR style <> ''
                     OR EXISTS (SELECT 1 FROM annotations WHERE book_id = b.id)
@@ -149,21 +151,21 @@ impl Store {
 
 /// The file may hold anything, so every value is forced into the range that
 /// the rest of the app relies on.
-fn whole(json: &str, key: &str, max: i64) -> String {
+pub(crate) fn whole(json: &str, key: &str, max: i64) -> String {
     format!("max(0, min({max}, CAST(coalesce(json_extract({json}, '$.{key}'), 0) AS INTEGER)))")
 }
 
-fn share(json: &str, key: &str) -> String {
+pub(crate) fn share(json: &str, key: &str) -> String {
     format!("max(0.0, min(1.0, CAST(coalesce(json_extract({json}, '$.{key}'), 0) AS REAL)))")
 }
 
-fn text(json: &str, key: &str) -> String {
+pub(crate) fn text(json: &str, key: &str) -> String {
     format!("CAST(coalesce(json_extract({json}, '$.{key}'), '') AS TEXT)")
 }
 
-const PLACE: i64 = u32::MAX as i64;
+pub(crate) const PLACE: i64 = u32::MAX as i64;
 /// The year 5138, in milliseconds.
-const TIME: i64 = 100_000_000_000_000;
+pub(crate) const TIME: i64 = 100_000_000_000_000;
 
 fn add_book() -> String {
     let number = |key, max| whole("?1", key, max);
@@ -207,15 +209,18 @@ fn add_book() -> String {
 }
 
 /// The same annotation may have moved within the book since the backup, but
-/// keeps its text and the moment it was made.
+/// keeps its id, or else its text and the moment it was made.
 fn add_annotations() -> String {
     let number = |key, max| whole("j.value", key, max);
     let words = |key| text("j.value", key);
     format!(
-        "INSERT INTO annotations (book_id, chapter, start, end, quote, normalizer, color, note, section, progress, created_at)
-         SELECT ?2, {chapter}, {start}, max({start}, {end}), {quote}, {normalizer}, {color}, {note}, {section}, {progress}, {created}
+        "INSERT OR IGNORE INTO annotations
+            (book_id, chapter, start, end, quote, normalizer, color, note, section, progress, created_at, uid, changed_at)
+         SELECT ?2, {chapter}, {start}, max({start}, {end}), {quote}, {normalizer}, {color}, {note}, {section}, {progress},
+            {created}, coalesce(nullif({uid}, ''), {NEW_UID}), max({created}, {changed})
          FROM json_each(?1, '$.annotations') j WHERE j.type = 'object' AND NOT EXISTS
-            (SELECT 1 FROM annotations a WHERE a.book_id = ?2 AND a.created_at = {created} AND a.quote = {quote})",
+            (SELECT 1 FROM annotations a WHERE a.book_id = ?2 AND a.created_at = {created} AND a.quote = {quote})
+            AND NOT EXISTS (SELECT 1 FROM removed r WHERE r.uid = {uid})",
         chapter = number("chapter", PLACE),
         start = number("start", PLACE),
         end = number("end", PLACE),
@@ -226,7 +231,16 @@ fn add_annotations() -> String {
         section = words("section"),
         progress = share("j.value", "progress"),
         created = number("created", TIME),
+        uid = uid("j.value"),
+        changed = number("changed", TIME),
     )
+}
+
+/// An id from a file: only hexadecimal digits and dashes are kept, so a
+/// strange value cannot collide with a real one by accident.
+pub(crate) fn uid(json: &str) -> String {
+    let raw = text(json, "id");
+    format!("iif(length({raw}) BETWEEN 8 AND 64 AND NOT {raw} GLOB '*[^0-9a-f-]*', {raw}, '')")
 }
 
 #[cfg(test)]

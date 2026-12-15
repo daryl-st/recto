@@ -27,10 +27,11 @@ New settings: "Justify text", "Keep the screen turned this way" and "Cut off whi
 
 | | Budget | Measured |
 |---|---|---|
-| Cold start to library | 300 ms | 151 ms |
+| Cold start to library | 300 ms | 166 ms (median of seven) |
+| Tap to first page, opened before | 150 ms | 31 ms |
 | Opening a book directly, the user's own Recto | 400 ms | 216 ms |
 | Memory, book opened directly | 150 MB | 83 to 85 MB, 98 MB for a CBR |
-| Memory, after the library was shown | 150 MB | 136 to 142 MB, steady over five reopenings |
+| Memory, after the library was shown | 150 MB | 136 to 142 MB, steady over five reopenings; 140 MB in the rerun |
 | Scrolling by itself | no dropped frames | 413 frames, none late, 6 ms at the 99th percentile |
 | Voice ready to read | none | 862 ms |
 | Real CBR | 400 ms first page | 165 ms; later pages 49 to 66 ms |
@@ -47,9 +48,12 @@ Memory after the library was shown is higher because covers are kept (at most 16
 
 Of the native part (9.8 MB), MuPDF and its C libraries are about 5.2 MB. The dictionary is 7.5 MB. Building MuPDF for size would save about 0.5 MB, so it stays as it is, with the names in the dictionary and the CJK tables (decided December 15).
 
+## Tried on the phone
+
+All 66 instrumented tests pass. On the phone: pages left in a chapter, sharing, the sleep timer, text with a ragged edge, the screen turn lock, white edges cut off a PDF (selecting and zooming line up), two comic pages sideways (turning and zooming), and reading aloud in a PDF and in scroll mode, for both EPUB and PDF.
+
 ## Not done yet
 
-- Reading aloud in scroll mode and in a PDF, on the phone
-- The new additions of December 15, on the phone
-- A full rerun of the budgets with `tools/measure.sh`
+- In a PDF the voice also reads the running head at the top of each page
+- The sleep timer was seen counting, not running out
 - Measurements on a low-end phone

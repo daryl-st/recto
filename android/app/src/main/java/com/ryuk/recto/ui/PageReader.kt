@@ -516,7 +516,9 @@ fun PageReader.shown(page: Int, width: Int): Piece {
  */
 fun edges(pixels: IntArray, width: Int, height: Int): RectF {
     if (width < 8 || height < 8 || pixels.size < width * height) return PageReader.WHOLE
-    val corners = listOf(pixels[0], pixels[width - 1], pixels[(height - 1) * width], pixels[height * width - 1])
+    // Just inside the corners, as a line may run along the very edge.
+    fun at(x: Int, y: Int) = pixels[y * width + x]
+    val corners = listOf(at(2, 2), at(width - 3, 2), at(2, height - 3), at(width - 3, height - 3))
     val paper = corners.groupingBy { it }.eachCount().maxBy { it.value }.key
     fun differs(color: Int): Boolean {
         val d = maxOf(

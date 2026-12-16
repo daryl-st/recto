@@ -1,3 +1,5 @@
+import java.io.InputStream
+import java.util.Properties
 import org.gradle.process.ExecOperations
 import javax.inject.Inject
 
@@ -7,6 +9,11 @@ plugins {
 }
 
 val ndk = "28.2.13676358"
+
+// The release key lives outside the repository; -PreleaseKey=<file> points elsewhere.
+val releaseKey = Properties()
+val releaseKeyFile = File(providers.gradleProperty("releaseKey").getOrElse(System.getProperty("user.home") + "/.config/recto/release.properties"))
+if (releaseKeyFile.isFile) releaseKeyFile.inputStream().use<InputStream, Unit> { releaseKey.load(it) }
 
 /** Builds the Rust library for the phone, and Kotlin bindings from a host build. */
 abstract class BuildCore @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
@@ -72,9 +79,28 @@ android {
         manifestPlaceholders["label"] = "Recto"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.9.0-beta.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (releaseKey.isNotEmpty()) create("release") {
+            storeFile = file(releaseKey.getProperty("storeFile"))
+            storePassword = releaseKey.getProperty("storePassword")
+            keyAlias = releaseKey.getProperty("keyAlias")
+            keyPassword = releaseKey.getProperty("keyPassword")
+        }
+    }
+
+    // One APK for each kind of processor, and one that holds both, for handing out by hand.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = true
+        }
     }
 
     buildTypes {
@@ -85,6 +111,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.findByName("release")
         }
         // Release code signed with the debug key, for measuring on a phone.
         create("benchmark") {
@@ -95,6 +122,8 @@ android {
             if (copy != null) {
                 applicationIdSuffix = ".$copy"
                 manifestPlaceholders["label"] = "Recto $copy"
+                // -Pinspect lets adb run-as into the copy, to look at or seed its library. Not for measuring.
+                if (providers.gradleProperty("inspect").isPresent) isDebuggable = true
             }
             matchingFallbacks += "release"
         }
@@ -112,6 +141,11 @@ android {
     androidResources {
         // Already compressed, in parts that are read in place.
         noCompress += "dict"
+    }
+
+    lint {
+        // Recto does not handle locale changes itself, so Android remakes the screen and the locale is read again.
+        disable += "NonObservableLocale"
     }
 
     packaging {

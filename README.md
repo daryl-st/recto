@@ -49,6 +49,8 @@ cd android && ./gradlew :app:assembleDebug # the app; builds the Rust core too
 
 Android 10 (API 29) or later is required.
 
+`./gradlew :app:assembleRelease` makes the APKs that are handed out: one for 64-bit ARM phones (nearly all), one for x86_64, and a universal one that holds both, in `android/app/build/outputs/apk/release/`. They are signed with the key named in `~/.config/recto/release.properties` (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`), or in the file given with `-PreleaseKey=<file>`. Without one, the APKs come out unsigned. Every update must be signed with the same key, or Android will not install it over the last one.
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).

@@ -86,12 +86,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val keys: PageKeys = PageKeys { settings.volumeKeys && !aloud.narrator.isPlaying }
     val aloud: ReadAloud = ReadAloud(application, viewModelScope, settings, keys::slide, ::onSilence)
     private val clock = ReadingClock(SystemClock::elapsedRealtime, library::addReading)
+    val bedtime = Bedtime(viewModelScope, setVolume = { aloud.volume = it }) { aloud.pause() }
 
     /** Kept here, so the results are still there after looking into a book. */
     val finder = LibraryFinder(library, search, viewModelScope)
 
     /** What covers the shelf, if anything. */
     var page by mutableStateOf(HomePage.Shelf)
+
+    /** A look back fills the screen, so the dock steps aside. */
+    var isReviewing by mutableStateOf(false)
+
+    /** The top of the Reading page as last loaded, shown at once on coming back while it is loaded again. */
+    var lastReading: ReadingTop? = null
 
     /** Null until it was read. */
     var notebook by mutableStateOf<List<MarkedBook>?>(null)
@@ -333,13 +340,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         counting = viewModelScope.launch {
             var from = reader.readingFrom
             for ((place, at) in channel) {
-                val words = if (place == NOWHERE || from == NOWHERE) -1 else try {
+                val moved = if (place == NOWHERE || from == NOWHERE) null else try {
                     count.between(from, place)
                 } catch (e: BookException) {
-                    -1
+                    null
                 }
                 from = place
-                clock.moved(words, at)
+                clock.moved(moved?.words ?: -1, at, moved?.unspaced ?: 0)
             }
         }
     }
@@ -352,6 +359,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         counting = null
         clock.stop()
         aloud.stop()
+        bedtime.stop()
         settings.leave()
         bookFinder?.close()
         bookFinder = null
@@ -386,6 +394,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         library.use { it.period(from, to, since, until) }
     } catch (e: BookException) {
         Log.w("Recto", "could not read the reading time", e)
+        null
+    }
+
+    /**
+     * A passage highlighted from [since] up to [until], in milliseconds, worth
+     * showing again: one with a note if there is one, else one of a good length.
+     */
+    suspend fun keptIn(since: Long, until: Long): Pair<Annotation, MarkedBook>? = try {
+        library.use { it.markedBooks() }
+            .flatMap { book -> book.annotations.filter { it.start != it.end && it.createdAt in since until until && it.quote.trim().length in 20..600 }.map { it to book } }
+            .maxByOrNull { (mark, _) -> (if (mark.note.isNotBlank()) 1_000 else 0) - kotlin.math.abs(mark.quote.length - 160) }
+    } catch (e: BookException) {
+        Log.w("Recto", "could not read annotations", e)
         null
     }
 

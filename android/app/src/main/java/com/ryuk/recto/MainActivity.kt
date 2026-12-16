@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent) =
-        model.keys.onKey(keyCode, isDown = true, event.repeatCount) || super.onKeyDown(keyCode, event)
+        model.keys.onKey(keyCode, isDown = true, event.repeatCount).also { if (it) model.bedtime.touched() } || super.onKeyDown(keyCode, event)
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent) =
         model.keys.onKey(keyCode, isDown = false, 0) || super.onKeyUp(keyCode, event)

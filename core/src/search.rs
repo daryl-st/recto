@@ -29,6 +29,26 @@ pub struct Hit {
     pub after: String,
 }
 
+/// Where a name was met: the first time, the latest few after that, and how
+/// often in all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mentions {
+    pub first: Option<Hit>,
+    /// The latest, oldest first, apart from the first one.
+    pub recent: Vec<Hit>,
+    pub count: usize,
+    /// Places written without a capital, when only capitals count.
+    pub uncased: usize,
+    /// How many of the latest to keep.
+    kept: usize,
+}
+
+impl Mentions {
+    pub fn new(kept: usize) -> Self {
+        Self { first: None, recent: Vec::new(), count: 0, uncased: 0, kept }
+    }
+}
+
 /// What someone typed, ready to compare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
@@ -82,24 +102,58 @@ impl SearchText {
 
     /// Adds up to `limit` hits to `hits` and returns how many there are.
     pub fn find(&self, query: &Query, chapter: u32, limit: usize, hits: &mut Vec<Hit>) -> usize {
-        let first = query.folded.chars().next().expect("never empty");
         let mut count = 0;
-        for at in memmem::find_iter(self.folded.as_bytes(), query.folded.as_bytes()) {
-            // Only at the start of a word, so "art" does not find "heart".
-            let inside = first.is_alphanumeric()
-                && !is_unspaced(first)
-                && self.folded[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric() && !is_unspaced(c));
-            // A sound mark after the match makes its last letter another one.
-            let cut = self.folded[at + query.folded.len()..].starts_with(['\u{3099}', '\u{309a}']);
-            if inside || cut {
-                continue;
-            }
+        for at in self.places(query, false) {
             count += 1;
             if count <= limit {
                 hits.push(self.hit(chapter, at, at + query.folded.len()));
             }
         }
         count
+    }
+
+    /// Adds where a name was met in this chapter to `mentions`: as a whole
+    /// word, and only before UTF-16 offset `before` if there is one. With
+    /// `cased`, only places written with a capital count, as names are; the
+    /// others are only counted, as a sign that it is an ordinary word.
+    pub fn mentions(&self, query: &Query, chapter: u32, before: Option<u32>, cased: bool, mentions: &mut Mentions) {
+        for at in self.places(query, true) {
+            let hit = self.hit(chapter, at, at + query.folded.len());
+            if before.is_some_and(|before| hit.start >= before) {
+                break;
+            }
+            if cased && !hit.found.chars().next().is_some_and(char::is_uppercase) {
+                mentions.uncased += 1;
+                continue;
+            }
+            mentions.count += 1;
+            if mentions.first.is_none() {
+                mentions.first = Some(hit);
+            } else {
+                if mentions.recent.len() == mentions.kept {
+                    mentions.recent.remove(0);
+                }
+                mentions.recent.push(hit);
+            }
+        }
+    }
+
+    /// Where `query` starts in the folded text: at the start of a word, and
+    /// with `whole`, ending where a word does too.
+    fn places<'a>(&'a self, query: &'a Query, whole: bool) -> impl Iterator<Item = usize> + 'a {
+        let first = query.folded.chars().next().expect("never empty");
+        let last = query.folded.chars().next_back().expect("never empty");
+        let joins = |c: char| c.is_alphanumeric() && !is_unspaced(c);
+        memmem::find_iter(self.folded.as_bytes(), query.folded.as_bytes()).filter(move |&at| {
+            let rest = &self.folded[at + query.folded.len()..];
+            // Only at the start of a word, so "art" does not find "heart".
+            let inside = joins(first) && self.folded[..at].chars().next_back().is_some_and(joins);
+            // A sound mark after the match makes its last letter another one.
+            let cut = rest.starts_with(['\u{3099}', '\u{309a}']);
+            // "Pip" is not in "Pipe".
+            let longer = whole && joins(last) && rest.chars().next().is_some_and(|c| joins(c) || canonical_combining_class(c) != 0);
+            !inside && !cut && !longer
+        })
     }
 
     fn hit(&self, chapter: u32, from: usize, to: usize) -> Hit {
@@ -406,6 +460,26 @@ mod tests {
         // Words in different paragraphs are not a phrase.
         assert!(one("to\nbe", "to be").is_empty());
         assert!(Query::new(" a ").is_none() && Query::new("...").is_none() && Query::new("玉").is_some());
+    }
+
+    #[test]
+    fn names_are_met_only_before_a_place() {
+        let text = SearchText::new("Pip met Joe. The pipe was Pip's. Pipkin came.\npip, said Pip to Joe. Pip left.".to_owned());
+        let query = Query::new("Pip").unwrap();
+        let mut met = Mentions::new(2);
+        text.mentions(&query, 3, None, true, &mut met);
+        let starts = |m: &Mentions| m.recent.iter().map(|h| h.start).collect::<Vec<_>>();
+        assert_eq!((met.count, met.uncased), (4, 1));
+        assert_eq!(met.first.as_ref().map(|h| (h.chapter, h.start, h.found.as_str())), Some((3, 0, "Pip")));
+        assert_eq!(starts(&met), [56, 68]);
+        // Nothing from the tapped place on.
+        let mut before = Mentions::new(5);
+        text.mentions(&query, 3, Some(56), true, &mut before);
+        assert_eq!((before.count, before.uncased, starts(&before)), (2, 1, vec![26]));
+        // Ordinary words count without capitals too.
+        let mut any = Mentions::new(5);
+        text.mentions(&query, 3, None, false, &mut any);
+        assert_eq!((any.count, any.uncased), (5, 0));
     }
 
     #[test]

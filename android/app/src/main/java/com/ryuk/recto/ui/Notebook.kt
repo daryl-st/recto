@@ -87,6 +87,8 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     BackHandler(searching) { searching = false; query = "" }
     val context = LocalContext.current
+    var quoting by remember { mutableStateOf<Quote?>(null) }
+    quoting?.let { QuoteSheet(it) { quoting = null } }
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
         if (searching) {
             SearchBar(query, "Search your notes", { query = it }) { searching = false; query = "" }
@@ -133,11 +135,14 @@ fun Notebook(model: AppModel, onClose: () -> Unit) {
                 val all = book.id in opened || words.isNotEmpty()
                 val first = if (all) marks else marks.take(FIRST)
                 items(first, key = { "mark ${it.id}" }, contentType = { if (it.isBookmark) "bookmark" else "highlight" }) { mark ->
-                    Box(Modifier.animateItem()) {
+                    Box(Modifier.animateItem(switchSpec(), switchSpec(), switchSpec())) {
                         val actions = Actions(
                             open = { model.open(mark) },
                             copy = { copy(context, mark, book) },
-                            share = { share(context, mark, book) },
+                            share = {
+                                quoting = if (mark.isBookmark) null else Quote(mark.quote, book.title, book.author, mark.note)
+                                if (mark.isBookmark) share(context, mark, book)
+                            },
                             remove = { model.remove(mark) },
                         )
                         if (mark.isBookmark) Bookmark(mark, actions) else Highlight(mark, actions)
@@ -179,7 +184,7 @@ private fun Summary(books: List<MarkedBook>) {
 /** A book's cover, name and count; touching it folds the book's notes away or opens them. */
 @Composable
 private fun BookHeading(book: MarkedBook, count: Int, isFolded: Boolean, model: AppModel, onToggle: () -> Unit) {
-    val turn by animateFloatAsState(if (isFolded) -90f else 0f, tween(200), label = "fold")
+    val turn by animateFloatAsState(if (isFolded) -90f else 0f, switchSpec(), label = "fold")
     val muted = palette.muted
     Row(
         Modifier
@@ -259,7 +264,7 @@ private fun Place(mark: Annotation, modifier: Modifier) {
 }
 
 /** Chapter names set in capitals, said in the ordinary way. */
-private fun quiet(name: String): String {
+internal fun quiet(name: String): String {
     val letters = name.filter { it.isLetter() }
     if (letters.length < 4 || letters != letters.uppercase()) return name
     var first = true

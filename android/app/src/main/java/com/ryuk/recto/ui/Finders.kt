@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ryuk.recto.core.Book
 import com.ryuk.recto.core.Hit
+import com.ryuk.recto.core.Mentions
 import com.ryuk.recto.core.ShelfBook
 import com.ryuk.recto.core.isSearchable
 import com.ryuk.recto.data.BookHits
@@ -49,6 +50,11 @@ class BookFinder(private val book: Book, private val search: Search, private val
     var current by mutableIntStateOf(-1)
         private set
     private var job: Job? = null
+
+    /** Where [name] was met before [before], to say who or what it is without giving anything away. */
+    suspend fun mentions(name: String, before: Place): Mentions = withContext(Dispatchers.IO) {
+        book.mentions(name, before.chapter.toUInt(), before.offset.toUInt(), RECENT_MENTIONS.toUInt())
+    }
 
     /** [goal] is a hit to select once it is found, without moving there. */
     fun look(text: String, goal: Place? = null) {

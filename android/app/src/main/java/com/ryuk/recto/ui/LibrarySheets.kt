@@ -1,6 +1,19 @@
 package com.ryuk.recto.ui
 
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -90,84 +103,160 @@ fun ArrangeSheet(model: AppModel, onClose: () -> Unit) {
     }
 }
 
-/** What can be done with one book. */
+/** One book: how it was read, and what can be done with it. */
 @Composable
 fun AboutSheet(book: ShelfBook, model: AppModel, onClose: () -> Unit) {
     var naming by remember { mutableStateOf(false) }
     val stats by produceState<BookStats?>(null, book.id, book.finished) { value = model.bookStats(book.id) }
-    BottomSheet(onClose, spacing = Arrangement.spacedBy(2.dp)) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Cover(book, model, 76.dp, Modifier.width(76.dp))
-            Column(Modifier.weight(1f).padding(start = 18.dp)) {
-                Words(shownTitle(book.title), Type.title, Modifier.semantics { heading() }, maxLines = 3)
-                if (book.author.isNotEmpty()) Words(book.author, Type.body, Modifier.padding(top = 4.dp), palette.muted, maxLines = 2)
+    val colors = palette
+    BottomSheet(onClose, spacing = Arrangement.spacedBy(0.dp)) {
+        // The book.
+        Row(Modifier.fillMaxWidth().padding(bottom = 24.dp), verticalAlignment = Alignment.Bottom) {
+            Box(Modifier.width(92.dp).shadow(8.dp, RoundedCornerShape(6.dp), ambientColor = colors.ink.copy(alpha = 0.3f), spotColor = colors.ink.copy(alpha = 0.3f))) {
+                Cover(book, model, 92.dp, Modifier.fillMaxWidth())
+            }
+            Column(Modifier.weight(1f).padding(start = 20.dp, bottom = 2.dp)) {
+                Words(shownTitle(book.title), Type.title.copy(fontSize = 22.sp, lineHeight = 28.sp), Modifier.semantics { heading() }, maxLines = 3)
+                if (book.author.isNotEmpty()) Words(book.author, Type.body, Modifier.padding(top = 4.dp), colors.muted, maxLines = 2)
                 val series = book.series.takeIf { it.isNotEmpty() }?.let { name ->
                     book.seriesIndex?.let { "$name, book ${if (it % 1f == 0f) it.toInt().toString() else it.toString()}" } ?: name
                 }
-                val details = listOfNotNull(series, book.format.takeIf { it.isNotEmpty() }, if (book.finished) "Finished" else if (book.openedAt > 0) "${percent(book.progress)} read" else null)
-                if (details.isNotEmpty()) Words(details.joinToString("  ·  "), Type.small, Modifier.padding(top = 6.dp), palette.muted, maxLines = 2)
+                val details = listOfNotNull(series, book.format.takeIf { it.isNotEmpty() })
+                if (details.isNotEmpty()) Words(details.joinToString("  ·  "), Type.small, Modifier.padding(top = 8.dp), colors.muted, maxLines = 2)
             }
         }
-        stats?.let { BookReading(it) }
+        Where(book, stats)
+        stats?.let { Figures(it) }
+        // What can be done with it.
+        Box(Modifier.padding(top = 20.dp).fillMaxWidth().height(1.dp).background(colors.line))
         Toggle("Finished", book.finished) { finished -> model.library.change { it.setFinished(book.id, finished) } }
-        SectionTitle("Collections")
-        for (collection in model.library.collections) {
-            Toggle(collection.name, book.id in collection.books) { member ->
-                model.library.change { it.setInCollection(collection.id, book.id, member) }
-            }
-        }
+        Words("Collections", Type.small, Modifier.padding(top = 12.dp, bottom = 10.dp).semantics { heading() }, colors.muted)
         if (naming) {
             NameField("Name of the collection") { name ->
                 naming = false
                 if (name.isNotBlank()) model.library.change { it.setInCollection(it.addCollection(name), book.id, true) }
             }
         } else {
-            ActionRow("New collection") { naming = true }
+            Chips {
+                for (collection in model.library.collections) {
+                    val member = book.id in collection.books
+                    Chip(collection.name, member) { model.library.change { it.setInCollection(collection.id, book.id, !member) } }
+                }
+                Chip("+ New", false) { naming = true }
+            }
         }
         // Books in a folder would come straight back.
         if (!book.inFolder) {
-            ActionRow("Take off the shelf", "The file stays, and Recto remembers your place.") {
+            ActionRow("Take off the shelf", "The file stays, and Recto remembers your place.", Modifier.padding(top = 12.dp)) {
                 model.forget(book)
                 onClose()
             }
         }
+        Spacer(Modifier.height(8.dp))
     }
 }
 
-/** How this book was read: time, days and speed as three figures, and when it began and ended. */
+/** How far along the book is, or when it was finished and how long that took. */
 @Composable
-private fun BookReading(stats: BookStats) {
-    val totals = stats.totals
-    if (totals.seconds < 60 && stats.finishedAt == 0L) return
+private fun Where(book: ShelfBook, stats: BookStats?) {
+    val colors = palette
     val zone = java.time.ZoneId.systemDefault()
-    val started = stats.firstDay?.let { "Started ${shortDate(java.time.LocalDate.ofEpochDay(it))}" }
-    val finished = stats.finishedAt.takeIf { it > 0 }?.let {
-        "finished ${shortDate(java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate())}"
-    }
-    val speed = speedOf(totals.words, totals.wordSeconds)
-    Column(Modifier.padding(bottom = 12.dp)) {
-        if (totals.seconds >= 60) {
-            Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(palette.paper).padding(vertical = 14.dp),
-                Arrangement.SpaceEvenly,
-            ) {
-                Figure(duration(totals.seconds), "read")
-                Figure("${totals.days}", if (totals.days == 1L) "day" else "days")
-                if (speed != null) Figure("$speed", "words a minute")
+    val first = stats?.firstDay?.let { java.time.LocalDate.ofEpochDay(it) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(colors.paper).padding(18.dp)
+            .semantics(mergeDescendants = true) {},
+    ) {
+        when {
+            book.finished -> {
+                val on = stats?.finishedAt?.takeIf { it > 0 }?.let { java.time.Instant.ofEpochMilli(it).atZone(zone).toLocalDate() }
+                Words(if (on != null) "Finished on ${shortDate(on)}" else "Finished", Type.title)
+                val last = listOfNotNull(on, stats?.lastDay?.let { java.time.LocalDate.ofEpochDay(it) }).maxOrNull()
+                if (first != null && last != null) {
+                    val span = java.time.temporal.ChronoUnit.DAYS.between(first, last) + 1
+                    Words(
+                        "Begun ${shortDate(first)}, " + if (span == 1L) "and read in a day" else "and read over ${spanOf(span)}",
+                        Type.small, Modifier.padding(top = 4.dp), colors.muted,
+                    )
+                }
+                Bar(1f, Modifier.padding(top = 14.dp))
+            }
+            book.openedAt == 0L || first == null && book.progress == 0f -> {
+                Words("Not started yet", Type.title)
+                Words("Your time with it shows here once you begin.", Type.small, Modifier.padding(top = 4.dp), colors.muted)
+            }
+            else -> {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Words(percent(book.progress), Type.display.copy(fontSize = 32.sp, lineHeight = 36.sp))
+                    Words("read", Type.body, Modifier.padding(start = 6.dp, bottom = 4.dp), colors.muted)
+                }
+                Bar(book.progress, Modifier.padding(top = 12.dp))
+                val left = stats?.let { timeLeft(it.totals.seconds, book.progress) }
+                val line = listOfNotNull(
+                    first?.let { "Begun ${shortDate(it)}" },
+                    left?.let { "about ${duration(it)} to go at your pace" },
+                ).joinToString(", ").replaceFirstChar { it.uppercase() }
+                if (line.isNotEmpty()) Words(line, Type.small, Modifier.padding(top = 10.dp), colors.muted)
             }
         }
-        val dates = listOfNotNull(started, finished).joinToString(", ").replaceFirstChar { it.uppercase() }
-        if (dates.isNotEmpty()) Words(dates, Type.small, Modifier.padding(top = 8.dp, start = 4.dp), palette.muted)
     }
 }
 
+/** "5 days", "3 weeks" or "4 months": how long a book was with the reader. */
+private fun spanOf(days: Long) = when {
+    days < 14 -> "$days days"
+    days < 61 -> "${(days + 3) / 7} weeks"
+    else -> "${(days + 15) / 30} months"
+}
+
 @Composable
-private fun Figure(number: String, meaning: String) {
-    Column(Modifier.semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {
-        Words(number, Type.title)
-        Words(meaning, Type.small, color = palette.muted)
+private fun Bar(value: Float, modifier: Modifier) {
+    val colors = palette
+    Canvas(modifier.fillMaxWidth().height(6.dp).clearAndSetSemantics {}) {
+        val r = CornerRadius(size.height / 2)
+        drawRoundRect(colors.line, Offset.Zero, size, r)
+        drawRoundRect(colors.accent, Offset.Zero, Size((size.width * value.coerceIn(0f, 1f)).coerceAtLeast(size.height), size.height), r)
     }
 }
+
+/**
+ * Four figures from the same reading: the time, the days it was read on, the
+ * time on such a day, and the speed. Each says plainly what it counts.
+ */
+@Composable
+private fun Figures(stats: BookStats) {
+    val totals = stats.totals
+    if (totals.seconds < 60 || totals.days == 0L) return
+    val speed = speedOf(totals)
+    val figures = listOfNotNull(
+        duration(totals.seconds) to "reading in all",
+        "${totals.days}" to if (totals.days == 1L) "day you read it" else "days you read it",
+        duration(totals.seconds / totals.days) to "on each of those days",
+        speed?.let { "${it.perMinute}" to it.unit },
+    )
+    Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        for (pair in figures.chunked(2)) {
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), Arrangement.spacedBy(10.dp)) {
+                for ((number, meaning) in pair) {
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(16.dp)).background(palette.paper)
+                            .padding(horizontal = 16.dp, vertical = 14.dp).semantics(mergeDescendants = true) {},
+                    ) {
+                        Words(number, Type.title.copy(fontSize = 21.sp, lineHeight = 26.sp), maxLines = 1)
+                        Words(meaning, Type.small, Modifier.padding(top = 2.dp), palette.muted, maxLines = 2)
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/**
+ * Time still to read, from the time spent so far and how far along it got,
+ * once there is enough of both to go on.
+ */
+internal fun timeLeft(spent: Long, progress: Float): Long? =
+    if (spent < 10 * 60 || progress < 0.03f || progress >= 1f) null else (spent * (1 - progress) / progress).toLong()
 
 @Composable
 private fun SectionTitle(text: String) =

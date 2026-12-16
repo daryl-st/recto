@@ -1,6 +1,21 @@
 package com.ryuk.recto.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -38,6 +53,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.ryuk.recto.data.Migration
+import com.ryuk.recto.data.SCREEN_ON
 
 /** What the shelf's settings can start: each needs a file or folder chosen first. */
 class LibraryActions(
@@ -91,8 +107,24 @@ fun SettingsPage(model: AppModel, actions: LibraryActions, onClose: () -> Unit) 
                 Section("While reading") {
                     row { Toggle("Turn pages with the volume keys", settings.volumeKeys) { settings.chooseControls(volumeKeys = it) } }
                     row { Toggle("Touch either side to go forward", settings.tapsForward) { settings.chooseControls(tapsForward = it) } }
-                    row { Toggle("Slide along the left edge for brightness", settings.edgeBrightness) { settings.chooseControls(edgeBrightness = it) } }
+                    row { Toggle("Slide up or down the left side for brightness", settings.edgeBrightness) { settings.chooseControls(edgeBrightness = it) } }
                     if (settings.brightness != null) row { Opens("Use the phone's brightness") { settings.dim(null) } }
+                    row {
+                        Column(Modifier.padding(vertical = 10.dp)) {
+                            Words("Keep the screen on", Type.body, Modifier.padding(bottom = 4.dp))
+                            Row(Modifier.fillMaxWidth().sideways(), Arrangement.spacedBy(8.dp)) {
+                                for (minutes in SCREEN_ON) {
+                                    val label = when (minutes) {
+                                        0 -> "Like the phone"
+                                        -1 -> "Always"
+                                        else -> "$minutes min"
+                                    }
+                                    Chip(label, settings.screenOn == minutes) { settings.chooseScreenOn(minutes) }
+                                }
+                            }
+                            Words("After the last touch, while reading.", Type.small, Modifier.padding(top = 4.dp), palette.muted)
+                        }
+                    }
                     row {
                         Column(Modifier.padding(vertical = 10.dp)) {
                             Words("The screen", Type.body, Modifier.padding(bottom = 4.dp))
@@ -139,13 +171,64 @@ fun SettingsPage(model: AppModel, actions: LibraryActions, onClose: () -> Unit) 
             item("about") {
                 val context = LocalContext.current
                 val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
-                Column(Modifier.fillMaxWidth().padding(top = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Words("Recto", Type.title.copy(fontSize = Type.title.fontSize * 0.9f), color = palette.muted)
-                    Words("Version $version · Free software under the GNU AGPL", Type.small, Modifier.padding(top = 2.dp), palette.muted)
-                }
+                SignOff(version)
             }
         }
     }
+}
+
+/** The foot of Settings: the name, who made it, and the version, set like the last page of a book. */
+@Composable
+private fun SignOff(version: String) {
+    val colors = palette
+    // The heart beats once when the signature is touched, and is still otherwise.
+    val beat = remember { Animatable(1f) }
+    val scope = rememberCoroutineScope()
+    Column(
+        Modifier.fillMaxWidth().padding(top = 48.dp, bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.width(56.dp).height(1.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, colors.line))))
+            Canvas(Modifier.padding(horizontal = 12.dp).size(14.dp).graphicsLayer { scaleX = beat.value; scaleY = beat.value }.clearAndSetSemantics {}) {
+                drawPath(heart(size.width, size.height), colors.accent)
+            }
+            Box(Modifier.width(56.dp).height(1.dp).background(Brush.horizontalGradient(listOf(colors.line, Color.Transparent))))
+        }
+        Words("Recto", Type.display, Modifier.padding(top = 14.dp))
+        Words(
+            buildAnnotatedString {
+                append("made with love by ")
+                withStyle(SpanStyle(color = colors.accent, fontWeight = FontWeight.SemiBold)) { append("Ryuk") }
+            },
+            Type.title.copy(fontStyle = FontStyle.Italic, fontSize = 17.sp),
+            Modifier
+                .padding(top = 2.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClickLabel = "Feel the love") {
+                    scope.launch {
+                        beat.snapTo(1f)
+                        beat.animateTo(1.45f, tween(110))
+                        beat.animateTo(1f, spring(dampingRatio = 0.35f, stiffness = 500f))
+                    }
+                }
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 12.dp)
+                .wrapContentHeight(),
+            colors.muted,
+        )
+        Words("Version $version  ·  Free software under the GNU AGPL", Type.small, Modifier.padding(top = 10.dp), colors.muted.copy(alpha = 0.8f))
+    }
+}
+
+/** A heart filling a box of the given size, point down. */
+private fun heart(w: Float, h: Float) = Path().apply {
+    moveTo(w / 2, h * 0.95f)
+    cubicTo(w * 0.1f, h * 0.65f, -w * 0.05f, h * 0.3f, w * 0.25f, h * 0.1f)
+    cubicTo(w * 0.4f, 0f, w * 0.5f, h * 0.12f, w / 2, h * 0.25f)
+    cubicTo(w * 0.5f, h * 0.12f, w * 0.6f, 0f, w * 0.75f, h * 0.1f)
+    cubicTo(w * 1.05f, h * 0.3f, w * 0.9f, h * 0.65f, w / 2, h * 0.95f)
+    close()
 }
 
 /** The rows of one card, gathered so that a line can go between each two. */

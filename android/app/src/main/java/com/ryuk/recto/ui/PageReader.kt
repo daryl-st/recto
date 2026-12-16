@@ -3,6 +3,7 @@ package com.ryuk.recto.ui
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
+import android.os.Build
 import android.graphics.Rect
 import android.graphics.RectF
 import android.util.Log
@@ -296,7 +297,7 @@ class PageReader(
         }
         val decoder = try {
             REGIONS.withLock {
-                regions[piece.page] ?: book.resource(image).let { BitmapRegionDecoder.newInstance(it, 0, it.size) }
+                regions[piece.page] ?: book.resource(image).let { regionDecoder(it) }
                     .also { regions.put(piece.page, it) }
             }
         } catch (_: java.io.IOException) {
@@ -565,3 +566,8 @@ fun PageReader.whole(page: Int, width: Int): Piece {
     val height = max(1, (width * proportion(page)).roundToInt())
     return Piece(page, width, Rect(0, 0, width, height))
 }
+
+/** The form without "shareable" came in Android 12; the older one does the same before it. */
+private fun regionDecoder(data: ByteArray): BitmapRegionDecoder =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) BitmapRegionDecoder.newInstance(data, 0, data.size)
+    else @Suppress("DEPRECATION") BitmapRegionDecoder.newInstance(data, 0, data.size, false)!!

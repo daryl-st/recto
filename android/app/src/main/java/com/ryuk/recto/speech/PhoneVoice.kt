@@ -67,8 +67,12 @@ class PhoneVoice(private val context: Context) : Voice {
         engine?.setSpeechRate(speed)
     }
 
+    /** From 0 to 1, for sentences given from now on. */
+    var volume = 1f
+
     override fun say(text: String, id: String) {
-        val result = engine?.speak(text, TextToSpeech.QUEUE_ADD, Bundle.EMPTY, id)
+        val loudness = if (volume >= 1f) Bundle.EMPTY else Bundle().apply { putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume) }
+        val result = engine?.speak(text, TextToSpeech.QUEUE_ADD, loudness, id)
         if (result != TextToSpeech.SUCCESS) tell { onFailed(id) }
     }
 

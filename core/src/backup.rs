@@ -6,7 +6,7 @@
 //! reading place wins and nothing is deleted.
 
 use crate::store::NEW_UID;
-use crate::{Error, Result, Store};
+use crate::{Error, Result, Steady, Store};
 use rusqlite::{OptionalExtension, params};
 
 /// Far more than a lifetime of notes.
@@ -42,7 +42,8 @@ impl Store {
                     'added', added_at, 'style', style,
                     'collections', json((SELECT json_group_array(c.name) FROM collection_books m
                         JOIN collections c ON c.id = m.collection_id WHERE m.book_id = b.id)),
-                    'reading', json((SELECT json_group_array(json_object('day', day, 'seconds', seconds, 'words', words, 'wordSeconds', word_seconds))
+                    'reading', json((SELECT json_group_array(json_object('day', day, 'seconds', seconds, 'words', words, 'wordSeconds', word_seconds,
+                        'chars', chars, 'charSeconds', char_seconds))
                         FROM reading WHERE book_id = b.id)),
                     'annotations', json((SELECT json_group_array(json_object(
                         'chapter', chapter, 'start', start, 'end', end, 'quote', quote, 'normalizer', normalizer,
@@ -93,15 +94,18 @@ impl Store {
                  WHERE j.type = 'text'",
             )?;
             let mut add_reading = tx.prepare(&format!(
-                "INSERT INTO reading (book_id, day, seconds, words, word_seconds)
-                 SELECT ?2, {day}, max({seconds}), max({words}), max({word_seconds})
+                "INSERT INTO reading (book_id, day, seconds, words, word_seconds, chars, char_seconds)
+                 SELECT ?2, {day}, max({seconds}), max({words}), max({word_seconds}), max({chars}), max({char_seconds})
                  FROM json_each(?1, '$.reading') j WHERE j.type = 'object' GROUP BY 2
                  ON CONFLICT (book_id, day) DO UPDATE SET seconds = max(seconds, excluded.seconds),
-                     words = max(words, excluded.words), word_seconds = max(word_seconds, excluded.word_seconds)",
+                     words = max(words, excluded.words), word_seconds = max(word_seconds, excluded.word_seconds),
+                     chars = max(chars, excluded.chars), char_seconds = max(char_seconds, excluded.char_seconds)",
                 day = whole("j.value", "day", 10_000_000),
                 seconds = whole("j.value", "seconds", 86_400),
                 words = whole("j.value", "words", MOST_WORDS),
                 word_seconds = whole("j.value", "wordSeconds", 86_400),
+                chars = whole("j.value", "chars", MOST_WORDS),
+                char_seconds = whole("j.value", "charSeconds", 86_400),
             ))?;
             let mut rows = entries.query([backup])?;
             while let Some(row) = rows.next()? {
@@ -118,16 +122,28 @@ impl Store {
         Ok(restored)
     }
 
-    /// Adds time read on a day, and the words read in the part of it that
+    /// Adds time read on a day, and what was read in the part of it that
     /// was steady reading.
-    pub fn add_reading(&self, book: i64, day: i64, seconds: i64, words: i64, word_seconds: i64) -> Result<()> {
+    pub fn add_reading(&self, book: i64, day: i64, seconds: i64, steady: &Steady) -> Result<()> {
+        let (amount, time) = (|v: i64| v.clamp(0, MOST_WORDS), |v: i64| v.clamp(0, 86_400));
         self.db
             .prepare_cached(
-                "INSERT INTO reading (book_id, day, seconds, words, word_seconds) SELECT id, ?2, ?3, ?4, ?5 FROM books WHERE id = ?1
+                "INSERT INTO reading (book_id, day, seconds, words, word_seconds, chars, char_seconds)
+                 SELECT id, ?2, ?3, ?4, ?5, ?6, ?7 FROM books WHERE id = ?1
                  ON CONFLICT (book_id, day) DO UPDATE SET seconds = min(seconds + excluded.seconds, 86400),
-                     words = min(words + excluded.words, ?6), word_seconds = min(word_seconds + excluded.word_seconds, 86400)",
+                     words = min(words + excluded.words, ?8), word_seconds = min(word_seconds + excluded.word_seconds, 86400),
+                     chars = min(chars + excluded.chars, ?8), char_seconds = min(char_seconds + excluded.char_seconds, 86400)",
             )?
-            .execute([book, day, seconds.clamp(0, 86_400), words.clamp(0, MOST_WORDS), word_seconds.clamp(0, 86_400), MOST_WORDS])?;
+            .execute([
+                book,
+                day,
+                time(seconds),
+                amount(steady.words),
+                time(steady.word_seconds),
+                amount(steady.chars),
+                time(steady.char_seconds),
+                MOST_WORDS,
+            ])?;
         Ok(())
     }
 
@@ -278,8 +294,8 @@ mod tests {
         store.save_annotation(&note).unwrap();
         let shelf = store.add_collection("Best").unwrap();
         store.set_in_collection(shelf, id, true).unwrap();
-        store.add_reading(id, 100, 60, 200, 50).unwrap();
-        store.add_reading(id, 100, 30, 100, 20).unwrap();
+        store.add_reading(id, 100, 60, &Steady { words: 200, word_seconds: 50, chars: 0, char_seconds: 0 }).unwrap();
+        store.add_reading(id, 100, 30, &Steady { words: 100, word_seconds: 20, chars: 900, char_seconds: 180 }).unwrap();
         store.set_style(id, "big").unwrap();
         store
     }
@@ -301,6 +317,8 @@ mod tests {
         assert_eq!(new.annotations(id).unwrap()[0].note, "n");
         assert_eq!(new.collections().unwrap()[0].books, [id]);
         assert_eq!(new.reading(0, 0).unwrap(), [ReadingDay { day: 100, seconds: 90 }]);
+        let speed = new.book_stats(id).unwrap().totals;
+        assert_eq!((speed.words, speed.word_seconds, speed.chars, speed.char_seconds), (300, 70, 900, 180));
         assert_eq!(new.style(id).unwrap(), "big");
         assert_eq!(new.record_open(&book("f1"), "tree/b", 70).unwrap().1, at(7));
     }

@@ -333,6 +333,30 @@ impl Book {
         found
     }
 
+    /// Where a name was met before the place at `before_offset` in chapter
+    /// `before_chapter`, so that nothing later is given away. Written with a
+    /// capital, only places with a capital count.
+    pub fn mentions(&self, text: String, before_chapter: u32, before_offset: u32, kept: u32) -> Mentions {
+        let mut found = core::Mentions::new(kept as usize);
+        if let Some(query) = core::Query::new(&text) {
+            let cased = text.trim().chars().next().is_some_and(char::is_uppercase);
+            let last = before_chapter.min(self.lock().chapter_count().saturating_sub(1) as u32);
+            for index in 0..=last {
+                // Taking turns, so that pages can be laid out meanwhile.
+                let chapter = self.lock().chapter(index as usize);
+                let Ok(chapter) = chapter else { continue };
+                let before = (index == before_chapter).then_some(before_offset);
+                core::SearchText::new(chapter.text()).mentions(&query, index, before, cased, &mut found);
+            }
+        }
+        Mentions {
+            first: found.first.map(Into::into),
+            recent: found.recent.into_iter().map(Into::into).collect(),
+            count: found.count as u32,
+            uncased: found.uncased as u32,
+        }
+    }
+
     /// Checks where annotations are, and returns those that had to move.
     pub fn relocate_annotations(&self, annotations: Vec<Annotation>) -> Vec<Annotation> {
         let annotations = annotations.into_iter().map(Into::into).collect();
@@ -638,6 +662,17 @@ pub struct Hit {
     pub before: String,
     pub found: String,
     pub after: String,
+}
+
+/// Where a name was met: the first time, the latest few, and how often.
+#[derive(uniffi::Record)]
+pub struct Mentions {
+    pub first: Option<Hit>,
+    /// The latest, oldest first, apart from the first one.
+    pub recent: Vec<Hit>,
+    pub count: u32,
+    /// Places written without a capital, a sign of an ordinary word.
+    pub uncased: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -976,10 +1011,11 @@ impl Store {
         Ok(Restored { books: restored.books, settings: restored.settings })
     }
 
-    /// `day` counts from 1970, where the reader is. `words` were read in
-    /// `word_seconds` of the time, while reading steadily.
-    pub fn add_reading(&self, book: i64, day: i64, seconds: i64, words: i64, word_seconds: i64) -> Result<(), BookError> {
-        Ok(self.lock().add_reading(book, day, seconds, words, word_seconds)?)
+    /// `day` counts from 1970, where the reader is. `steady` is what was
+    /// read in part of the time, while reading steadily.
+    pub fn add_reading(&self, book: i64, day: i64, seconds: i64, steady: Steady) -> Result<(), BookError> {
+        let Steady { words, word_seconds, chars, char_seconds } = steady;
+        Ok(self.lock().add_reading(book, day, seconds, &core::Steady { words, word_seconds, chars, char_seconds })?)
     }
 
     /// Reading from day `from` up to day `to`; books finished from moment
@@ -991,6 +1027,7 @@ impl Store {
             days: period.days.into_iter().map(|(day, seconds)| ReadingDay { day, seconds }).collect(),
             books: period.books.into_iter().map(Into::into).collect(),
             finished: period.finished.into_iter().map(Into::into).collect(),
+            highlights: period.highlights,
         })
     }
 
@@ -1098,14 +1135,34 @@ pub struct Totals {
     /// Words read steadily, and the seconds that took.
     pub words: i64,
     pub word_seconds: i64,
+    /// Chinese and Japanese characters, the same way.
+    pub chars: i64,
+    pub char_seconds: i64,
     /// Days with any reading.
     pub days: i64,
 }
 
 impl From<core::Totals> for Totals {
     fn from(t: core::Totals) -> Self {
-        Self { seconds: t.seconds, words: t.words, word_seconds: t.word_seconds, days: t.days }
+        Self {
+            seconds: t.seconds,
+            words: t.words,
+            word_seconds: t.word_seconds,
+            chars: t.chars,
+            char_seconds: t.char_seconds,
+            days: t.days,
+        }
     }
+}
+
+/// Words, and Chinese and Japanese characters, read steadily, with the
+/// seconds each took.
+#[derive(uniffi::Record)]
+pub struct Steady {
+    pub words: i64,
+    pub word_seconds: i64,
+    pub chars: i64,
+    pub char_seconds: i64,
 }
 
 #[derive(uniffi::Record)]
@@ -1116,6 +1173,8 @@ pub struct BookTime {
     pub seconds: i64,
     pub words: i64,
     pub word_seconds: i64,
+    pub chars: i64,
+    pub char_seconds: i64,
     /// Milliseconds, or 0 if not finished.
     pub finished_at: i64,
 }
@@ -1129,6 +1188,8 @@ impl From<core::BookTime> for BookTime {
             seconds: b.seconds,
             words: b.words,
             word_seconds: b.word_seconds,
+            chars: b.chars,
+            char_seconds: b.char_seconds,
             finished_at: b.finished_at,
         }
     }
@@ -1142,6 +1203,8 @@ pub struct Period {
     pub books: Vec<BookTime>,
     /// In the order they were finished, with all the time spent in them.
     pub finished: Vec<BookTime>,
+    /// Passages highlighted, bookmarks apart.
+    pub highlights: i64,
 }
 
 #[derive(uniffi::Record)]

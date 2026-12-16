@@ -7,22 +7,28 @@ import com.ryuk.recto.speech.Passage
  * speed. Keeps where the words of the last few chapters start.
  */
 class WordCount(private val reader: OpenBook) {
-    private val starts = LinkedHashMap<Int, IntArray>()
+    private val starts = LinkedHashMap<Int, WordStarts>()
 
-    /** Words from [from] to [to], or -1 if that is not reading on: going back, or jumping ahead. */
-    suspend fun between(from: Place, to: Place): Int {
-        if (to.chapter < from.chapter || (to.chapter == from.chapter && to.offset < from.offset)) return -1
-        if (to.chapter > from.chapter + 1) return -1
+    /**
+     * Words from [from] to [to], or null if that is not reading on: going
+     * back, or jumping ahead.
+     */
+    suspend fun between(from: Place, to: Place): Moved? {
+        if (to.chapter < from.chapter || (to.chapter == from.chapter && to.offset < from.offset)) return null
+        if (to.chapter > from.chapter + 1) return null
         if (to.chapter == from.chapter) return count(from.chapter, from.offset, to.offset)
         return count(from.chapter, from.offset, Int.MAX_VALUE) + count(to.chapter, 0, to.offset)
     }
 
-    private suspend fun count(chapter: Int, from: Int, to: Int): Int {
+    private suspend fun count(chapter: Int, from: Int, to: Int): Moved {
         val words = starts[chapter] ?: wordStarts(reader.prose(chapter)).also {
             starts[chapter] = it
             if (starts.size > KEPT) starts.remove(starts.keys.first())
         }
-        return lowerBound(words, to) - lowerBound(words, from)
+        return Moved(
+            lowerBound(words.all, to) - lowerBound(words.all, from),
+            lowerBound(words.unspaced, to) - lowerBound(words.unspaced, from),
+        )
     }
 
     private fun lowerBound(values: IntArray, value: Int): Int {
@@ -40,12 +46,21 @@ class WordCount(private val reader: OpenBook) {
     }
 }
 
+/** Words moved past, and how many of them were Chinese or Japanese characters. */
+data class Moved(val words: Int, val unspaced: Int) {
+    operator fun plus(other: Moved) = Moved(words + other.words, unspaced + other.unspaced)
+}
+
+/** Where each word starts, and apart, where each Chinese or Japanese character does. */
+class WordStarts(val all: IntArray, val unspaced: IntArray)
+
 /**
  * Where each word starts. In Chinese and Japanese, where words are not
  * spaced, every character counts as one.
  */
-fun wordStarts(passages: List<Passage>): IntArray {
+fun wordStarts(passages: List<Passage>): WordStarts {
     val out = ArrayList<Int>()
+    val characters = ArrayList<Int>()
     for (passage in passages) {
         var inWord = false
         val text = passage.text
@@ -55,12 +70,13 @@ fun wordStarts(passages: List<Passage>): IntArray {
             val unspaced = isUnspaced(code)
             val letter = Character.isLetterOrDigit(code)
             if (unspaced || (letter && !inWord)) out += passage.start + i
+            if (unspaced) characters += passage.start + i
             // An apostrophe or a hyphen inside a word keeps it one word.
             inWord = letter && !unspaced || (inWord && (code == '\''.code || code == '’'.code || code == '-'.code))
             i += Character.charCount(code)
         }
     }
-    return out.toIntArray()
+    return WordStarts(out.toIntArray(), characters.toIntArray())
 }
 
 private fun isUnspaced(code: Int) = when (Character.UnicodeScript.of(code)) {

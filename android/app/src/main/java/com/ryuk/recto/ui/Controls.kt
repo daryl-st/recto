@@ -68,8 +68,10 @@ fun BottomSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val height = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    // Over a book read at night, the sheet is as warm and dark as the page.
+    val filter = LocalNightFilter.current
     ModalBottomSheet(
-        onDismissRequest = onClose, containerColor = palette.surface, contentColor = palette.ink, scrimColor = scrim,
+        onDismissRequest = onClose, containerColor = filter.over(palette.surface), contentColor = palette.ink, scrimColor = scrim,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         // The sheet has its own window, which must follow theme changes too.
@@ -83,7 +85,13 @@ fun BottomSheet(
         Column(
             // A sheet that reaches the status bar never comes to rest: its padding
             // there changes its height, and that moves it again.
-            Modifier.fillMaxWidth().heightIn(max = height * 0.84f).verticalScroll(rememberScrollState()).padding(start = side, end = side, bottom = 20.dp),
+            Modifier
+                .fillMaxWidth()
+                .heightIn(max = height * 0.84f)
+                .nightFilter(filter)
+                .background(if (filter.isOff) Color.Transparent else palette.surface)
+                .verticalScroll(rememberScrollState())
+                .padding(start = side, end = side, bottom = 20.dp),
             spacing, content = content,
         )
     }

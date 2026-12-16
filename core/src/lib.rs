@@ -32,14 +32,14 @@ use std::io::{Read, Seek};
 
 pub use annotations::{Annotation, MarkedBook, markdown, relocate_annotations};
 pub use backup::{ReadingDay, Restored};
-pub use stats::{BookStats, BookTime, Period, Totals};
+pub use stats::{BookStats, BookTime, Period, Steady, Totals};
 pub use error::{Error, Result};
 pub use font::{FontInfo, font_info};
 pub use import::{ForeignBook, ForeignMark, Hint, Imported, Placed, place, read_koreader, read_moon, read_readera};
 pub use model::*;
 pub use pages::*;
 pub use scan::{FormatName, Scan, scan};
-pub use search::{Hit, Index, Query, SearchText, index_words};
+pub use search::{Hit, Index, Mentions, Query, SearchText, index_words};
 pub use store::*;
 pub use sync::Merged;
 

@@ -240,6 +240,11 @@ const MIGRATIONS: &[&str] = &["
         fingerprint TEXT PRIMARY KEY,
         password    TEXT NOT NULL
     ) WITHOUT ROWID;
+", "
+    -- Chinese and Japanese are read in characters, not spaced words, so their
+    -- speed is kept apart.
+    ALTER TABLE reading ADD COLUMN chars INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE reading ADD COLUMN char_seconds INTEGER NOT NULL DEFAULT 0;
 "];
 
 impl Store {
@@ -662,7 +667,7 @@ mod tests {
         }
         assert!(failed > 0);
         let _ = store.record_open(&file("f2", &big), "b", 40);
-        let _ = store.add_reading(id, 100, 60, 10, 10);
+        let _ = store.add_reading(id, 100, 60, &crate::Steady { words: 10, word_seconds: 10, ..Default::default() });
         let _ = store.backup("{}", 50);
         // What was there is still there, and the file is whole.
         let check: String = store.db.pragma_query_value(None, "integrity_check", |r| r.get(0)).unwrap();

@@ -11,6 +11,7 @@ import com.ryuk.recto.core.BookInterface
 import com.ryuk.recto.core.Chapter
 import com.ryuk.recto.core.Drawing
 import com.ryuk.recto.core.Found
+import com.ryuk.recto.core.Mentions
 import com.ryuk.recto.core.LinkTarget
 import com.ryuk.recto.core.Page
 import com.ryuk.recto.core.PageLink
@@ -47,6 +48,7 @@ class PageReaderTest {
         override fun fingerprint() = "f"
         override fun chapter(index: UInt): Chapter = Chapter(emptyList(), emptyList(), 0u)
         override fun find(text: String, chapters: List<UInt>, limit: UInt) = Found(emptyList(), 0u)
+        override fun mentions(text: String, beforeChapter: UInt, beforeOffset: UInt, kept: UInt) = Mentions(null, emptyList(), 0u, 0u)
         override fun relocate(position: Position) = 0u
         override fun relocateAnnotations(annotations: List<Annotation>) = emptyList<Annotation>()
         override fun renderPage(index: UInt, view: Viewport, address: ULong, length: ULong, drawing: Drawing) = throw BookException.NotFound("")

@@ -3,7 +3,6 @@ package com.ryuk.recto.ui
 import kotlinx.coroutines.delay
 import androidx.compose.runtime.produceState
 import android.os.SystemClock
-import android.content.Intent
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -117,6 +116,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private enum class Sheet { Contents, Appearance }
 
@@ -145,6 +145,7 @@ fun ReaderScreen(
     settings: Settings,
     keys: PageKeys,
     aloud: ReadAloud,
+    bedtime: Bedtime,
     margins: PaddingValues,
     chrome: Boolean,
     onChrome: (Boolean) -> Unit,
@@ -160,6 +161,8 @@ fun ReaderScreen(
     val selecting = remember(open) { Selecting() }
     var picture by remember(open) { mutableStateOf<ImageItem?>(null) }
     var defining by remember(open) { mutableStateOf<List<Definition>?>(null) }
+    var whoIs by remember(open) { mutableStateOf<Named?>(null) }
+    var quoting by remember(open) { mutableStateOf<Quote?>(null) }
     val auto = remember(open) { AutoScroll(settings::scrollSpeed) }
     var choosing by remember(open) { mutableStateOf<Pair<Int, List<com.ryuk.recto.speech.Passage>>?>(null) }
     val surface = Surface(marks, finder, selecting, keys.turns, aloud.narrator, auto, onChooseText = { chapter, passages -> choosing = chapter to passages }) { picture = it }
@@ -176,13 +179,15 @@ fun ReaderScreen(
     SideEffect { keys.isListening = open?.here != null && !isSearching && picture == null }
     DisposableEffect(keys) { onDispose { keys.isListening = false } }
     SideEffect {
-        auto.isCovered = chrome || isSearching || picture != null || defining != null || reader?.note != null || sheet != null || selecting.isActive
+        auto.isCovered = chrome || isSearching || picture != null || defining != null || whoIs != null || reader?.note != null || sheet != null || selecting.isActive
         if (open?.isPaged != false) auto.stop()
     }
     // The page must stay while something on it is being selected.
     LaunchedEffect(selecting.isActive) { if (selecting.isActive) aloud.pause() }
+    // Asleep, nothing should go on moving.
+    LaunchedEffect(bedtime.isAsleep) { if (bedtime.isAsleep) auto.stop() }
     var isDimming by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().background(palette.paper).brightnessEdge(settings, context) { isDimming = it }) {
+    Box(Modifier.fillMaxSize().background(palette.paper).brightnessEdge(settings, context, isWide = open?.isPaged == true) { isDimming = it }) {
         val page = reader?.current
         val here = open?.here
         if (fixed != null && !fixed.failed) {
@@ -234,17 +239,22 @@ fun ReaderScreen(
                     if (Lookup.suits(open.info.language)) lookup.find(open.text(it.chapter, it.start, it.end)) else emptyList()
                 },
                 onDefine = { defining = it },
+                whoIs = { chosen ->
+                    val name = open.text(chosen.chapter, chosen.start, chosen.end).trim()
+                    if (finder == null || !looksLikeName(name)) null else Named(name, finder.mentions(name, Place(chosen.chapter, chosen.start)), chosen)
+                },
+                onWhoIs = {
+                    whoIs = it
+                    selecting.clear()
+                },
+                reader = open,
                 onNote = { noting = it },
                 onCopy = {
                     clipboard.setPrimaryClip(ClipData.newPlainText("", open.text(it.chapter, it.start, it.end)))
                     selecting.clear()
                 },
                 onShare = {
-                    val text = open.text(it.chapter, it.start, it.end).trim()
-                    val source = listOf(open.info.title, open.info.authors.joinToString(", ")).filter(String::isNotBlank).joinToString(", ")
-                    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, if (source.isEmpty()) text else "$text\n\n— $source")
-                    // Translators are among the apps that take text.
-                    runCatching { context.startActivity(Intent.createChooser(send, null)) }
+                    quoting = Quote(open.text(it.chapter, it.start, it.end).trim(), open.info.title, open.info.authors.joinToString(", "))
                     selecting.clear()
                 },
                 onSearch = {
@@ -254,7 +264,7 @@ fun ReaderScreen(
                 },
             )
         }
-        BrightnessLevel(isDimming, settings.brightness ?: 0f, Modifier.align(Alignment.CenterStart).padding(start = 48.dp))
+        BrightnessLevel(isDimming, settings.brightness ?: 0f, settings.shade, Modifier.align(Alignment.CenterStart).padding(start = 48.dp))
         if (!chrome && !selecting.isActive) {
             val place = Modifier.align(Alignment.BottomCenter).padding(bottom = margins.calculateBottomPadding() - PAGE_BOTTOM + 8.dp)
             val origin = open?.origin
@@ -264,7 +274,7 @@ fun ReaderScreen(
                 } else if (finder != null) {
                     FoundBar(finder, Modifier) { isSearching = true }
                 }
-                if (aloud.narrator.isActive) AloudBar(aloud, settings.speed)
+                if (aloud.narrator.isActive) AloudBar(aloud, bedtime, settings.speed)
                 if (auto.isOn) ScrollBar(auto, settings)
             }
         }
@@ -319,6 +329,14 @@ fun ReaderScreen(
     }
     reader?.note?.let { FootnoteSheet(it, reader, marks, margins) }
     defining?.let { DefinitionSheet(it, lookup) { defining = null } }
+    quoting?.let { QuoteSheet(it) { quoting = null } }
+    if (open != null) whoIs?.let { named ->
+        MentionsSheet(named, open, onGo = { place ->
+            whoIs = null
+            onChrome(false)
+            open.goTo(place)
+        }) { whoIs = null }
+    }
     if (open != null && finder != null) {
         AnimatedVisibility(isSearching, enter = fadeIn(tween(160)), exit = fadeOut(tween(120))) {
             BookSearch(finder, open, results, onClose = { isSearching = false }) {
@@ -345,7 +363,7 @@ fun ReaderScreen(
         Sheet.Contents -> open?.let {
             ContentsSheet(it, marks, onExport, onClose = { sheet = null }, onChosen = { sheet = null; onChrome(false) })
         }
-        Sheet.Appearance -> if (fixed != null) PagesSheet(fixed, settings) { sheet = null } else AppearanceSheet(settings) { sheet = null }
+        Sheet.Appearance -> if (fixed != null) PagesSheet(fixed, settings, bedtime) { sheet = null } else AppearanceSheet(settings, bedtime) { sheet = null }
         null -> {}
     }
 }
@@ -492,7 +510,7 @@ fun marksOn(page: com.ryuk.recto.layout.Sheet, surface: Surface): List<Mark> {
 
 /** Small, as the page is what matters, and always there while a voice is reading. */
 @Composable
-private fun AloudBar(aloud: ReadAloud, speed: Float) {
+private fun AloudBar(aloud: ReadAloud, bedtime: Bedtime, speed: Float) {
     val isPlaying = aloud.narrator.isPlaying
     Row(
         Modifier.clip(CircleShape).background(palette.surface).border(1.dp, palette.line, CircleShape).padding(horizontal = 6.dp),
@@ -504,17 +522,10 @@ private fun AloudBar(aloud: ReadAloud, speed: Float) {
                 .padding(horizontal = 14.dp),
             Alignment.Center,
         ) { Words("${if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()}×", Type.label) }
-        val sleepAt = aloud.sleepAt
-        val minutes by produceState<Long?>(null, sleepAt) {
-            while (sleepAt != null) {
-                value = ((sleepAt - SystemClock.elapsedRealtime()) / 60_000 + 1).coerceAtLeast(1)
-                delay(5_000)
-            }
-            value = null
-        }
+        val minutes = minutesLeft(bedtime)
         Box(
             Modifier.heightIn(min = 48.dp).clip(CircleShape)
-                .clickable(role = Role.Button, onClickLabel = "Stop after a while", onClick = aloud::nextTimer)
+                .clickable(role = Role.Button, onClickLabel = "Stop after a while", onClick = bedtime::nextTimer)
                 .padding(horizontal = 10.dp),
             Alignment.Center,
         ) {
@@ -527,6 +538,44 @@ private fun AloudBar(aloud: ReadAloud, speed: Float) {
         IconButton("Stop reading aloud", onClick = aloud::stop, draw = CloseIcon)
     }
 }
+
+/** Whole minutes until the sleep timer runs out, counting the one under way; null when it is off. */
+@Composable
+private fun minutesLeft(bedtime: Bedtime): Long? {
+    val sleepAt = bedtime.sleepAt
+    val minutes by produceState<Long?>(null, sleepAt) {
+        while (sleepAt != null) {
+            value = ((sleepAt - SystemClock.elapsedRealtime()) / 60_000 + 1).coerceAtLeast(1)
+            delay(5_000)
+        }
+        value = null
+    }
+    return minutes
+}
+
+/** Warm light and the sleep timer, for reading in bed. */
+@Composable
+private fun Night(settings: Settings, bedtime: Bedtime) {
+    Stepper("Warm light", WARMTH_NAMES[warmthStep(settings.warmth)], WARMTH_NAMES.indices, warmthStep(settings.warmth)) {
+        settings.chooseWarmth(it / WARMTH_NAMES.lastIndex.toFloat())
+    }
+    Column {
+        val left = minutesLeft(bedtime)
+        Words(if (left == null) "Sleep timer" else "Sleep timer, $left min left", Type.body, Modifier.padding(bottom = 6.dp))
+        Row(Modifier.fillMaxWidth().sideways(), Arrangement.spacedBy(8.dp)) {
+            Chip("Off", bedtime.length == 0L) { bedtime.choose(null) }
+            for (length in Bedtime.TIMERS) {
+                val minutes = length / 60_000
+                Chip(if (minutes < 60) "$minutes min" else "${minutes / 60} hour", bedtime.length == length) { bedtime.choose(length) }
+            }
+        }
+        Words("The screen and the voice fade out together.", Type.small, Modifier.padding(top = 6.dp), palette.muted)
+    }
+}
+
+private fun warmthStep(warmth: Float) = (warmth * WARMTH_NAMES.lastIndex).roundToInt().coerceIn(WARMTH_NAMES.indices)
+
+private val WARMTH_NAMES = listOf("Off", "Low", "Medium", "High", "Highest")
 
 @Composable
 private fun ScrollBar(auto: AutoScroll, settings: Settings) {
@@ -789,7 +838,7 @@ private fun Scrubber(reader: OpenBook, page: Stretch, marks: Marks?, aloud: Read
 }
 
 @Composable
-private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
+private fun AppearanceSheet(settings: Settings, bedtime: Bedtime, onClose: () -> Unit) {
     val style = settings.style
     var more by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -817,6 +866,7 @@ private fun AppearanceSheet(settings: Settings, onClose: () -> Unit) {
         }
         settings.fonts.problem?.let { Words(it, Type.small, color = palette.muted) }
         Themes(settings)
+        Night(settings, bedtime)
         AnimatedVisibility(more) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Stepper("Line spacing", SPACING_NAMES[style.spacing], ReadingStyle.SPACINGS, style.spacing) {
@@ -845,7 +895,7 @@ private val FONT_FILES = arrayOf(
 )
 
 @Composable
-private fun Themes(settings: Settings) = Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) {
+private fun Themes(settings: Settings) = Row(Modifier.fillMaxWidth().sideways(), Arrangement.spacedBy(10.dp)) {
     for (choice in ThemeChoice.entries) {
         val colors = paletteFor(choice)
         // Auto is both: light by day, dark by night.
@@ -854,7 +904,8 @@ private fun Themes(settings: Settings) = Row(Modifier.fillMaxWidth(), Arrangemen
         } else {
             SolidColor(colors.paper)
         }
-        Choice(choice.name, settings.theme == choice, background, Modifier.weight(1f), { settings.choose(choice) }) {
+        // Narrow enough that the next one looks out from the edge.
+        Choice(choice.name, settings.theme == choice, background, Modifier.width(64.dp), { settings.choose(choice) }) {
             if (choice == ThemeChoice.Auto) {
                 Row(Modifier.clearAndSetSemantics {}) {
                     Words("A", Type.title, color = Paper.ink)
@@ -869,7 +920,7 @@ private fun Themes(settings: Settings) = Row(Modifier.fillMaxWidth(), Arrangemen
 
 /** The few choices that make sense for fixed pages. */
 @Composable
-private fun PagesSheet(reader: PageReader, settings: Settings, onClose: () -> Unit) {
+private fun PagesSheet(reader: PageReader, settings: Settings, bedtime: Bedtime, onClose: () -> Unit) {
     BottomSheet(onClose, scrim = Color.Transparent) {
         Themes(settings)
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -882,6 +933,7 @@ private fun PagesSheet(reader: PageReader, settings: Settings, onClose: () -> Un
                 Toggle("Color pages like the theme", settings.tintsPages) { settings.choosePages(tint = it) }
                 if (!settings.scrollsPages) Toggle("Cut off white edges", settings.cropsPages) { settings.choosePages(crop = it) }
             }
+            Night(settings, bedtime)
         }
     }
 }

@@ -100,7 +100,7 @@ private fun Remark(text: String) =
     Words(text, Type.body, Modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 40.dp), palette.muted, align = TextAlign.Center)
 
 @Composable
-private fun Snippet(hit: Hit, modifier: Modifier) {
+internal fun Snippet(hit: Hit, modifier: Modifier) {
     val strong = SpanStyle(palette.accent, fontWeight = FontWeight.Bold)
     Words(
         buildAnnotatedString {

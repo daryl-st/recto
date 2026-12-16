@@ -6,7 +6,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,11 +44,14 @@ class ReadAloud(
     private var locale = Locale.getDefault()
     private var preparing: Job? = null
 
-    /** When reading stops by itself, in [SystemClock.elapsedRealtime]; null for never. */
-    var sleepAt by mutableStateOf<Long?>(null)
-        private set
-    private var sleeping: Job? = null
     private var leaving: Job? = null
+
+    /** From 0 to 1, for what is said from now on: the sleep timer fades it out. */
+    var volume: Float
+        get() = voice.volume
+        set(value) {
+            voice.volume = value.coerceIn(0f, 1f)
+        }
 
     private val audio = context.getSystemService(AudioManager::class.java)
     private var resumesLater = false
@@ -131,25 +133,10 @@ class ReadAloud(
     fun stop() {
         preparing?.cancel()
         leaving?.cancel()
-        sleeping?.cancel()
-        sleepAt = null
         isPreparing = false
         narrator.stop()
         quiet()
         voice.release()
-    }
-
-    /** Off, then 15, 30 and 60 minutes, then off again. */
-    fun nextTimer() {
-        val left = sleepAt?.let { it - SystemClock.elapsedRealtime() }
-        val next = TIMERS.firstOrNull { left == null || it > left + 60_000 }
-        sleeping?.cancel()
-        sleepAt = next?.let { SystemClock.elapsedRealtime() + it }
-        if (next != null) sleeping = scope.launch {
-            delay(next)
-            sleepAt = null
-            pause()
-        }
     }
 
     fun nextSpeed() {
@@ -172,6 +159,5 @@ class ReadAloud(
     private companion object {
         val SPEEDS = listOf(0.8f, 1f, 1.2f, 1.4f, 1.6f, 2f)
         const val PATIENCE = 10 * 60_000L
-        val TIMERS = listOf(15, 30, 60).map { it * 60_000L }
     }
 }

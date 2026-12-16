@@ -12,7 +12,7 @@ import java.io.File
 import org.json.JSONException
 import org.json.JSONObject
 
-enum class ThemeChoice { Auto, Paper, Sepia, Dusk, Night }
+enum class ThemeChoice { Auto, Paper, Sepia, Linen, Sage, Rose, Mist, Dusk, Cocoa, Forest, Slate, Ember, Night }
 
 /** How text looks and moves. The defaults should suit most people. */
 data class ReadingStyle(
@@ -109,6 +109,28 @@ class Settings(context: Context) {
     var brightness by mutableStateOf(store.getFloat("brightness", -1f).takeIf { it in 0f..1f })
         private set
 
+    /** Darker than the phone can go: how much of the page is covered in black, up to [MOST_SHADE]. */
+    var shade by mutableStateOf(store.getFloat("shade", 0f).coerceIn(0f, MOST_SHADE))
+        private set
+
+    /** How much blue light is taken out while reading, from 0 for none to 1. */
+    var warmth by mutableStateOf(store.getFloat("warmth", 0f).coerceIn(0f, 1f))
+        private set
+
+    /** Minutes the screen stays on after the last touch while reading; 0 follows the phone, -1 is always. */
+    var screenOn by mutableStateOf(savedScreenOn())
+        private set
+
+    fun chooseWarmth(value: Float, isFinal: Boolean = true) {
+        warmth = value.coerceIn(0f, 1f)
+        if (isFinal) store.edit { putFloat("warmth", warmth) }
+    }
+
+    fun chooseScreenOn(minutes: Int) {
+        screenOn = minutes
+        store.edit { putInt("screenOn", minutes) }
+    }
+
     var sort by mutableStateOf(savedSort())
         private set
 
@@ -176,10 +198,17 @@ class Settings(context: Context) {
         }
     }
 
-    /** Saved only when [isFinal], as it changes with every move of the finger. */
-    fun dim(level: Float?, isFinal: Boolean = true) {
+    /**
+     * Saved only when [isFinal], as it changes with every move of the finger.
+     * [shade] goes on below the darkest the phone can do.
+     */
+    fun dim(level: Float?, shade: Float = 0f, isFinal: Boolean = true) {
         brightness = level
-        if (isFinal) store.edit { putFloat("brightness", level ?: -1f) }
+        this.shade = if (level == null) 0f else shade.coerceIn(0f, MOST_SHADE)
+        if (isFinal) store.edit {
+            putFloat("brightness", level ?: -1f)
+            putFloat("shade", this@Settings.shade)
+        }
     }
 
     /** What was chosen for a comic, as many do not say that they are read from right to left. */
@@ -263,7 +292,7 @@ class Settings(context: Context) {
                 when {
                     key in WORDS && value is String -> putString(key, value)
                     key in NUMBERS && value is Int -> putInt(key, value)
-                    key == "speed" && value is Number -> putFloat(key, value.toFloat())
+                    key in FRACTIONS && value is Number -> putFloat(key, value.toFloat())
                     (key in SWITCHES || key.startsWith("rightToLeft ")) && value is Boolean -> putBoolean(key, value)
                 }
             }
@@ -281,7 +310,11 @@ class Settings(context: Context) {
         tapsForward = store.getBoolean("tapsForward", false)
         edgeBrightness = store.getBoolean("edgeBrightness", false)
         goals = savedGoals()
+        warmth = store.getFloat("warmth", 0f).coerceIn(0f, 1f)
+        screenOn = savedScreenOn()
     }
+
+    private fun savedScreenOn() = store.getInt("screenOn", 0).takeIf { it in SCREEN_ON } ?: 0
 
     private fun savedGoals() = Goals(
         store.getInt("goalDayMinutes", 0).coerceIn(0, 24 * 60),
@@ -312,13 +345,19 @@ class Settings(context: Context) {
 
     private companion object {
         val WORDS = setOf("theme", "font", "sort", "orientation")
-        val NUMBERS = setOf("textSize", "spacing", "margins", "scrollSpeed", "goalDayMinutes", "goalWeekMinutes", "goalMonthBooks", "goalYearBooks")
+        val NUMBERS = setOf("textSize", "spacing", "margins", "scrollSpeed", "goalDayMinutes", "goalWeekMinutes", "goalMonthBooks", "goalYearBooks", "screenOn")
+        val FRACTIONS = setOf("speed", "warmth")
         val SWITCHES = setOf("scroll", "bookStyle", "justify", "scrollsPages", "tintsPages", "cropsPages", "volumeKeys", "tapsForward", "edgeBrightness")
     }
 
     private inline fun <reified T : Enum<T>> named(name: String?, default: T) =
         enumValues<T>().firstOrNull { it.name == name } ?: default
 }
+
+const val MOST_SHADE = 0.8f
+
+/** Choices for how long the screen stays on: as the phone, minutes, or always. */
+val SCREEN_ON = listOf(0, 5, 15, 30, -1)
 
 /** How much someone wants to read. Each goal that is 0 is not shown. */
 data class Goals(val dayMinutes: Int = 0, val weekMinutes: Int = 0, val monthBooks: Int = 0, val yearBooks: Int = 0) {

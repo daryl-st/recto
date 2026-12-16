@@ -1,6 +1,6 @@
 package com.ryuk.recto.ui
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.content.pm.ActivityInfo
 import android.view.Window
 import androidx.compose.animation.AnimatedContent
@@ -56,6 +56,12 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.ryuk.recto.layout.PageFormat
 import java.util.Locale
 import kotlinx.coroutines.delay
+import android.view.WindowManager
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -65,6 +71,7 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
     var chrome by remember(model.isReading) { mutableStateOf(false) }
     UpdateFormat(model, margins)
     ScreenBrightness(window, model.settings.brightness.takeIf { model.isReading })
+    if (model.isReading) KeepScreenOn(window, model.settings.screenOn, model.bedtime)
     ScreenTurn(model.settings.orientation.takeIf { model.isReading })
     SystemBars(window, visible = !model.isReading || chrome, dark = colors.isDark)
 
@@ -91,11 +98,38 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
                     } else {
                         // While leaving, the reader is gone; its paper shrinks back into the cover.
                         val reader = model.reader.takeIf { model.isReading }
-                        Box(shared(model.openId).fillMaxSize()) {
+                        val bedtime = model.bedtime
+                        val filter = NightFilter(model.settings.warmth, maxOf(model.settings.shade, bedtime.fade))
+                        Box(
+                            shared(model.openId).fillMaxSize().nightFilter(filter).pointerInput(bedtime) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    bedtime.touched()
+                                }
+                            },
+                        ) {
                             val export = rememberExport(model, model.openId, model.reader?.info?.title.orEmpty())
-                            ReaderScreen(
-                                reader, model.marks, model.bookFinder, model.lookup, model.settings, model.keys, model.aloud, margins, chrome, { chrome = it }, model::close, export,
-                            )
+                            CompositionLocalProvider(LocalNightFilter provides filter) {
+                                ReaderScreen(
+                                    reader, model.marks, model.bookFinder, model.lookup, model.settings, model.keys, model.aloud, bedtime, margins, chrome, { chrome = it }, model::close, export,
+                                )
+                            }
+                            // Fading or dark, the first touch only brings the page back.
+                            if (bedtime.fade > 0f) {
+                                Box(
+                                    Modifier.fillMaxSize().pointerInput(bedtime) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(pass = PointerEventPass.Initial).consume()
+                                            bedtime.touched()
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
+                                                if (event.changes.none { it.pressed }) break
+                                            }
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -104,6 +138,28 @@ fun App(model: AppModel, window: Window, onPickFile: () -> Unit, onPickFolder: (
             model.locked?.let { locked -> PasswordSheet(locked, model::unlock) }
         }
     }
+}
+
+/**
+ * Keeps the screen on for [minutes] after the last touch while reading, or
+ * always for -1. Once the sleep timer has run out, the phone decides again.
+ */
+@Composable
+private fun KeepScreenOn(window: Window, minutes: Int, bedtime: Bedtime) {
+    val last = bedtime.lastActive
+    val isAsleep = bedtime.isAsleep
+    LaunchedEffect(minutes, last, isAsleep) {
+        if (minutes == 0 || isAsleep) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            return@LaunchedEffect
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (minutes > 0) {
+            delay(minutes * 60_000L - (android.os.SystemClock.elapsedRealtime() - last))
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+    DisposableEffect(window) { onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
 }
 
 @Composable
@@ -179,7 +235,7 @@ private fun UpdateFormat(model: AppModel, margins: PaddingValues) {
 /** Keeps the screen turned one way while reading, if chosen. The library always turns freely. */
 @Composable
 private fun ScreenTurn(orientation: String?) {
-    val activity = LocalContext.current as? Activity ?: return
+    val activity = LocalActivity.current ?: return
     DisposableEffect(activity, orientation) {
         activity.requestedOrientation = when (orientation) {
             "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT

@@ -2,8 +2,6 @@ package com.ryuk.recto.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.border
@@ -30,10 +28,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -144,6 +140,7 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
     Box(Modifier.fillMaxSize().nestedScroll(hiding)) {
     Column(Modifier.fillMaxSize().background(palette.paper).padding(top = insets.calculateTopPadding())) {
         PageTop("Recto") {
+            if (!model.library.books.isNullOrEmpty()) IconButton("Add books", onClick = { sheet = HomeSheet.Add }, draw = PlusIcon)
             IconButton("Search your books", onClick = { model.page = HomePage.Search }, draw = SearchIcon)
             IconButton("Settings", onClick = { model.page = HomePage.Settings }, draw = SettingsIcon)
         }
@@ -170,7 +167,9 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
                         }
                     }
                     items(group.books, key = { it.id }, contentType = { "book" }) { book ->
-                        Shelved(book, model, coverModifier) { sheet = HomeSheet.About(book.id) }
+                        Box(Modifier.animateItem(switchSpec(), switchSpec(), switchSpec())) {
+                            Shelved(book, model, coverModifier) { sheet = HomeSheet.About(book.id) }
+                        }
                     }
                 }
                 if (shelf.count == 0 && shelf.view.isFiltered) {
@@ -180,7 +179,7 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
         }
     }
     AnimatedContent(
-        model.page, transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(120)) }, label = "page",
+        model.page, transitionSpec = { over(isLeaving = targetState == HomePage.Shelf) }, label = "page",
     ) { page ->
         val onClose = { model.page = HomePage.Shelf }
         when (page) {
@@ -192,7 +191,7 @@ fun HomeScreen(model: AppModel, coverModifier: @Composable (Long) -> Modifier, o
         }
     }
     val hasBooks = !model.library.books.isNullOrEmpty()
-    Dock(model, docked && (hasBooks || model.page != HomePage.Shelf), onAdd = { sheet = HomeSheet.Add }.takeIf { model.page == HomePage.Shelf && hasBooks })
+    Dock(model, docked && !model.isReviewing && (hasBooks || model.page != HomePage.Shelf))
     }
     // KOReader's notes were not in the library's folders, so ask where they are.
     LaunchedEffect(model.askForFolder) {
@@ -229,7 +228,7 @@ val DOCK_ROOM = 112.dp
  * that adds books beside it on the shelf.
  */
 @Composable
-private fun BoxScope.Dock(model: AppModel, shown: Boolean, onAdd: (() -> Unit)?) {
+private fun BoxScope.Dock(model: AppModel, shown: Boolean) {
     val visible = shown && model.page in listOf(HomePage.Shelf, HomePage.Notebook, HomePage.Reading)
     val bottom = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
     val colors = palette
@@ -238,20 +237,20 @@ private fun BoxScope.Dock(model: AppModel, shown: Boolean, onAdd: (() -> Unit)?)
         enter = fadeIn(tween(180)) + slideInVertically(tween(260)) { it / 2 },
         exit = fadeOut(tween(140)) + slideOutVertically(tween(220)) { it / 2 },
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                Modifier
-                    .shadow(10.dp, CircleShape, ambientColor = colors.ink.copy(alpha = 0.25f), spotColor = colors.ink.copy(alpha = 0.25f))
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .border(1.dp, colors.line, CircleShape)
-                    .padding(5.dp)
-                    .selectableGroup(),
-            ) {
+        Row(
+            Modifier
+                .shadow(10.dp, CircleShape, ambientColor = colors.ink.copy(alpha = 0.25f), spotColor = colors.ink.copy(alpha = 0.25f))
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(1.dp, colors.line, CircleShape)
+                .padding(5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(Modifier.selectableGroup()) {
                 for ((label, page, icon) in listOf(Triple("Shelf", HomePage.Shelf, ShelfIcon), Triple("Notes", HomePage.Notebook, NotesIcon), Triple("Reading", HomePage.Reading, ReadingIcon))) {
                     val chosen = model.page == page
-                    val tint by animateColorAsState(if (chosen) colors.accent.copy(alpha = 0.14f) else Color.Transparent, tween(200), label = "dock")
-                    val ink by animateColorAsState(if (chosen) colors.accent else colors.muted, tween(200), label = "dock ink")
+                    val tint by animateColorAsState(if (chosen) colors.accent.copy(alpha = 0.14f) else Color.Transparent, switchSpec(), label = "dock")
+                    val ink by animateColorAsState(if (chosen) colors.accent else colors.muted, switchSpec(), label = "dock ink")
                     Column(
                         Modifier
                             .width(78.dp)
@@ -265,19 +264,6 @@ private fun BoxScope.Dock(model: AppModel, shown: Boolean, onAdd: (() -> Unit)?)
                         Words(label, Type.small.copy(fontWeight = if (chosen) FontWeight.Medium else FontWeight.Normal), Modifier.padding(top = 2.dp), ink)
                     }
                 }
-            }
-            AnimatedVisibility(onAdd != null, enter = fadeIn(tween(160)) + scaleIn(tween(200), 0.6f), exit = fadeOut(tween(120)) + scaleOut(tween(160), 0.6f)) {
-                Box(
-                    Modifier
-                        .padding(start = 12.dp)
-                        .size(60.dp)
-                        .shadow(10.dp, CircleShape, ambientColor = colors.accent.copy(alpha = 0.4f), spotColor = colors.accent.copy(alpha = 0.4f))
-                        .clip(CircleShape)
-                        .background(colors.accent)
-                        .clickable(role = Role.Button, onClickLabel = "Add books") { onAdd?.invoke() }
-                        .semantics { contentDescription = "Add books" },
-                    Alignment.Center,
-                ) { Canvas(Modifier.size(22.dp)) { PlusIcon(colors.onAccent) } }
             }
         }
     }
@@ -391,7 +377,7 @@ private fun Progress(value: Float, modifier: Modifier = Modifier) {
 
 /**
  * [width] is about how wide it will be drawn. With [showsState], how far it
- * was read is a line along the bottom, and a finished book has a tick.
+ * was read is a line along the bottom, full once the book is finished.
  */
 @Composable
 fun Cover(book: ShelfBook, model: AppModel, width: Dp, modifier: Modifier, showsState: Boolean = false) {
@@ -412,18 +398,12 @@ fun Cover(book: ShelfBook, model: AppModel, width: Dp, modifier: Modifier, shows
                 Words(shownTitle(book.title), Type.label.copy(fontFamily = Type.title.fontFamily), color = Color(0xFFFFF6E9), maxLines = 6)
             }
         }
-        if (showsState && book.finished) {
-            Box(
-                Modifier.align(Alignment.TopEnd).padding(6.dp).size(22.dp).clip(CircleShape).background(colors.accent)
-                    .semantics { contentDescription = "Finished" },
-                Alignment.Center,
-            ) { Canvas(Modifier.size(14.dp)) { CheckIcon(colors.onAccent) } }
-        } else if (showsState && book.openedAt > 0) {
+        if (showsState && (book.finished || book.openedAt > 0)) {
             Box(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.Black.copy(alpha = 0.35f))
-                    .semantics { contentDescription = "${percent(book.progress)} read" },
+                    .semantics { contentDescription = if (book.finished) "Finished" else "${percent(book.progress)} read" },
             ) {
-                Box(Modifier.fillMaxWidth(book.progress.coerceIn(0.02f, 1f)).fillMaxHeight().background(colors.accent))
+                Box(Modifier.fillMaxWidth(if (book.finished) 1f else book.progress.coerceIn(0.02f, 1f)).fillMaxHeight().background(colors.accent))
             }
         }
     }
@@ -464,6 +444,6 @@ fun shownTitle(title: String) = title.replace(CATALOG, "").ifBlank { title }
 private val CATALOG = Regex("""^The Project Gutenberg e-?book,?\s*(#\d+:\s*|of\s+)""", RegexOption.IGNORE_CASE)
 
 /** Book-cloth colors for books without a cover. */
-private val CLOTH = listOf(0xFF7C3B26, 0xFF5B5A34, 0xFF2F5350, 0xFF6B4A2B, 0xFF5E3347, 0xFF3D4A63).map { Color(it) }
+internal val CLOTH = listOf(0xFF7C3B26, 0xFF5B5A34, 0xFF2F5350, 0xFF6B4A2B, 0xFF5E3347, 0xFF3D4A63).map { Color(it) }
 
 fun percent(progress: Float) = "${(progress * 100).toInt()}%"

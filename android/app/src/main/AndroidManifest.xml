@@ -52,6 +52,16 @@
                 <data android:mimeType="application/x-cbr" />
             </intent-filter>
         </activity>
+        <!-- Lends pictures made for sharing, such as quote cards, to the app they go to. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/shared_files" />
+        </provider>
         <service
             android:name=".speech.NarrationService"
             android:exported="false"

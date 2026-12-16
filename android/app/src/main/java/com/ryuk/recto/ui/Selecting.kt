@@ -47,6 +47,7 @@ import com.ryuk.recto.layout.Sheet
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 /** Selected text, as chapter offsets. [editing] is the id of the highlight it belongs to, or 0. */
@@ -219,6 +220,10 @@ fun SelectionLayer(
     /** Looks up the selected text. */
     define: suspend (Selection) -> List<Definition>,
     onDefine: (List<Definition>) -> Unit,
+    /** Where a selected name was met before, if it looks like one. */
+    whoIs: suspend (Selection) -> Named?,
+    onWhoIs: (Named) -> Unit,
+    reader: OpenBook?,
     onNote: (Selection) -> Unit,
     onCopy: (Selection) -> Unit,
     onShare: (Selection) -> Unit,
@@ -230,10 +235,19 @@ fun SelectionLayer(
     Handle(state, isStart = true) { marks?.resized(state) }
     Handle(state, isStart = false) { marks?.resized(state) }
     var meaning by remember(state) { mutableStateOf<Pair<Selection, List<Definition>>?>(null) }
+    var named by remember(state) { mutableStateOf<Named?>(null) }
     val search by rememberUpdatedState(define)
+    val find by rememberUpdatedState(whoIs)
     // Starts while the finger is still down, so that the menu appears complete.
     LaunchedEffect(state) {
-        snapshotFlow { state.selection }.collectLatest { chosen -> meaning = chosen?.let { it to search(it) } }
+        snapshotFlow { state.selection }.collectLatest { chosen ->
+            named = null
+            val found = chosen?.let { it to search(it) }
+            meaning = found
+            // Looking through the book takes a moment: not for every move of a handle.
+            if (chosen != null) delay(150)
+            named = chosen?.let { find(it) }?.takeIf { isName(it.mentions, found?.second.orEmpty()) }
+        }
     }
     if (isHeld) return
     val selection = state.selection ?: return
@@ -266,7 +280,12 @@ fun SelectionLayer(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val old = marks?.all?.firstOrNull { it.id == selection.editing }
-        meaning?.takeIf { it.first == selection }?.let { (_, found) -> FirstMeaning(found) { onDefine(found) } }
+        val name = named?.takeIf { it.selection == selection }
+        if (name != null) {
+            FirstMention(name, reader) { onWhoIs(name) }
+        } else {
+            meaning?.takeIf { it.first == selection }?.let { (_, found) -> FirstMeaning(found) { onDefine(found) } }
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             palette.markers.forEachIndexed { index, marker ->
                 val isChosen = old?.color?.toInt() == index

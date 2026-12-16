@@ -22,6 +22,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.ryuk.recto.core.Steady
 
 /**
  * What is on the shelf. The database is only used on one worker; the state
@@ -114,11 +115,11 @@ class Library(private val context: Context, private val scope: CoroutineScope) {
         }
     }
 
-    fun addReading(id: Long, seconds: Long, words: Long, wordSeconds: Long) {
+    fun addReading(id: Long, seconds: Long, steady: Steady) {
         val day = LocalDate.now().toEpochDay()
         DATABASE.execute {
             try {
-                store.addReading(id, day, seconds, words, wordSeconds)
+                store.addReading(id, day, seconds, steady)
             } catch (e: BookException) {
                 Log.w("Recto", "could not save the reading time", e)
             }

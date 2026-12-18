@@ -10,6 +10,9 @@ plugins {
 
 val ndk = "28.2.13676358"
 
+// 32-bit ARM is for cheaper phones: many run a 32-bit Android even on a 64-bit processor.
+val processors = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+
 // The release key lives outside the repository; -PreleaseKey=<file> points elsewhere.
 val releaseKey = Properties()
 val releaseKeyFile = File(providers.gradleProperty("releaseKey").getOrElse(System.getProperty("user.home") + "/.config/recto/release.properties"))
@@ -59,7 +62,7 @@ val buildCore = tasks.register<BuildCore>("buildCore") {
     val repository = rootDir.parentFile
     root = repository
     ndkDir = androidComponents.sdkComponents.sdkDirectory.map { it.dir("ndk/$ndk") }
-    abis = listOf("arm64-v8a", "x86_64")
+    abis = processors
     sources.from(
         fileTree(repository) {
             include("Cargo.toml", "Cargo.lock", "core/src/**", "core/Cargo.toml", "ffi/**")
@@ -74,13 +77,13 @@ android {
 
     defaultConfig {
         // Libraries bring code for processors that the core is not built for.
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        ndk { abiFilters += processors }
         applicationId = "com.ryuk.recto"
         manifestPlaceholders["label"] = "Recto"
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.9.0-beta.1"
+        versionCode = 3
+        versionName = "0.9.0-beta.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -93,12 +96,12 @@ android {
         }
     }
 
-    // One APK for each kind of processor, and one that holds both, for handing out by hand.
+    // One APK for each kind of processor, and one that holds them all, for handing out by hand.
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "x86_64")
+            include(*processors.toTypedArray())
             isUniversalApk = true
         }
     }

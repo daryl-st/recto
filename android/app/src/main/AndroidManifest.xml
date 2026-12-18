@@ -10,6 +10,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
 
+    <!-- Lets Mettle, the same author's habit app, read how many minutes were read each day.
+         Only apps signed with a key listed in reading_readers get it. -->
+    <permission
+        android:name="${applicationId}.permission.READ_READING_TIME"
+        android:knownCerts="@array/reading_readers"
+        android:label="Read minutes read in Recto"
+        android:protectionLevel="signature|knownSigner" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
@@ -62,6 +70,12 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/shared_files" />
         </provider>
+        <!-- Minutes read per day, and nothing else, for the apps above. -->
+        <provider
+            android:name=".data.ReadingTimeProvider"
+            android:authorities="${applicationId}.reading"
+            android:exported="true"
+            android:readPermission="${applicationId}.permission.READ_READING_TIME" />
         <service
             android:name=".speech.NarrationService"
             android:exported="false"

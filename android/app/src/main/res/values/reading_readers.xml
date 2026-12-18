@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- SHA-256 of the keys that sign Mettle: allowed to read minutes read per day. -->
+    <string-array name="reading_readers" translatable="false">
+        <!-- Mettle debug builds, signed with this PC's debug key. -->
+        <item>11bfd9599ba6c7d58872058a23050ab89d1477c8b94793332b0d4cfbf3eb2b8b</item>
+    </string-array>
+</resources>

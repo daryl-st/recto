@@ -4,5 +4,7 @@
     <string-array name="reading_readers" translatable="false">
         <!-- Mettle debug builds, signed with this PC's debug key. -->
         <item>11bfd9599ba6c7d58872058a23050ab89d1477c8b94793332b0d4cfbf3eb2b8b</item>
+        <!-- Mettle's release key. -->
+        <item>ced18ac942eaab654676e06d4947392a699d7ec4eeb208fac3b853e9329e3a0c</item>
     </string-array>
 </resources>

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::keys::Keys;
 use crate::theme::PALETTES;
 
 pub const FAMILIES: [(&str, &str); 2] = [("Literata", "Literata"), ("Atkinson", "Atkinson Hyperlegible Next")];
@@ -57,13 +58,14 @@ pub struct Settings {
     /// Books whose direction was chosen by hand, and whether it is right to left.
     pub right_to_left: BTreeMap<i64, bool>,
     pub goals: Goals,
+    pub keys: Keys,
     /// Order of the shelf, one of [`crate::shelf::Sort::ALL`].
     pub sort: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), sort: 0 }
+        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), keys: Keys::default(), sort: 0 }
     }
 }
 
@@ -111,6 +113,7 @@ impl Settings {
             print: flag("print", default.print),
             right_to_left: value["rightToLeft"].as_object().into_iter().flatten().filter_map(|(id, is)| Some((id.parse().ok()?, is.as_bool()?))).collect(),
             goals: Goals::from_json(value),
+            keys: Keys::from_json(&value["keys"]),
             sort: number("sort", 0).min(4),
         }
     }
@@ -149,6 +152,7 @@ impl Settings {
             "rightToLeft": self.right_to_left.iter().map(|(id, is)| (id.to_string(), json!(is))).collect::<serde_json::Map<_, _>>(), "sort": self.sort,
         });
         self.goals.write(&mut value);
+        value["keys"] = self.keys.to_json();
         value
     }
 

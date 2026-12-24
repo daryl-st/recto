@@ -15,6 +15,7 @@ use jiff::civil::Date;
 use crate::dates::{duration, number, of, spoken};
 use crate::diary::Diary;
 use crate::home::Home;
+use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::{Reader, frame};
 use crate::settings::{FAMILIES, Goals};
@@ -85,16 +86,13 @@ impl Reading {
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let keys = event.keystroke.modifiers;
-        if keys.control || keys.alt || keys.platform {
-            return;
-        }
-        match event.keystroke.key.as_str() {
-            "escape" if self.sets_goals => self.sets_goals = false,
-            "escape" | "backspace" => cx.emit(Leaf::Leave),
-            "g" => self.sets_goals = !self.sets_goals,
-            "left" | "h" => self.turn_year(-1, cx),
-            "right" | "l" => self.turn_year(1, cx),
+        let command = self.reader.read(cx).settings.keys.command(Group::Pages, &event.keystroke);
+        match (event.keystroke.key.as_str(), command) {
+            ("escape", _) if self.sets_goals => self.sets_goals = false,
+            ("escape", _) | (_, Some(Command::Leave)) => cx.emit(Leaf::Leave),
+            (_, Some(Command::Goals)) => self.sets_goals = !self.sets_goals,
+            (_, Some(Command::YearBefore)) => self.turn_year(-1, cx),
+            (_, Some(Command::YearAfter)) => self.turn_year(1, cx),
             _ => return,
         }
         cx.stop_propagation();

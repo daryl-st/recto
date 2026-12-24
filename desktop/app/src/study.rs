@@ -12,6 +12,7 @@ use gpui::{
 use recto_core::{Annotation, Hit, MarkedBook, ShelfBook};
 
 use crate::field::{Field, Typed};
+use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::{Reader, frame, marker, snippet};
 use crate::scholar::Question;
@@ -224,6 +225,11 @@ impl Study {
         cx.notify();
     }
 
+    /// Letters go into a field now.
+    pub fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        [&self.filter, &self.typing].iter().any(|field| field.read(cx).focus.is_focused(window))
+    }
+
     pub fn looked_everywhere(&mut self, number: u64, cx: &mut Context<Self>) {
         if number == self.number {
             self.is_done = true;
@@ -232,8 +238,8 @@ impl Study {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let keys = event.keystroke.modifiers;
-        let is_typing = [&self.filter, &self.typing].iter().any(|field| field.read(cx).focus.is_focused(window));
+        let is_typing = self.is_typing(window, cx);
+        let command = self.reader.read(cx).settings.keys.command(Group::Pages, &event.keystroke);
         match event.keystroke.key.as_str() {
             "escape" if self.filter.read(cx).focus.is_focused(window) => {
                 self.filter.update(cx, Field::clear);
@@ -241,9 +247,9 @@ impl Study {
                 window.focus(&self.focus, cx);
             }
             "escape" => cx.emit(Turn::Leave),
-            _ if is_typing || keys.control || keys.alt || keys.platform => return,
-            "/" => window.focus(&self.filter.read(cx).focus.clone(), cx),
-            "backspace" => cx.emit(Turn::Leave),
+            _ if is_typing => return,
+            _ if command == Some(Command::Filter) && self.subject == Subject::Notes => window.focus(&self.filter.read(cx).focus.clone(), cx),
+            _ if command == Some(Command::Leave) => cx.emit(Turn::Leave),
             _ => return,
         }
         cx.stop_propagation();

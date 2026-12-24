@@ -4,6 +4,7 @@ use gpui::{Context, CursorStyle, Entity, EventEmitter, KeyDownEvent, MouseButton
 use recto_core::{ShelfBook, TocEntry};
 
 use crate::field::{Field, Typed};
+use crate::keys::{Command, Keys, shown};
 use crate::settings::FAMILIES;
 use crate::shelf::matches;
 use crate::theme::{PALETTES, Palette, color};
@@ -29,6 +30,7 @@ pub enum Action {
     Theme(&'static str),
     Scroll,
     Fullscreen,
+    Shortcuts,
     Quit,
 }
 
@@ -52,13 +54,14 @@ pub struct Finder {
 impl EventEmitter<Action> for Finder {}
 
 impl Finder {
-    pub fn new(books: Vec<ShelfBook>, toc: Vec<TocEntry>, colors: Palette, cx: &mut Context<Self>) -> Self {
+    pub fn new(books: Vec<ShelfBook>, toc: Vec<TocEntry>, keys: &Keys, colors: Palette, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Field::new("A book, a chapter, something to do", colors, cx));
         cx.subscribe(&field, |this, _, typed: &Typed, cx| match typed {
             Typed::Changed => this.search(cx),
             Typed::Done => cx.emit(this.found.get(this.at).map_or(Action::Close, |&index| this.entries[index].action.clone())),
         })
         .detach();
+        let hint = |command: Command| keys.get(command).first().map_or_else(|| "Go".to_owned(), |key| shown(key));
         let entry = |name: &str, note: &str, action| Entry { name: name.into(), note: note.into(), action };
         let mut entries: Vec<Entry> = books.into_iter().map(|book| entry(&book.title, &book.author, Action::Book(book.id, book.uri))).collect();
         entries.extend(toc.into_iter().map(|part| entry(&part.title, "In this book", Action::Chapter(part.chapter, part.anchor))));
@@ -67,15 +70,16 @@ impl Finder {
             entry("Notes", "Go", Action::Notes),
             entry("Reading", "Go", Action::Reading),
             entry("Search all books", "Go", Action::Search(String::new())),
-            entry("Open a file", "Ctrl O", Action::PickFile),
+            entry("Open a file", &hint(Command::OpenFile), Action::PickFile),
             entry("Add a folder", "Library", Action::PickFolder),
             entry("Look for new books", "Library", Action::Look),
             entry("Sync with your phone", "Library", Action::Sync),
             entry("Back up everything", "Library", Action::Backup),
             entry("Restore a backup", "Library", Action::Restore),
             entry("Scroll or turn pages", "Reading", Action::Scroll),
-            entry("Full screen", "F11", Action::Fullscreen),
-            entry("Quit", "Ctrl Q", Action::Quit),
+            entry("Full screen", &hint(Command::Fullscreen), Action::Fullscreen),
+            entry("Keyboard shortcuts", &hint(Command::Shortcuts), Action::Shortcuts),
+            entry("Quit", &hint(Command::Quit), Action::Quit),
         ]);
         let themes = std::iter::once("Auto").chain(PALETTES.iter().map(|palette| palette.name));
         entries.extend(themes.map(|name| entry(name, "Theme", Action::Theme(name))));

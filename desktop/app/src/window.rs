@@ -11,10 +11,12 @@ use crate::finder::{Action, Finder};
 use crate::home::{Home, Wish};
 use crate::librarian::{Errand, News};
 use crate::motion::Glide;
-use crate::reader::{Leave, Reader};
+use crate::keys::{Command, Group};
+use crate::reader::{Leave, Reader, ShowKeys};
 use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
 use crate::settings::FAMILIES;
+use crate::shortcuts::{Done, Shortcuts};
 use crate::study::{self, Study, Subject, Turn};
 use crate::theme::{color, palette};
 use crate::worker::{Answer, Ask, Place};
@@ -30,6 +32,7 @@ enum View {
     Book,
     Study,
     Reading,
+    Shortcuts,
 }
 
 /// What a file or folder is picked for.
@@ -54,6 +57,9 @@ pub struct Recto {
     pub home: Entity<Home>,
     study: Entity<Study>,
     reading: Entity<Reading>,
+    shortcuts: Entity<Shortcuts>,
+    /// Where the page with the shortcuts leads back to.
+    before_shortcuts: View,
     /// The book in view was read elsewhere, so it is read anew once left.
     is_stale: bool,
     /// Where another device is in the book in view, and how far that is.
@@ -79,6 +85,7 @@ impl Recto {
             Wish::Open(book) => this.open_known(book.id, book.uri.clone().into(), window, cx),
             Wish::GoOn => this.go_on(window, cx),
             Wish::Study(subject) => this.go_study(*subject, None, window, cx),
+            Wish::Shortcuts => this.go_shortcuts(window, cx),
             Wish::Reading => this.go_reading(window, cx),
             Wish::PickFile => this.pick(Pick::File, cx),
             Wish::PickFolder => this.pick(Pick::Folder, cx),
@@ -105,6 +112,9 @@ impl Recto {
             Leaf::Leave => this.show_desk(window, cx),
         })
         .detach();
+        let shortcuts = cx.new(|cx| Shortcuts::new(reader.clone(), cx));
+        cx.subscribe_in(&shortcuts, window, |this, _, _: &Done, window, cx| this.leave_shortcuts(window, cx)).detach();
+        cx.subscribe_in(&reader, window, |this, _, _: &ShowKeys, window, cx| this.go_shortcuts(window, cx)).detach();
         cx.observe_window_activation(window, |this, window, cx| {
             let is_active = window.is_window_active();
             this.reader.update(cx, |reader, _| reader.attend(is_active));
@@ -136,6 +146,8 @@ impl Recto {
             home,
             study,
             reading,
+            shortcuts,
+            before_shortcuts: View::Desk,
             is_stale: false,
             elsewhere: None,
             finder: None,
@@ -164,6 +176,7 @@ impl Recto {
             View::Book => self.reader.read(cx).focus.clone(),
             View::Desk => self.home.read(cx).focus.clone(),
             View::Reading => self.reading.read(cx).focus.clone(),
+            View::Shortcuts => self.shortcuts.read(cx).focus.clone(),
             View::Study => return self.study.update(cx, |study, cx| study.focus(window, cx)),
         };
         window.focus(&focus, cx);
@@ -172,7 +185,10 @@ impl Recto {
     fn turn_to(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         if self.view != view {
             if view == View::Book {
-                self.came_from = self.view;
+                // A look at the shortcuts changes nothing about that.
+                if self.view != View::Shortcuts {
+                    self.came_from = self.view;
+                }
                 self.reader.update(cx, |reader, _| reader.enter());
             } else if self.view == View::Book {
                 self.reader.update(cx, |reader, cx| reader.settle(cx));
@@ -210,6 +226,20 @@ impl Recto {
         window.set_window_title("Recto");
         self.home.update(cx, Home::come);
         self.turn_to(View::Desk, window, cx);
+    }
+
+    /// Shows the shortcuts, or goes back if they are there.
+    fn go_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == View::Shortcuts {
+            return self.leave_shortcuts(window, cx);
+        }
+        self.before_shortcuts = self.view;
+        self.shortcuts.update(cx, Shortcuts::come);
+        self.turn_to(View::Shortcuts, window, cx);
+    }
+
+    fn leave_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn_to(self.before_shortcuts, window, cx);
     }
 
     fn go_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -487,7 +517,8 @@ impl Recto {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let books = self.home.read(cx).library.books.clone();
         let toc = if self.view == View::Book { self.reader.read(cx).toc().to_vec() } else { Vec::new() };
-        let finder = cx.new(|cx| Finder::new(books, toc, colors, cx));
+        let keys = self.reader.read(cx).settings.keys.clone();
+        let finder = cx.new(|cx| Finder::new(books, toc, &keys, colors, cx));
         let focus = finder.read(cx).field.read(cx).focus.clone();
         window.focus(&focus, cx);
         cx.subscribe_in(&finder, window, |this, _, action: &Action, window, cx| {
@@ -508,6 +539,7 @@ impl Recto {
             Action::Desk => self.show_desk(window, cx),
             Action::Notes => self.go_study(Subject::Notes, None, window, cx),
             Action::Search(text) => self.go_study(Subject::Search, Some(text), window, cx),
+            Action::Shortcuts => self.go_shortcuts(window, cx),
             Action::Reading => self.go_reading(window, cx),
             Action::Sync if self.home.read(cx).synced.folder.is_some() => _ = self.errands.send(Errand::Sync),
             Action::Sync => self.pick(Pick::Sync, cx),
@@ -535,13 +567,29 @@ impl Recto {
             self.leave_locked(window, cx);
             return cx.stop_propagation();
         }
-        let is_typing = (self.finder.is_some() || self.locked.is_some()) && key != "k";
-        match key {
-            _ if is_typing => return,
-            "k" if event.keystroke.modifiers.control && self.locked.is_none() => self.find(window, cx),
-            "o" if event.keystroke.modifiers.control => self.pick(Pick::File, cx),
-            "q" | "w" if event.keystroke.modifiers.control => window.remove_window(),
-            "f11" => window.toggle_fullscreen(),
+        if self.view == View::Shortcuts && self.shortcuts.read(cx).is_waiting() {
+            return;
+        }
+        let Some(command) = self.reader.read(cx).settings.keys.command(Group::Everywhere, &event.keystroke) else { return };
+        // Letters and signs that go into a field are not commands.
+        let keys = event.keystroke.modifiers;
+        let is_letter = !(keys.control || keys.alt || keys.platform) && (key == "space" || key.chars().count() == 1);
+        let is_typing = self.finder.is_some() || self.locked.is_some() || match self.view {
+            View::Book => self.reader.read(cx).is_typing(window, cx),
+            View::Desk => self.home.read(cx).is_typing(window, cx),
+            View::Study => self.study.read(cx).is_typing(window, cx),
+            View::Reading | View::Shortcuts => false,
+        };
+        if is_letter && is_typing || self.locked.is_some() {
+            return;
+        }
+        match command {
+            Command::Find => self.find(window, cx),
+            _ if self.finder.is_some() => return,
+            Command::OpenFile => self.pick(Pick::File, cx),
+            Command::Quit => window.remove_window(),
+            Command::Fullscreen => window.toggle_fullscreen(),
+            Command::Shortcuts => self.go_shortcuts(window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -561,6 +609,7 @@ impl Render for Recto {
             View::Desk => self.home.clone().into_any_element(),
             View::Study => self.study.clone().into_any_element(),
             View::Reading => self.reading.clone().into_any_element(),
+            View::Shortcuts => self.shortcuts.clone().into_any_element(),
         };
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .capture_key_down(cx.listener(Self::key))

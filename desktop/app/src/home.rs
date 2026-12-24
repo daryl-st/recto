@@ -17,6 +17,7 @@ use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
 use crate::dates;
 use crate::librarian::{Errand, Library, Synced};
+use crate::keys::{Command, Group, shown};
 use crate::motion::Glide;
 use crate::reader::{EDGE, PANEL, Panel, Reader, frame, panel};
 use crate::settings::FAMILIES;
@@ -42,6 +43,7 @@ pub enum Wish {
     PickFolder,
     Study(Subject),
     Reading,
+    Shortcuts,
     SyncFolder,
     Backup,
     Restore,
@@ -144,6 +146,11 @@ impl Home {
         }
     }
 
+    /// Letters go into a field now.
+    pub fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.field.read(cx).focus.is_focused(window)
+    }
+
     pub fn ask(&self, errand: Errand) {
         _ = self.errands.send(errand);
     }
@@ -239,35 +246,33 @@ impl Home {
         if self.field.read(cx).focus.is_focused(window) && event.keystroke.key != "escape" {
             return;
         }
-        let keys = event.keystroke.modifiers;
-        if keys.control || keys.alt || keys.platform {
-            return;
+        if event.keystroke.key == "escape" {
+            if !self.close_all(cx) {
+                self.selected = None;
+                self.list.scroll_to(ListOffset::default());
+            }
+            return cx.notify();
         }
-        match event.keystroke.key.as_str() {
-            "right" | "l" => self.select(1, cx),
-            "left" | "h" => self.select(-1, cx),
-            "down" | "j" => self.select(self.columns as isize, cx),
-            "up" | "k" => self.select(-(self.columns as isize), cx),
-            "enter" | "space" => match self.selected.and_then(|id| self.library.books.iter().find(|book| book.id == id)) {
+        let Some(command) = self.reader.read(cx).settings.keys.command(Group::Desk, &event.keystroke) else { return };
+        match command {
+            Command::ShelfRight => self.select(1, cx),
+            Command::ShelfLeft => self.select(-1, cx),
+            Command::ShelfDown => self.select(self.columns as isize, cx),
+            Command::ShelfUp => self.select(-(self.columns as isize), cx),
+            Command::Read => match self.selected.and_then(|id| self.library.books.iter().find(|book| book.id == id)) {
                 Some(book) => cx.emit(Wish::Open(book.clone())),
                 None => cx.emit(Wish::GoOn),
             },
-            "i" => {
+            Command::About => {
                 let current = self.current(cx).map(|index| self.library.books[index].id);
                 if let Some(book) = self.selected.or(current) {
                     self.tell_about(book, cx);
                 }
             }
-            "c" | "tab" => self.slide_shelves(!self.shelves.is_open(), false, cx),
-            "n" => cx.emit(Wish::Study(Subject::Notes)),
-            "r" => cx.emit(Wish::Reading),
-            "/" => cx.emit(Wish::Study(Subject::Search)),
-            "escape" => {
-                if !self.close_all(cx) {
-                    self.selected = None;
-                    self.list.scroll_to(ListOffset::default());
-                }
-            }
+            Command::Folders => self.slide_shelves(!self.shelves.is_open(), false, cx),
+            Command::GoNotes => cx.emit(Wish::Study(Subject::Notes)),
+            Command::GoReading => cx.emit(Wish::Reading),
+            Command::GoSearch => cx.emit(Wish::Study(Subject::Search)),
             _ => return,
         }
         cx.notify();
@@ -534,6 +539,8 @@ impl Home {
     /// Folders and collections.
     fn shelves_panel(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let mut inside = div().id("shelves").overflow_y_scroll().px(px(12.0)).pt(px(26.0)).pb(px(16.0)).child(heading("Folders", colors));
+        let keys = self.reader.read(cx).settings.keys.clone();
+        let hint = |command: Command| div().text_size(px(12.0)).text_color(color(colors.muted)).children(keys.get(command).first().map(|key| shown(key)));
         let removal = |what: Remove, name: String, note: String, cx: &mut Context<Self>| {
             let is_sure = self.sure == Some(what);
             let key = match what { Remove::Folder(id) => format!("folder {id}"), Remove::Collection(id) => format!("collection {id}"), Remove::Sync => "sync".into() };
@@ -563,7 +570,7 @@ impl Home {
             .when(!self.library.folders.is_empty(), |inside| {
                 inside.child(line("look", colors).child("Look for new books").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Scan))))
             })
-            .child(line("open file", colors).child(div().flex_1().child("Open a file")).child(div().text_size(px(12.0)).text_color(color(colors.muted)).child("Ctrl O"))
+            .child(line("open file", colors).child(div().flex_1().child("Open a file")).child(hint(Command::OpenFile))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFile))));
         if !self.library.collections.is_empty() {
             inside = inside.child(div().h(px(18.0))).child(heading("Collections", colors));
@@ -587,6 +594,8 @@ impl Home {
         inside.child(div().h(px(18.0))).child(heading("Backup", colors))
             .child(line("backup", colors).child("Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
             .child(line("restore", colors).child("Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))))
+            .child(div().h(px(18.0)))
+            .child(line("shortcuts", colors).child(div().flex_1().child("Keyboard shortcuts")).child(hint(Command::Shortcuts)).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Shortcuts))))
     }
 
     fn details_panel(&mut self, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {

@@ -24,6 +24,7 @@ use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
+use crate::keys::{Command, Group, shown};
 use crate::motion::Glide;
 use crate::scholar::{Anchors, Question, Reply};
 use crate::settings::{FAMILIES, Settings};
@@ -61,6 +62,11 @@ pub fn panel(inside: Stateful<gpui::Div>, is_left: bool, part: f32, colors: Pale
 pub struct Leave;
 
 impl gpui::EventEmitter<Leave> for Reader {}
+
+/// Asks for the page with the shortcuts.
+pub struct ShowKeys;
+
+impl gpui::EventEmitter<ShowKeys> for Reader {}
 
 struct Shelf {
     id: i64,
@@ -407,6 +413,11 @@ impl Reader {
     /// The book that is open, and where reading is in it.
     pub fn reading(&self) -> Option<(i64, Place)> {
         self.book.as_ref().map(|book| (book.id, self.place))
+    }
+
+    /// Letters go into a field now.
+    pub fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        [&self.typing, &self.writing].iter().any(|field| field.read(cx).focus.is_focused(window))
     }
 
     pub fn toc(&self) -> &[TocEntry] {
@@ -929,71 +940,76 @@ impl Reader {
                 }
                 "down" if typing => self.next_hit(true, cx),
                 "up" if typing => self.next_hit(false, cx),
-                "f" if keys.control && typing => self.toggle_part(Part::Search, window, cx),
+                _ if typing && keys.control && self.settings.keys.command(Group::Book, &event.keystroke) == Some(Command::Search) => self.toggle_part(Part::Search, window, cx),
                 _ => return,
             }
             cx.stop_propagation();
             return cx.notify();
         }
-        if keys.control || keys.alt || keys.platform {
-            match key {
-                "=" | "+" if keys.control && self.fixed.is_some() => self.zoom_to(self.zoom() * 1.2, None, true, cx),
-                "-" if keys.control && self.fixed.is_some() => self.zoom_to(self.zoom() / 1.2, None, true, cx),
-                "0" if keys.control && self.fixed.is_some() => self.zoom_to(1.0, None, true, cx),
-                "right" | "left" if keys.control && self.fixed.is_some() => self.go_entry((key == "right") != self.is_right_to_left(), cx),
-                "=" | "+" if keys.control => self.change(cx, |s| s.step_size(1)),
-                "-" if keys.control => self.change(cx, |s| s.step_size(-1)),
-                "0" if keys.control => self.change(cx, |s| s.size = Settings::default().size),
-                "f" if keys.control => self.toggle_part(Part::Search, window, cx),
-                "c" if keys.control => self.copy(cx),
-                "left" if keys.alt => self.go_back(cx),
-                "right" if keys.control => self.go_chapter(1, cx),
-                "left" if keys.control => self.go_chapter(-1, cx),
-                _ => return,
+        if key == "escape" {
+            if !self.close_all(cx) && !self.end_search() {
+                cx.emit(Leave);
             }
-        } else {
-            match key {
-                "1" | "2" | "3" | "4" if self.selection.is_some() => self.highlight(key.parse::<u32>().unwrap_or(1) - 1, cx),
-                "n" if self.selection.is_some() => self.write(window, cx),
-                "n" => self.next_hit(!keys.shift, cx),
-                "b" => self.toggle_bookmark(cx),
-                "/" => self.toggle_part(Part::Search, window, cx),
-                "m" => self.toggle_part(Part::Marks, window, cx),
-                "+" | "=" if self.fixed.is_some() => self.zoom_to(self.zoom() * 1.2, None, true, cx),
-                "-" if self.fixed.is_some() => self.zoom_to(self.zoom() / 1.2, None, true, cx),
-                "0" if self.fixed.is_some() => self.zoom_to(1.0, None, true, cx),
-                "w" if self.fixed.is_some() => self.zoom_to_width(cx),
-                "space" if self.has_plates() => self.step(!keys.shift, cx),
-                "down" | "j" | "pagedown" if self.has_plates() => self.step(true, cx),
-                "up" | "k" | "pageup" if self.has_plates() => self.step(false, cx),
-                "left" | "h" | "right" | "l" if self.has_plates() => self.turn(matches!(key, "right" | "l") != self.is_right_to_left(), cx),
-                "home" if self.fixed.is_some() => self.go((0, 0), cx),
-                "end" if self.fixed.is_some() => self.go((self.book.as_ref().map_or(0, |book| book.weights.len().saturating_sub(1)), 0), cx),
-                "space" if keys.shift => self.turn(false, cx),
-                "down" | "j" if self.scrolls() => self.roll(self.line() * 3.0, cx),
-                "up" | "k" if self.scrolls() => self.roll(self.line() * -3.0, cx),
-                "s" => self.change(cx, |s| s.scroll = !s.scroll),
-                "space" | "right" | "down" | "j" | "l" | "pagedown" => self.turn(true, cx),
-                "left" | "up" | "k" | "h" | "pageup" => self.turn(false, cx),
-                "home" => self.go((self.place.0, 0), cx),
-                "end" => {
-                    self.going = Some(Going::End(self.place.0));
-                    self.arrive(cx);
-                }
-                "backspace" => self.go_back(cx),
-                "c" | "tab" => self.toggle_part(Part::Contents, window, cx),
-                "a" => self.slide(Side::Look, !self.look.is_open(), false, cx),
-                "+" | "=" => self.change(cx, |s| s.step_size(1)),
-                "-" => self.change(cx, |s| s.step_size(-1)),
-                "f" | "f11" => window.toggle_fullscreen(),
-                "escape" => {
-                    if !self.close_all(cx) && !self.end_search() {
-                        cx.emit(Leave);
-                    }
-                }
-                _ => return,
-            }
+            return cx.notify();
         }
+        let chosen = self.selection.as_ref().and_then(|_| self.settings.keys.command(Group::Selection, &event.keystroke));
+        let Some(command) = chosen.or_else(|| self.settings.keys.command(Group::Book, &event.keystroke)) else { return };
+        self.run(command, window, cx);
+    }
+
+    fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+        let (is_fixed, has_plates) = (self.fixed.is_some(), self.has_plates());
+        match command {
+            Command::Marker1 => self.highlight(0, cx),
+            Command::Marker2 => self.highlight(1, cx),
+            Command::Marker3 => self.highlight(2, cx),
+            Command::Marker4 => self.highlight(3, cx),
+            Command::Write => self.write(window, cx),
+            Command::Copy => self.copy(cx),
+            Command::Onward | Command::Backward if has_plates => self.step(command == Command::Onward, cx),
+            Command::Onward | Command::Backward => self.turn(command == Command::Onward, cx),
+            Command::Right | Command::Left if has_plates => self.turn((command == Command::Right) != self.is_right_to_left(), cx),
+            Command::Right | Command::Left => self.turn(command == Command::Right, cx),
+            Command::Down | Command::Up => {
+                let down = command == Command::Down;
+                if has_plates {
+                    self.step(down, cx);
+                } else if self.scrolls() {
+                    self.roll(self.line() * if down { 3.0 } else { -3.0 }, cx);
+                } else {
+                    self.turn(down, cx);
+                }
+            }
+            Command::NextChapter | Command::PreviousChapter if is_fixed => self.go_entry((command == Command::NextChapter) != self.is_right_to_left(), cx),
+            Command::NextChapter => self.go_chapter(1, cx),
+            Command::PreviousChapter => self.go_chapter(-1, cx),
+            Command::Start if is_fixed => self.go((0, 0), cx),
+            Command::End if is_fixed => self.go((self.book.as_ref().map_or(0, |book| book.weights.len().saturating_sub(1)), 0), cx),
+            Command::Start => self.go((self.place.0, 0), cx),
+            Command::End => {
+                self.going = Some(Going::End(self.place.0));
+                self.arrive(cx);
+            }
+            Command::Return => self.go_back(cx),
+            Command::Contents => self.toggle_part(Part::Contents, window, cx),
+            Command::Marks => self.toggle_part(Part::Marks, window, cx),
+            Command::Search => self.toggle_part(Part::Search, window, cx),
+            Command::NextHit => self.next_hit(true, cx),
+            Command::PreviousHit => self.next_hit(false, cx),
+            Command::Bookmark => self.toggle_bookmark(cx),
+            Command::Look => self.slide(Side::Look, !self.look.is_open(), false, cx),
+            Command::Scroll => self.change(cx, |s| s.scroll = !s.scroll),
+            Command::Larger if is_fixed => self.zoom_to(self.zoom() * 1.2, None, true, cx),
+            Command::Smaller if is_fixed => self.zoom_to(self.zoom() / 1.2, None, true, cx),
+            Command::UsualSize if is_fixed => self.zoom_to(1.0, None, true, cx),
+            Command::Larger => self.change(cx, |s| s.step_size(1)),
+            Command::Smaller => self.change(cx, |s| s.step_size(-1)),
+            Command::UsualSize => self.change(cx, |s| s.size = Settings::default().size),
+            Command::FitWidth if is_fixed => self.zoom_to_width(cx),
+            // Not for a book.
+            _ => return,
+        }
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -1371,6 +1387,9 @@ impl Reader {
                 .on_click(cx.listener(move |this, _, _, cx| this.change(cx, flip)))
         };
         let panel = div().id("look").overflow_y_scroll().px(px(22.0)).pb(px(20.0)).child(heading("Theme")).child(themes);
+        let hint = settings.keys.get(Command::Shortcuts).first().map(|key| shown(key));
+        let shortcuts = row("Keyboard shortcuts").id("shortcuts").mt(px(14.0)).border_t_1().border_color(color(colors.line)).cursor(CursorStyle::PointingHand)
+            .children(hint.map(|key| div().text_color(color(colors.muted)).child(key))).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowKeys)));
         if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
             let is_long = fixed.is_long;
@@ -1389,7 +1408,8 @@ impl Reader {
                         switch("Read from right to left", is, |_| {})
                             .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| _ = s.right_to_left.insert(book, !is)))),
                     )
-                });
+                })
+                .child(shortcuts);
         }
         panel
             .child(heading("Font")).child(fonts)
@@ -1401,6 +1421,7 @@ impl Reader {
             .child(switch("The book’s own styling", settings.book_style, |s| s.book_style = !s.book_style))
             .child(switch("Scroll instead of pages", settings.scroll, |s| s.scroll = !s.scroll))
             .when(!settings.scroll, |look| look.child(switch("Two pages if there is room", settings.spread, |s| s.spread = !s.spread)))
+            .child(shortcuts)
     }
 
     /// Puts a panel over the sheet, as far in as it has come.

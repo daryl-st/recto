@@ -188,6 +188,8 @@ Keys: `r` on the desk for the Reading page; there `g` for goals, left and right 
 
 Release build, on battery in the power-saving mode: first page 170 to 220 ms after start, and 170 to 210 for the build before this stage, timed in turn 12 times each. 103 MB while reading, nothing used at rest, 2 of 900 frames over 25 ms (worst 26.5). The program is 57 MB. Compare with earlier stages only on mains power.
 
+After Stage 6: every shortcut is in one table (`app/src/keys.rs`) and on one page (`app/src/shortcuts.rs`, `?` or F1), where it can be changed. A key given to something new is taken from what had it in the same place. Only changed keys are saved. Esc can not be changed.
+
 ### Stage 7: Every desktop
 
 - [ ] Arch package, then Flatpak for other systems

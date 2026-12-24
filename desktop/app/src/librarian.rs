@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gpui::RenderImage;
-use recto_core::{Collection, Folder, FoundFile, Identity, PendingFile, Scan, ShelfBook, Store};
+use recto_core::{MarkedBook, Collection, Folder, FoundFile, Identity, PendingFile, Scan, ShelfBook, Store};
 
 use crate::worker::{decode, now, on_screen};
 
@@ -28,6 +28,9 @@ fn at_once() -> usize {
 }
 
 pub enum Errand {
+    /// Tells everything that is marked in any book.
+    Marks,
+    Unmark(i64),
     /// Looks through all folders for what is new, moved or gone.
     Scan,
     /// Something changed elsewhere, as when a book was opened.
@@ -56,6 +59,7 @@ pub struct Library {
 }
 
 pub enum News {
+    Marks(Vec<MarkedBook>),
     Library(Library),
     /// Of a book, this wide.
     Cover(i64, u32, Option<Arc<RenderImage>>),
@@ -190,6 +194,15 @@ impl Librarian {
                         self.store.set_in_collection(collection, book, true)?;
                     }
                 }
+            }
+            Errand::Marks => {
+                let marked = self.store.marked_books()?;
+                return Ok(self.send(News::Marks(marked)));
+            }
+            Errand::Unmark(id) => {
+                self.store.remove_annotation(id)?;
+                let marked = self.store.marked_books()?;
+                return Ok(self.send(News::Marks(marked)));
             }
             Errand::DropCollection(id) => self.store.remove_collection(id)?,
             Errand::Member { collection, book, member } => self.store.set_in_collection(collection, book, member)?,

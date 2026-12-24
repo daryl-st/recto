@@ -2,6 +2,7 @@
 //! or toolkits: whoever draws a page gets fonts, glyph numbers and positions.
 
 mod breaking;
+mod places;
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -13,6 +14,7 @@ use parley::{FontContext, FontFamily, FontStyle, FontWeight, LayoutContext, Styl
 use recto_core::{Align, Block, BlockKind, BlockStyle, Chapter, Style};
 
 pub use parley::FontData;
+pub use places::{Area, Letter};
 
 /// Everything that decides where lines and pages break.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,6 +55,8 @@ pub struct Run {
     pub width: f32,
     pub baseline: f32,
     pub glyphs: Vec<Glyph>,
+    /// In reading order.
+    pub letters: Vec<Letter>,
     /// Offsets in the chapter, in UTF-16 code units.
     pub start: u32,
     pub end: u32,
@@ -527,6 +531,7 @@ fn place(runs: &mut Vec<Run>, set: &Set, index: usize, baseline: f32) {
                 words(runs, std::iter::once(hyphen), x, 0.0, baseline, start);
                 if let Some(run) = runs.last_mut() {
                     (run.start, run.end, run.hyphenated) = (start, start, true);
+                    run.letters.clear();
                 }
             }
         }
@@ -535,6 +540,7 @@ fn place(runs: &mut Vec<Run>, set: &Set, index: usize, baseline: f32) {
 
 /// Adds atoms as runs of a word each. Returns where the last one ends.
 fn words<'a>(runs: &mut Vec<Run>, atoms: impl Iterator<Item = &'a Atom>, mut x: f32, extra: f32, baseline: f32, start: u32) -> f32 {
+    let first = runs.len();
     let mut open: Option<Run> = None;
     let mut last: Option<&Atom> = None;
     for atom in atoms {
@@ -572,6 +578,7 @@ fn words<'a>(runs: &mut Vec<Run>, atoms: impl Iterator<Item = &'a Atom>, mut x: 
             width: 0.0,
             baseline,
             glyphs: Vec::new(),
+            letters: Vec::new(),
             start: at,
             end: at,
             underline: atom.style.contains(Style::UNDERLINE),
@@ -582,6 +589,7 @@ fn words<'a>(runs: &mut Vec<Run>, atoms: impl Iterator<Item = &'a Atom>, mut x: 
         });
         run.start = run.start.min(at);
         run.end = run.end.max(at + atom.units);
+        run.letters.push(Letter { start: at, units: atom.units, x, width: atom.advance });
         let mut pen = x;
         for &(id, dx, dy, advance) in &atom.glyphs {
             run.glyphs.push(Glyph { id, x: pen + dx, y: run.baseline + dy });
@@ -591,6 +599,10 @@ fn words<'a>(runs: &mut Vec<Run>, atoms: impl Iterator<Item = &'a Atom>, mut x: 
         run.width = x - run.x;
     }
     runs.extend(open);
+    // Text from right to left was put down backwards.
+    for run in &mut runs[first..] {
+        run.letters.sort_by_key(|letter| letter.start);
+    }
     x
 }
 

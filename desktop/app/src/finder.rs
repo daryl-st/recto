@@ -16,6 +16,9 @@ pub enum Action {
     Book(i64, String),
     Chapter(usize, Option<String>),
     Desk,
+    Notes,
+    /// These words, in every book.
+    Search(String),
     PickFile,
     PickFolder,
     Look,
@@ -36,6 +39,8 @@ pub struct Finder {
     pub field: Entity<Field>,
     colors: Palette,
     entries: Vec<Entry>,
+    /// How many of them are there whatever is typed.
+    known: usize,
     found: Vec<usize>,
     at: usize,
 }
@@ -55,6 +60,8 @@ impl Finder {
         entries.extend(toc.into_iter().map(|part| entry(&part.title, "In this book", Action::Chapter(part.chapter, part.anchor))));
         entries.extend([
             entry("All books", "Go", Action::Desk),
+            entry("Notes", "Go", Action::Notes),
+            entry("Search all books", "Go", Action::Search(String::new())),
             entry("Open a file", "Ctrl O", Action::PickFile),
             entry("Add a folder", "Library", Action::PickFolder),
             entry("Look for new books", "Library", Action::Look),
@@ -64,14 +71,14 @@ impl Finder {
         ]);
         let themes = std::iter::once("Auto").chain(PALETTES.iter().map(|palette| palette.name));
         entries.extend(themes.map(|name| entry(name, "Theme", Action::Theme(name))));
-        let mut this = Self { field, colors, entries, found: Vec::new(), at: 0 };
+        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0 };
         this.search(cx);
         this
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
         let typed = self.field.read(cx).text.clone();
-        let mut found: Vec<(u32, usize)> = (self.entries.iter().enumerate())
+        let mut found: Vec<(u32, usize)> = (self.entries.iter().enumerate()).take(self.known)
             // A name that fits is better than an author or a kind that does.
             .filter_map(|(index, entry)| {
                 let by_name = matches(&typed, &entry.name).map(|score| score * 2 + 1);
@@ -81,6 +88,13 @@ impl Finder {
         // Equal ones stay in order, which has the books read last first.
         found.sort_by_key(|&(score, index)| (std::cmp::Reverse(score), index));
         self.found = found.into_iter().take(SHOWN).map(|(_, index)| index).collect();
+        // Last, so that it is never in the way.
+        self.entries.truncate(self.known);
+        let typed = typed.trim();
+        if typed.chars().count() > 1 {
+            self.entries.push(Entry { name: format!("“{typed}”"), note: "Search all books".into(), action: Action::Search(typed.to_owned()) });
+            self.found.push(self.known);
+        }
         self.at = 0;
         cx.notify();
     }

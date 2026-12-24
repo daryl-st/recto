@@ -8,9 +8,11 @@ mod home;
 mod librarian;
 mod motion;
 mod reader;
+mod scholar;
 mod settings;
 mod shelf;
 mod strip;
+mod study;
 mod theme;
 mod window;
 mod worker;
@@ -153,6 +155,19 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
                             window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
                         });
                     }
+                    // Presses, moves and lets go; `clicks` as in a double click.
+                    ["drag", x, y, to_x, to_y] | ["drag", x, y, to_x, to_y, _] => {
+                        let (from, to) = (gpui::point(number(x), number(y)), gpui::point(number(to_x), number(to_y)));
+                        let click_count = parts.get(5).and_then(|n| n.parse().ok()).unwrap_or(1);
+                        window.defer(cx, move |window, cx| {
+                            let down = gpui::MouseDownEvent { position: from, click_count, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                            let event = gpui::MouseMoveEvent { position: to, pressed_button: Some(gpui::MouseButton::Left), ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseMove(event), cx);
+                            let up = gpui::MouseUpEvent { position: to, click_count, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                        });
+                    }
                     ["move", x, y] => {
                         let position = gpui::point(number(x), number(y));
                         window.defer(cx, move |window, cx| {
@@ -184,8 +199,10 @@ fn main() {
     let path = asked_for.or_else(|| worker::last_read(&library));
     let settings_path = folder.join("settings.json");
     let settings = Settings::load(&settings_path);
+    let library_path = library.clone();
     let (errands, news) = librarian::start(library.clone(), folder.join("covers"));
     let (asks, answers) = worker::start(library, &FONTS, errands.clone());
+    let (questions, replies) = scholar::start(library_path, folder.join("search.db"));
     if let Some(path) = path {
         window::ask_early(&asks, path);
     }
@@ -200,11 +217,11 @@ fn main() {
         let opening = cx.open_window(options, move |window, cx| {
             window.set_window_title("Recto");
             window.observe_window_appearance(|window, _| window.refresh()).detach();
-            let reader = cx.new(|cx| Reader::new(asks, settings, settings_path, cx));
+            let reader = cx.new(|cx| Reader::new(asks, questions.clone(), settings, settings_path, cx));
             cx.new(|cx| {
-                let recto = Recto::new(reader, errands, enters, window, cx);
+                let recto = Recto::new(reader, errands, questions, enters, window, cx);
                 cx.on_app_quit(|recto: &mut Recto, cx| {
-                    recto.reader.read(cx).finish();
+                    recto.reader.update(cx, |reader, cx| reader.finish(cx));
                     async {}
                 })
                 .detach();
@@ -219,6 +236,14 @@ fn main() {
                 cx.spawn_in(window, async move |this, cx| {
                     while let Ok(news) = news.recv().await {
                         if this.update_in(cx, |recto: &mut Recto, window, cx| recto.learn(news, window, cx)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Ok(reply) = replies.recv().await {
+                        if this.update_in(cx, |recto: &mut Recto, _, cx| recto.learned(reply, cx)).is_err() {
                             break;
                         }
                     }

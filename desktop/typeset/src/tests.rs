@@ -240,3 +240,40 @@ fn pages_are_as_saved() {
     let first = found.lines().zip(saved.lines()).find(|(a, b)| a != b);
     assert!(first.is_none() && found.len() == saved.len(), "pages changed, first at {first:?}");
 }
+
+#[test]
+fn points_and_places_agree() {
+    let text = "“Fine office,” said the traveller, and the affair was settled. ".repeat(4) + "שלום לכולם";
+    let mut chapter = Chapter::default();
+    let length = text.encode_utf16().count() as u32;
+    chapter.blocks.push(paragraph(&text));
+    chapter.length = length;
+    let format = Format { width: 260.0, height: 900.0, size: 18.0, line: 1.5, justify: true, book_style: true, family: "Literata".into(), language: "en".into() };
+    let pages = Typesetter::new([include_bytes!("../../app/fonts/literata.ttf").as_slice()]).pages(&chapter, &format, |_| None);
+    let page = &pages[0];
+    let mut letters = 0;
+    for run in &page.runs {
+        for letter in &run.letters {
+            // Marks that share a glyph may have no width of their own.
+            if letter.width < 1.0 {
+                continue;
+            }
+            letters += 1;
+            let (x, y) = (letter.x + letter.width / 2.0, run.baseline - 4.0);
+            assert!(page.letter_at(x, y).is_some());
+            let near = [page.offset_near(x - letter.width * 0.3, y).unwrap(), page.offset_near(x + letter.width * 0.3, y).unwrap()];
+            assert_eq!((near[0].min(near[1]), near[0].max(near[1])), (letter.start, letter.start + letter.units));
+            let areas = page.areas(letter.start, letter.start + letter.units);
+            assert_eq!(areas.len(), 1);
+            assert!((areas[0].x - letter.x).abs() < 0.01 && (areas[0].width - letter.width).abs() < 0.01);
+        }
+    }
+    assert!(letters > 200, "{letters}");
+    let all = page.areas(0, length);
+    let lines: std::collections::BTreeSet<i32> = page.runs.iter().map(|run| run.baseline as i32).collect();
+    assert_eq!(all.len(), lines.len());
+    assert!(page.areas(5, 5).is_empty());
+    assert_eq!(page.letter_at(-50.0, -50.0), None);
+    assert_eq!(page.offset_near(-50.0, -50.0), Some(0));
+    assert_eq!(Page::default().offset_near(1.0, 1.0), None);
+}

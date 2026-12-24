@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::RenderImage;
 use crate::librarian::Errand;
 use image::{Frame, ImageReader, Limits, RgbaImage};
-use recto_core::{Book, Chapter, Identity, NORMALIZER_VERSION, Position, Store, TocEntry, fingerprint};
+use recto_core::{Annotation, Book, Chapter, Identity, NORMALIZER_VERSION, Position, Store, TocEntry, fingerprint};
 use recto_typeset::{Format, Page, Typesetter};
 
 /// A picture larger than this is not worth the memory.
@@ -35,6 +35,11 @@ pub enum Ask {
     Save(Place, f32),
     /// A few lines from a place on, as wide as this format.
     Passage(Place, Format, usize),
+    /// Saves a mark and what it says, or changes the one with its id.
+    Mark(Annotation),
+    Unmark(i64),
+    /// Reads the marks again, after they changed elsewhere.
+    Marks,
     /// Has the library look again, once everything before it is done.
     Settle,
     /// Answers once everything before it is done.
@@ -52,6 +57,8 @@ pub enum Answer {
     /// A link leads to a footnote, which is set as one page.
     Note(Page, Place),
     Passage(Option<Page>),
+    /// Everything marked in a book, in reading order.
+    Marks(i64, Vec<Annotation>),
 }
 
 pub struct Opened {
@@ -62,6 +69,8 @@ pub struct Opened {
     pub toc: Vec<TocEntry>,
     pub weights: Vec<u64>,
     pub place: Place,
+    pub path: PathBuf,
+    pub marks: Vec<Annotation>,
 }
 
 /// A chapter, ready to be drawn.
@@ -70,6 +79,8 @@ pub struct Laid {
     pub format: Format,
     pub pages: Vec<Page>,
     pub length: u32,
+    /// In UTF-16 code units, which is what every offset counts.
+    pub text: Vec<u16>,
     /// Named places, for telling which section is being read.
     pub anchors: HashMap<String, u32>,
 }
@@ -167,6 +178,9 @@ struct Worker {
     store: Option<Store>,
     open: Option<Open>,
     want: Option<(Format, VecDeque<usize>)>,
+    /// Marks may have to move because the file changed. That can wait until
+    /// the page is there.
+    unchecked: bool,
     answers: async_channel::Sender<Answer>,
     librarian: Sender<Errand>,
 }
@@ -181,7 +195,7 @@ pub fn start(library: PathBuf, fonts: &'static [&'static [u8]], librarian: Sende
             eprintln!("recto: places cannot be saved: {error}");
         }
         let mut worker =
-            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, answers, librarian };
+            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, unchecked: false, answers, librarian };
         worker.run(&inbox);
     };
     std::thread::Builder::new().name("worker".into()).spawn(work).expect("cannot start a thread");
@@ -211,11 +225,16 @@ fn quote(chapter: &Chapter, offset: u32) -> String {
     String::from_utf16_lossy(&units).trim_end_matches('\u{fffd}').to_owned()
 }
 
+fn between(chapter: &Chapter, start: u32, end: u32) -> String {
+    let units: Vec<u16> = chapter.text().encode_utf16().skip(start as usize).take(end.saturating_sub(start) as usize).collect();
+    String::from_utf16_lossy(&units)
+}
+
 impl Worker {
     fn run(&mut self, inbox: &Receiver<Ask>) {
         loop {
             // Whatever was asked comes before chapters that might be needed.
-            let ask = if self.want.is_some() {
+            let ask = if self.want.is_some() || self.unchecked {
                 match inbox.try_recv() {
                     Ok(ask) => Some(ask),
                     Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -229,7 +248,8 @@ impl Worker {
             };
             let alive = match ask {
                 Some(ask) => self.answer(ask),
-                None => self.lay_out_next(),
+                None if self.want.is_some() => self.lay_out_next(),
+                None => self.check_marks(),
             };
             if !alive {
                 return;
@@ -272,6 +292,17 @@ impl Worker {
                 let page = self.passage(place, &format, lines);
                 self.send(Answer::Passage(page))
             }
+            Ask::Mark(mark) => {
+                self.mark(mark);
+                self.tell_marks()
+            }
+            Ask::Unmark(id) => {
+                if let Some(Err(error)) = self.store.as_ref().map(|store| store.remove_annotation(id)) {
+                    eprintln!("recto: the mark could not be removed: {error}");
+                }
+                self.tell_marks()
+            }
+            Ask::Marks => self.tell_marks(),
             Ask::Settle => {
                 _ = self.librarian.send(Errand::Refresh);
                 true
@@ -318,10 +349,54 @@ impl Worker {
             toc: open.book.toc().to_vec(),
             weights: open.book.chapter_weights(),
             place,
+            path: address,
+            marks: self.marks(id),
         };
+        self.unchecked = !opened.marks.is_empty();
         self.open = Some(open);
         self.want = None;
         Ok(opened)
+    }
+
+    fn marks(&self, book: i64) -> Vec<Annotation> {
+        self.store.as_ref().and_then(|store| store.annotations(book).ok()).unwrap_or_default()
+    }
+
+    fn tell_marks(&self) -> bool {
+        let Some(open) = &self.open else { return true };
+        self.send(Answer::Marks(open.id, self.marks(open.id)))
+    }
+
+    /// Finds marks again in a file that is not quite the same as before.
+    fn check_marks(&mut self) -> bool {
+        self.unchecked = false;
+        let Some(open) = &self.open else { return true };
+        let marks = self.marks(open.id);
+        let (Some(open), Some(store)) = (&mut self.open, &self.store) else { return true };
+        let moved = recto_core::relocate_annotations(&mut open.book, marks);
+        if moved.is_empty() {
+            return true;
+        }
+        for mark in &moved {
+            _ = store.save_annotation(mark);
+        }
+        self.tell_marks()
+    }
+
+    /// The section and progress come with the mark; what it says is read here.
+    fn mark(&mut self, mut mark: Annotation) {
+        let (Some(store), Some(open)) = (&self.store, &mut self.open) else { return };
+        mark.book = open.id;
+        if let Some(chapter) = open.chapter(mark.chapter as usize) {
+            mark.quote = if mark.is_bookmark() { quote(&chapter, mark.start) } else { between(&chapter, mark.start, mark.end) };
+        }
+        mark.normalizer = NORMALIZER_VERSION;
+        if mark.created_at == 0 {
+            mark.created_at = now();
+        }
+        if let Err(error) = store.save_annotation(&mark) {
+            eprintln!("recto: the mark could not be saved: {error}");
+        }
     }
 
     fn lay_out_next(&mut self) -> bool {
@@ -340,6 +415,7 @@ impl Worker {
             format,
             pages,
             length: chapter.length,
+            text: chapter.text().encode_utf16().collect(),
             anchors: chapter.anchors.iter().map(|anchor| (anchor.id.clone(), anchor.offset)).collect(),
         })))
     }

@@ -20,6 +20,7 @@ use crate::motion::Glide;
 use crate::reader::{EDGE, PANEL, Panel, Reader, frame, panel};
 use crate::settings::FAMILIES;
 use crate::shelf::{Show, Sort, arrange};
+use crate::study::Subject;
 use crate::theme::{Palette, color, palette};
 use crate::worker::Place;
 
@@ -38,6 +39,7 @@ pub enum Wish {
     GoOn,
     PickFile,
     PickFolder,
+    Study(Subject),
 }
 
 enum Row {
@@ -241,6 +243,8 @@ impl Home {
                 }
             }
             "c" | "tab" => self.slide_shelves(!self.shelves.is_open(), false, cx),
+            "n" => cx.emit(Wish::Study(Subject::Notes)),
+            "/" => cx.emit(Wish::Study(Subject::Search)),
             "escape" => {
                 if !self.close_all(cx) {
                     self.selected = None;
@@ -451,6 +455,8 @@ impl Home {
             this.list.remeasure();
             cx.notify();
         }));
+        let notes = word("notes".into(), "Notes".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Study(Subject::Notes))));
+        let search = word("search".into(), "Search".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Study(Subject::Search))));
         let folders = word("folders".into(), "Folders".into(), false).on_click(cx.listener(|this, _, _, cx| this.slide_shelves(true, false, cx)));
         let mut orders = div().flex().flex_wrap().justify_end().gap_x(px(22.0));
         for (index, (_, name)) in Sort::ALL.into_iter().enumerate() {
@@ -462,7 +468,7 @@ impl Home {
         }
         let is_first = !matches!(self.rows.first(), Some(Row::Current(_)));
         div().pb(px(22.0)).when(!is_first, |bar| bar.border_t_1().border_color(color(colors.line)).pt(px(14.0)))
-            .child(div().flex().gap(px(28.0)).child(shows).child(div().flex().flex_none().gap(px(22.0)).child(order).child(folders)))
+            .child(div().flex().flex_wrap().justify_end().gap_x(px(28.0)).child(shows.min_w(px(180.0))).child(div().flex().flex_none().gap(px(22.0)).child(order).child(notes).child(search).child(folders)))
             .when(self.sorting, |bar| bar.child(orders))
             .into_any_element()
     }

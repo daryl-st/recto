@@ -1,0 +1,237 @@
+//! The panel on the left: contents, what is marked in the book, and search.
+
+use gpui::{Context, CursorStyle, Focusable as _, HighlightStyle, ListOffset, ListState, Stateful, StyledText, Window, div, list, prelude::*, px, relative};
+use recto_core::Hit;
+
+use super::marking::marker;
+use super::{Reader, Side};
+use crate::scholar::{LIMIT, Question};
+use crate::settings::FAMILIES;
+use crate::theme::{Palette, color};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Part {
+    Contents,
+    Marks,
+    Search,
+}
+
+pub(super) struct Search {
+    /// What the hits are for.
+    pub text: String,
+    pub hits: Vec<Hit>,
+    pub at: Option<usize>,
+    pub number: u64,
+    pub is_done: bool,
+    pub list: ListState,
+}
+
+/// A few words around what was found, which stands out.
+pub fn snippet(hit: &Hit, colors: Palette) -> impl IntoElement + use<> {
+    // The end of what is before matters, and the start of what is after.
+    let skip = hit.before.chars().count().saturating_sub(48);
+    let mut before: String = hit.before.chars().skip(skip).collect();
+    if skip > 0 {
+        before = format!("…{}", before.split_once(' ').map_or(before.as_str(), |(_, rest)| rest));
+    }
+    let range = before.len()..before.len() + hit.found.len();
+    // The core cuts what is after wherever its length is reached.
+    let mut after: String = hit.after.chars().take(70).collect();
+    if !hit.after.ends_with(['.', '!', '?', '”', '"', '’', '…']) || after.len() < hit.after.len() {
+        after = after.rsplit_once(' ').map_or(String::new(), |(whole, _)| format!("{whole}…"));
+    }
+    let text = format!("{before}{}{after}", hit.found).replace('\n', " ");
+    let style = HighlightStyle { color: Some(color(colors.accent)), ..Default::default() };
+    div().font_family(FAMILIES[0].1).text_size(px(14.0)).line_height(relative(1.45)).line_clamp(3).child(StyledText::new(text).with_highlights([(range, style)]))
+}
+
+impl Reader {
+    pub(super) fn show_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        self.part = part;
+        self.contents.by_edge = false;
+        if part == Part::Search {
+            window.focus(&self.typing.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Opens the panel at a part of it, or closes it if that is there already.
+    pub(super) fn toggle_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_away(cx);
+        let closes = self.contents.is_open() && self.part == part;
+        self.show_part(part, window, cx);
+        self.slide(Side::Contents, !closes, false, cx);
+        if closes {
+            window.focus(&self.focus, cx);
+        }
+    }
+
+    pub fn look_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.typing.update(cx, |field, cx| field.fill(text, cx));
+        self.search_typed(cx);
+        self.slide(Side::Contents, true, false, cx);
+        self.show_part(Part::Search, window, cx);
+    }
+
+    pub(super) fn search_typed(&mut self, cx: &mut Context<Self>) {
+        let text = self.typing.read(cx).text.trim().to_owned();
+        if text == self.search.text {
+            return;
+        }
+        self.end_search();
+        self.search.text = text;
+        if let Some(book) = self.book.as_ref().filter(|_| !self.search.text.is_empty()) {
+            self.search.is_done = false;
+            let question = Question::InBook { number: self.search.number, path: book.path.clone(), text: self.search.text.clone() };
+            _ = self.questions.send(question);
+        }
+        cx.notify();
+    }
+
+    /// Forgets what was found. True if there was anything.
+    pub(super) fn end_search(&mut self) -> bool {
+        let search = &mut self.search;
+        search.number += 1;
+        search.text.clear();
+        search.at = None;
+        search.is_done = true;
+        search.list.reset(0);
+        !std::mem::take(&mut search.hits).is_empty()
+    }
+
+    pub(super) fn found(&mut self, number: u64, hits: Vec<Hit>, is_last: bool) {
+        if number == self.search.number {
+            let before = self.search.hits.len();
+            self.search.list.splice(before..before, hits.len());
+            self.search.hits.extend(hits);
+            self.search.is_done = is_last;
+        }
+    }
+
+    /// Goes to the next place found, or the first one after this page.
+    pub(super) fn next_hit(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let count = self.search.hits.len();
+        if count == 0 {
+            return;
+        }
+        let next = match self.search.at {
+            Some(at) if forward => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+            None => self.search.hits.iter().position(|hit| (hit.chapter as usize, hit.start) >= self.place).unwrap_or(0),
+        };
+        // Only the first step is one to come back from.
+        let is_first = self.search.at.is_none();
+        // A little of what is before it stays in sight.
+        self.search.list.scroll_to(ListOffset { item_ix: next.saturating_sub(2), offset_in_item: px(0.0) });
+        self.go_to_hit(next, is_first, cx);
+    }
+
+    fn go_to_hit(&mut self, index: usize, comes_back: bool, cx: &mut Context<Self>) {
+        let Some(hit) = self.search.hits.get(index) else { return };
+        let place = (hit.chapter as usize, hit.start);
+        self.search.at = Some(index);
+        if comes_back { self.jump(place, cx) } else { self.go(place, cx) }
+    }
+
+    /// Opened again, the list is where reading is.
+    pub(super) fn parts(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+        let mut words = div().px(px(24.0)).pb(px(12.0)).flex().gap(px(20.0));
+        for (part, name) in [(Part::Contents, "Contents"), (Part::Marks, "Notes"), (Part::Search, "Search")] {
+            let is_chosen = part == self.part;
+            words = words.child(
+                div().id(name).h(px(34.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
+                    .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
+                    .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))),
+            );
+        }
+        let body = match self.part {
+            Part::Contents => self.contents_list(colors, cx)?.into_any_element(),
+            Part::Marks => self.marks_list(colors, cx).into_any_element(),
+            Part::Search => self.hits_list(colors, cx).into_any_element(),
+        };
+        self.around_parts(words, body, colors, cx)
+    }
+
+    fn marks_list(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+        let mut all = div().id("marks").flex_1().min_h_0().overflow_y_scroll().px(px(12.0)).pb(px(12.0));
+        if self.marks.is_empty() {
+            return all.child(div().px(px(12.0)).pt(px(6.0)).text_size(px(14.0)).line_height(relative(1.5)).text_color(color(colors.muted))
+                .child("Select text to highlight it or write a note. B puts a bookmark on the page."));
+        }
+        let mut section = "";
+        for mark in &self.marks {
+            if mark.section != section {
+                section = &mark.section;
+                all = all.child(div().px(px(12.0)).pt(px(14.0)).pb(px(4.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(mark.section.clone()));
+            }
+            let place = (mark.chapter as usize, mark.start);
+            let is_bookmark = mark.is_bookmark();
+            let quote = mark.quote.replace(['\n', '\u{fffc}'], " ").trim().to_owned();
+            let tone = color(if is_bookmark { colors.accent } else { marker(mark) });
+            all = all.child(
+                div().id(("mark", mark.id as u64)).px(px(12.0)).py(px(8.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                    .hover(|row| row.bg(color(colors.line).opacity(0.55)))
+                    .child(
+                        div().pl(px(11.0)).border_l_2().border_color(tone)
+                            .child(div().font_family(FAMILIES[0].1).text_size(px(14.0)).line_height(relative(1.4)).line_clamp(if is_bookmark { 1 } else { 3 })
+                                .when(is_bookmark, |quote| quote.text_color(color(colors.muted))).child(if is_bookmark { format!("{quote}…") } else { quote }))
+                            .when(!mark.note.is_empty(), |row| {
+                                row.child(div().mt(px(5.0)).text_size(px(13.0)).line_height(relative(1.4)).line_clamp(4).child(mark.note.clone()))
+                            }),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.slide(Side::Contents, false, false, cx);
+                        this.jump(place, cx);
+                    })),
+            );
+        }
+        all
+    }
+
+    fn hits_list(&self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        self.typing.update(cx, |field, _| field.colors = colors);
+        let search = &self.search;
+        let count = search.hits.len();
+        let said = match count {
+            _ if search.text.is_empty() => "Enter goes to the next place, and N once this is closed.".to_owned(),
+            0 if search.is_done => "Not in this book.".into(),
+            0 => "Looking…".into(),
+            1 if search.is_done => "1 place".into(),
+            LIMIT.. => format!("The first {LIMIT} places"),
+            _ => format!("{count} places{}", if search.is_done { "" } else { " so far" }),
+        };
+        let row = cx.processor(move |this: &mut Self, index: usize, _, cx| {
+            let Some(hit) = this.search.hits.get(index) else { return div().into_any_element() };
+            let section = this.section(hit);
+            let is_new = index == 0 || this.search.hits.get(index - 1).is_none_or(|before| this.section(before) != section);
+            let is_current = this.search.at == Some(index);
+            div().px(px(12.0))
+                .when(is_new && !section.is_empty(), |row| {
+                    row.child(div().px(px(12.0)).pt(px(12.0)).pb(px(4.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(section))
+                })
+                .child(
+                    div().id(("hit", index)).px(px(12.0)).py(px(7.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                        .when(is_current, |row| row.bg(color(colors.line).opacity(0.7)))
+                        .hover(|row| row.bg(color(colors.line).opacity(0.55)))
+                        .child(snippet(hit, colors))
+                        .on_click(cx.listener(move |this, _, _, cx| this.go_to_hit(index, true, cx))),
+                )
+                .into_any_element()
+        });
+        div().flex_1().min_h_0().flex().flex_col()
+            .child(div().mx(px(24.0)).pb(px(6.0)).border_b_1().border_color(color(colors.line)).text_size(px(16.0)).child(self.typing.clone()))
+            .child(div().px(px(24.0)).py(px(9.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(said))
+            .child(list(search.list.clone(), row).flex_1().min_h_0())
+    }
+
+    /// The first row of the list again, for a new book.
+    pub(super) fn reset_parts(&mut self, cx: &mut Context<Self>) {
+        self.end_search();
+        self.search.list.scroll_to(ListOffset::default());
+        self.typing.update(cx, crate::field::Field::clear);
+        self.part = Part::Contents;
+    }
+}

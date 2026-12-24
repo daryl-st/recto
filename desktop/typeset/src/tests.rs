@@ -190,3 +190,26 @@ fn strange_sizes_never_panic() {
     set(Vec::new(), &format());
     set(vec![paragraph(&"wordwithoutanyend".repeat(400))], &format());
 }
+
+#[test]
+fn a_tall_picture_stays_with_its_heading() {
+    let format = format();
+    let chapter = chapter(vec![paragraph(TEXT), heading("A tall picture"), image(), paragraph(TEXT)]);
+    let pages = Typesetter::new(FONTS).pages(&chapter, &format, |_| Some((500.0, 1400.0)));
+    let page = pages.iter().find(|page| !page.pictures.is_empty()).unwrap();
+    let picture = &page.pictures[0];
+    assert!(page.runs.iter().all(|run| run.glyphs.iter().all(|glyph| glyph.y == run.baseline)), "letters stayed behind");
+    assert!(page.runs.first().is_some_and(|run| run.baseline < 60.0), "the heading is not at the top");
+    assert!(picture.y > page.runs[0].baseline && picture.y + picture.height <= format.height + 0.5);
+    assert!((picture.width / picture.height - 500.0 / 1400.0).abs() < 0.01, "the picture lost its shape");
+}
+
+#[test]
+fn dots_come_down_to_their_letters() {
+    // Fonts draw the dots of Arabic high up and lower them onto each letter.
+    // Not every computer has such a font, so nothing is said about others.
+    let (pages, _) = set(vec![paragraph("كانت الليلة هادئة")], &format());
+    let runs = pages[0].runs.iter().filter(|run| run.font.data.as_ref().len() > 100);
+    let moved: Vec<f32> = runs.flat_map(|run| run.glyphs.iter().map(|glyph| glyph.y - run.baseline)).filter(|y| y.abs() > 2.0).collect();
+    assert!(moved.iter().all(|y| *y > 0.0), "dots move away from their letters: {moved:?}");
+}

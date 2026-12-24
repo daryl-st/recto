@@ -33,6 +33,7 @@ pub struct Format {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glyph {
     pub id: u32,
+    /// Where its origin goes on the page, downwards from the top.
     pub x: f32,
     pub y: f32,
 }
@@ -149,6 +150,7 @@ impl Filling<'_> {
         self.turn(start);
         for run in &mut carried {
             run.baseline -= y;
+            run.glyphs.iter_mut().for_each(|glyph| glyph.y -= y);
         }
         self.page.runs = carried;
         self.y = below;
@@ -190,12 +192,18 @@ impl Typesetter {
                 BlockKind::Image { path, alt } => {
                     let Some((width, height)) = picture(path).filter(|(w, h)| *w >= 1.0 && *h >= 1.0) else { continue };
                     let scale = (format.width / width).min(format.height / height).min(1.0);
-                    let (width, height) = (width * scale, height * scale);
+                    let (mut width, mut height) = (width * scale, height * scale);
                     if filling.y + height > format.height && !filling.page.is_empty() {
                         filling.turn_before(block.start);
-                        // A heading that came along may leave too little room.
-                        if filling.y + height > format.height && !filling.page.is_empty() {
-                            filling.turn(block.start);
+                        // A tall picture shrinks to stay with a heading that
+                        // came along, unless that takes most of the page.
+                        let room = format.height - filling.y;
+                        if height > room && !filling.page.is_empty() {
+                            if room >= format.height * 0.5 {
+                                (width, height) = (width * room / height, room);
+                            } else {
+                                filling.turn(block.start);
+                            }
                         }
                     }
                     let (x, y) = ((format.width - width) / 2.0, filling.y);
@@ -303,7 +311,11 @@ impl Typesetter {
     fn shape(&mut self, block: &Block, family: &str, size: f32, bold: bool) -> (Vec<Atom>, bool) {
         let text = block.text.as_str();
         let mut builder = self.layouts.ranged_builder(&mut self.fonts, text, 1.0, false);
-        builder.push_default(StyleProperty::FontFamily(FontFamily::from(family)));
+        // Without a kind of font to stand in, other scripts can end up in one
+        // where every letter is as wide as the next.
+        let kind = if family.starts_with("Atkinson") { "sans-serif" } else { "serif" };
+        let families = format!("{family}, {kind}");
+        builder.push_default(StyleProperty::FontFamily(FontFamily::from(families.as_str())));
         builder.push_default(StyleProperty::FontSize(size));
         if bold {
             builder.push_default(StyleProperty::FontWeight(FontWeight::BOLD));
@@ -500,7 +512,7 @@ fn place(runs: &mut Vec<Run>, set: &Set, index: usize, baseline: f32) {
             // The hyphen belongs to the word if it looks the same.
             Some(run) if run.font == hyphen.face.font && run.size == hyphen.face.size => {
                 for &(id, dx, dy, _) in &hyphen.glyphs {
-                    run.glyphs.push(Glyph { id, x: x + dx, y: run.baseline - dy });
+                    run.glyphs.push(Glyph { id, x: x + dx, y: run.baseline + dy });
                 }
                 run.width += hyphen.advance;
                 run.hyphenated = true;
@@ -567,7 +579,7 @@ fn words<'a>(runs: &mut Vec<Run>, atoms: impl Iterator<Item = &'a Atom>, mut x: 
         run.end = run.end.max(at + atom.units);
         let mut pen = x;
         for &(id, dx, dy, advance) in &atom.glyphs {
-            run.glyphs.push(Glyph { id, x: pen + dx, y: run.baseline - dy });
+            run.glyphs.push(Glyph { id, x: pen + dx, y: run.baseline + dy });
             pen += advance;
         }
         x += atom.advance;

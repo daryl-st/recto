@@ -469,13 +469,18 @@ impl Reader {
         }
     }
 
-    fn run_at(&self, x: f32, y: f32) -> Option<&Run> {
+    /// The link at a point. Footnote marks are tiny, so a near miss counts.
+    fn link_at(&self, x: f32, y: f32) -> Option<&Arc<str>> {
         let shown = self.shown.as_ref()?;
         let (column, x, y) = shown.desk.page_at(x, y)?;
-        let within = |run: &&Run| {
-            (run.x - 2.0..run.x + run.width + 2.0).contains(&x) && (run.baseline - run.size..run.baseline + run.size * 0.35).contains(&y)
+        let away = |run: &Run| {
+            let reach = if run.width < 16.0 { 7.0 } else { 2.0 };
+            let aside = (run.x - x).max(x - run.x - run.width).max(0.0);
+            let is_near = aside <= reach && (run.baseline - 20.0_f32.max(run.size)..run.baseline + run.size * 0.35).contains(&y);
+            is_near.then_some(aside)
         };
-        shown.pages().get(column)?.runs.iter().find(within)
+        let near = shown.pages().get(column)?.runs.iter().filter_map(|run| Some((away(run)?, run.link.as_ref()?)));
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, link)| link)
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -495,7 +500,7 @@ impl Reader {
             self.slide(Side::Look, false, false, cx);
         }
         let frame = frame(window);
-        let over = self.run_at(x - frame, y - frame).is_some_and(|run| run.link.is_some());
+        let over = self.link_at(x - frame, y - frame).is_some();
         if over != self.over_link {
             self.over_link = over;
             cx.notify();
@@ -509,9 +514,7 @@ impl Reader {
             cx.notify();
             return;
         }
-        if let Some(run) = self.run_at(x, y)
-            && let Some(link) = run.link.clone()
-        {
+        if let Some(link) = self.link_at(x, y).cloned() {
             if link.starts_with("http://") || link.starts_with("https://") || link.starts_with("mailto:") {
                 cx.open_url(&link);
                 return;
@@ -647,10 +650,17 @@ impl Reader {
         )
     }
 
-    /// The entry of the contents that is being read.
+    /// The entry of the contents that is being read: the last one that begins
+    /// before the end of the first page shown.
     fn entry(&self) -> usize {
-        let toc = self.book.as_ref().map_or(&[][..], |book| &book.toc);
-        toc.iter().rposition(|entry| entry.chapter <= self.place.0).unwrap_or(0)
+        let (Some(book), Some(shown)) = (&self.book, &self.shown) else { return 0 };
+        let (chapter, end) = (shown.laid.chapter, shown.pages().first().map_or(0, |page| page.end));
+        let start = |entry: &TocEntry| {
+            let anchor = entry.anchor.as_ref().filter(|_| entry.chapter == chapter);
+            (entry.chapter, anchor.and_then(|name| shown.laid.anchors.get(name)).copied().unwrap_or(0))
+        };
+        let begun = book.toc.iter().enumerate().filter(|(_, entry)| start(entry) < (chapter, end));
+        begun.max_by_key(|(index, entry)| (start(entry), *index)).map_or(0, |(index, _)| index)
     }
 
     fn contents(&self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {

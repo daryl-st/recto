@@ -63,6 +63,8 @@ pub struct Laid {
     pub format: Format,
     pub pages: Vec<Page>,
     pub length: u32,
+    /// Named places, for telling which section is being read.
+    pub anchors: HashMap<String, u32>,
 }
 
 struct Open {
@@ -270,7 +272,13 @@ impl Worker {
         // A damaged chapter is an empty page, so that reading can go on.
         let chapter = open.chapter(index).unwrap_or_default();
         let pages = self.typesetter.pages(&chapter, &format, |path| open.size(path));
-        self.send(Answer::Laid(Arc::new(Laid { chapter: index, format, pages, length: chapter.length })))
+        self.send(Answer::Laid(Arc::new(Laid {
+            chapter: index,
+            format,
+            pages,
+            length: chapter.length,
+            anchors: chapter.anchors.iter().map(|anchor| (anchor.id.clone(), anchor.offset)).collect(),
+        })))
     }
 
     fn follow(&mut self, link: &str, label: &str, format: &Format) -> bool {

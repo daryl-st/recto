@@ -139,6 +139,8 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 
 Covers take about 25 ms each to make and titles less than 0.1 ms, so titles are read first and a cover is made when it first comes into view. That puts 3,000 made-up books on the shelf with their titles in about 2.5 seconds. Scrolling through them at full speed while covers were being made: 2 and 10 of 600 frames over 25 ms, worst 33 ms (two rounds, `try` build).
 
+Release build, one round: the desk shows 120 to 160 ms after start with 4 books and 140 to 180 ms with 3,000, using 72 and 101 MB. Reading is as before: 90 to 110 ms, 95 MB, 1 of 900 frames over 25 ms. Scrolling the 3,000: 9 of 600 over 25 ms, worst 34 ms. The program is 47 MB.
+
 ### Stage 4: Notes, search and lookup
 
 - [ ] Selecting text, highlights and notes in the margin, bookmarks

@@ -151,6 +151,8 @@ Release build, one round: the desk shows 120 to 160 ms after start with 4 books 
 
 Marks are kept as on the phone, with the same ids and colors, so that Stage 6 can sync them. A click on the text no longer turns the page, as text is for selecting now; a click in the margins still does. The dictionary is part of the program and adds 7.5 MB.
 
+Release build, one round: first page 80 to 100 ms after start, 101 MB while reading, nothing used at rest, 1 of 900 frames over 25 ms (26.0). The desk shows after 120 to 150 ms with 75 MB. The program is 55 MB.
+
 ### Stage 5: PDF and comics
 
 - [ ] Pages, zoom, moving around, two pages side by side

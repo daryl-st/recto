@@ -1,0 +1,5 @@
+# GPUI 0.3 needs 1.100. The phone app is built from the folder above and keeps its own.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy"]

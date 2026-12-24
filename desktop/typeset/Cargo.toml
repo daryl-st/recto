@@ -1,0 +1,12 @@
+[package]
+name = "recto-typeset"
+description = "Lays out Recto's document model as pages of placed glyphs"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+recto-core = { path = "../../core" }
+parley = "0.14"
+hypher = "0.1.8"

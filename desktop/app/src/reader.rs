@@ -20,7 +20,7 @@ use crate::draw::{Paint, Pictures};
 use crate::motion::Glide;
 use crate::settings::{FAMILIES, Settings};
 use crate::theme::{PALETTES, Palette, color, palette};
-use crate::worker::{Answer, Ask, Laid, Opened, Place};
+use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
 /// Around the sheet.
 const FRAME: f32 = 8.0;
@@ -117,6 +117,8 @@ pub struct Reader {
     /// Places that links were followed from.
     back: Vec<Place>,
     pictures: Pictures,
+    /// The paper that the pictures were made for.
+    printed_on: u32,
     contents: Panel,
     look: Panel,
     toc_scroll: ScrollHandle,
@@ -151,6 +153,7 @@ impl Reader {
             place: (0, 0),
             back: Vec::new(),
             pictures: Pictures::new(),
+            printed_on: WHITE,
             contents: panel(),
             look: panel(),
             toc_scroll: ScrollHandle::new(),
@@ -185,8 +188,10 @@ impl Reader {
                     self.arrive(cx);
                 }
             }
-            Answer::Picture(path, picture) => {
-                self.pictures.insert(path, picture);
+            Answer::Picture(path, paper, picture) => {
+                if paper == self.printed_on {
+                    self.pictures.insert(path, picture);
+                }
             }
             Answer::Leads(place) => self.jump(place, cx),
             Answer::Note(page, place) => self.note = Some(Note { page, place, at: self.clicked }),
@@ -316,7 +321,7 @@ impl Reader {
 
     // Moving around.
 
-    fn turn(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub fn turn(&mut self, forward: bool, cx: &mut Context<Self>) {
         self.forward = forward;
         // Turning again before the chapter came goes on from there.
         let Some(shown) = self.shown.clone().filter(|_| self.going.is_none()) else { return };
@@ -382,7 +387,7 @@ impl Reader {
     fn slide(&mut self, side: Side, open: bool, by_edge: bool, cx: &mut Context<Self>) {
         let moves = !cx.reduce_motion();
         if open && side == Side::Contents && !self.contents.is_open() {
-            self.toc_scroll.scroll_to_item(self.entry().saturating_sub(4));
+            self.toc_scroll.scroll_to_top_of_item(self.entry().saturating_sub(4));
         }
         let panel = self.panel(side);
         if panel.is_open() != open {
@@ -573,7 +578,7 @@ impl Reader {
         let next = shown.laid.pages.iter().skip(shown.at).take(shown.desk.columns * 2);
         let missing: Vec<_> = next.flat_map(|page| &page.pictures).filter(|p| !self.pictures.contains_key(&p.path)).collect();
         for picture in missing {
-            _ = self.asks.send(Ask::Picture(picture.path.clone(), (picture.width * scale).ceil() as u32));
+            _ = self.asks.send(Ask::Picture(picture.path.clone(), (picture.width * scale).ceil() as u32, self.printed_on));
             self.pictures.insert(picture.path.clone(), None);
         }
     }
@@ -676,7 +681,7 @@ impl Reader {
                     .text_size(px(14.0)).line_height(relative(1.35))
                     .text_color(color(if is_current { colors.accent } else { colors.ink }))
                     .hover(|row| row.bg(color(colors.line).opacity(0.55)))
-                    .child(entry.title.clone())
+                    .child(div().flex_1().min_w_0().child(entry.title.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // A place within a chapter is found by the worker.
                         this.slide(Side::Contents, false, false, cx);
@@ -839,6 +844,13 @@ fn frame(window: &Window) -> f32 {
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.settings.theme, window.appearance());
+        let paper = if colors.dark { WHITE } else { colors.paper };
+        if paper != self.printed_on {
+            self.printed_on = paper;
+            for picture in self.pictures.drain().filter_map(|(_, picture)| picture) {
+                _ = window.drop_image(picture);
+            }
+        }
         let frame = frame(window);
         let size = window.viewport_size();
         let (width, height) = (f32::from(size.width) - 2.0 * frame, f32::from(size.height) - 2.0 * frame);

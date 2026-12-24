@@ -10,7 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::RenderImage;
-use image::{Frame, ImageReader, Limits};
+use image::{Frame, ImageReader, Limits, RgbaImage};
 use recto_core::{Book, Chapter, Identity, NORMALIZER_VERSION, Position, Store, TocEntry, fingerprint};
 use recto_typeset::{Format, Page, Typesetter};
 
@@ -27,7 +27,8 @@ pub enum Ask {
     /// Lay out these chapters, most wanted first. Replaces what was wanted before.
     Want(Format, Vec<usize>),
     /// Shown this wide, in pixels of the screen.
-    Picture(Arc<str>, u32),
+    /// A picture, how wide it is shown, and the paper it is shown on.
+    Picture(Arc<str>, u32, u32),
     Follow { link: Arc<str>, label: String, format: Format },
     /// Where a named place in a chapter is.
     Anchor(usize, String),
@@ -41,7 +42,7 @@ pub enum Answer {
     /// The book that was asked for cannot be shown. The other one stays.
     Failed(String),
     Laid(Arc<Laid>),
-    Picture(Arc<str>, Option<Arc<RenderImage>>),
+    Picture(Arc<str>, u32, Option<Arc<RenderImage>>),
     /// A link leads here.
     Leads(Place),
     /// A link leads to a footnote, which is set as one page.
@@ -98,7 +99,7 @@ impl Open {
         size
     }
 
-    fn picture(&mut self, path: &str, width: u32) -> Option<Arc<RenderImage>> {
+    fn picture(&mut self, path: &str, width: u32, paper: u32) -> Option<Arc<RenderImage>> {
         let data = self.book.resource(path).ok()?;
         let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
         let mut limits = Limits::default();
@@ -111,9 +112,38 @@ impl Open {
             picture = picture.thumbnail(width.max(1), u32::MAX);
         }
         let mut pixels = picture.into_rgba8();
+        if paper != WHITE && is_on_white(&pixels) {
+            print_on(&mut pixels, paper);
+        }
         // GPUI wants blue first.
         pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
         Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+    }
+}
+
+/// The paper that leaves pictures as they are.
+pub const WHITE: u32 = 0xff_ffff;
+
+/// Whether a picture is a drawing on white, judged by its edge. Photographs
+/// and paintings are not, and keep their colors.
+fn is_on_white(pixels: &RgbaImage) -> bool {
+    let (width, height) = pixels.dimensions();
+    if width < 2 || height < 2 {
+        return false;
+    }
+    let sides = (0..height).flat_map(|y| [(0, y), (width - 1, y)]);
+    let edge = (0..width).flat_map(|x| [(x, 0), (x, height - 1)]).chain(sides);
+    let white = edge.filter(|&(x, y)| pixels.get_pixel(x, y).0[..3].iter().all(|&part| part > 236)).count();
+    white as f32 > 0.85 * 2.0 * (width + height) as f32
+}
+
+/// Lets the paper show through, as if the picture were printed on it.
+fn print_on(pixels: &mut RgbaImage, paper: u32) {
+    let [_, tone @ ..] = paper.to_be_bytes();
+    for pixel in pixels.pixels_mut() {
+        for (part, tone) in pixel.0.iter_mut().zip(tone) {
+            *part = (u16::from(*part) * u16::from(tone) / 255) as u8;
+        }
     }
 }
 
@@ -203,9 +233,9 @@ impl Worker {
                 self.want = Some((format, chapters.into()));
                 true
             }
-            Ask::Picture(path, width) => {
-                let picture = self.open.as_mut().and_then(|open| open.picture(&path, width));
-                self.send(Answer::Picture(path, picture))
+            Ask::Picture(path, width, paper) => {
+                let picture = self.open.as_mut().and_then(|open| open.picture(&path, width, paper));
+                self.send(Answer::Picture(path, paper, picture))
             }
             Ask::Follow { link, label, format } => self.follow(&link, &label, &format),
             Ask::Anchor(chapter, name) => {
@@ -305,5 +335,22 @@ impl Worker {
         if let Err(error) = store.save_position(open.id, &position, progress, now()) {
             eprintln!("recto: the place could not be saved: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawings_on_white_are_printed_on_the_paper() {
+        let mut drawing = RgbaImage::from_pixel(20, 20, image::Rgba([255; 4]));
+        drawing.put_pixel(10, 10, image::Rgba([0, 0, 0, 255]));
+        assert!(is_on_white(&drawing));
+        print_on(&mut drawing, 0xf0_e0c0);
+        assert_eq!(drawing.get_pixel(0, 0).0, [0xf0, 0xe0, 0xc0, 255]);
+        assert_eq!(drawing.get_pixel(10, 10).0, [0, 0, 0, 255]);
+        assert!(!is_on_white(&RgbaImage::from_pixel(20, 20, image::Rgba([90, 120, 200, 255]))));
+        assert!(!is_on_white(&RgbaImage::new(0, 0)));
     }
 }

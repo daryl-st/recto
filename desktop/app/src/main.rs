@@ -39,6 +39,28 @@ fn report_start() {
     }
 }
 
+/// Turns a page every 15 frames and tells how long the frames took.
+#[cfg(feature = "drive")]
+fn measure(frames: usize, mut times: Vec<std::time::Instant>, window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
+    times.push(std::time::Instant::now());
+    if times.len() <= frames {
+        cx.on_next_frame(window, move |reader, window, cx| {
+            if times.len() % 15 == 0 {
+                reader.turn(true, cx);
+            }
+            cx.notify();
+            measure(frames, times, window, cx);
+        });
+        return;
+    }
+    let mut took: Vec<f32> = times.windows(2).map(|t| (t[1] - t[0]).as_secs_f32() * 1e3).collect();
+    took.sort_by(f32::total_cmp);
+    let at = |share: f32| took[((took.len() - 1) as f32 * share) as usize];
+    let slow = took.iter().filter(|t| **t > 25.0).count();
+    eprintln!("frames: {} median {:.1} 95% {:.1} worst {:.1} ms, {slow} over 25 ms", took.len(), at(0.5), at(0.95), at(1.0));
+    cx.quit();
+}
+
 /// Plays steps such as `right c click:300:200 wait`, a third of a second apart.
 #[cfg(feature = "drive")]
 fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
@@ -52,6 +74,7 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
                 // Later, as the reader itself is busy with this step.
                 match parts[..] {
                     ["wait"] => {}
+                    ["turns", count] => measure(count.parse().unwrap_or(0), Vec::new(), window, cx),
                     ["open", path] => reader.open(path.into()),
                     ["click", x, y] => {
                         let position = gpui::point(number(x), number(y));

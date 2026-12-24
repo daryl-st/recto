@@ -106,7 +106,7 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 - [x] Contents, links, footnotes, going back
 - [x] Themes, fonts, size, spacing, line length
 - [x] Resizing in a tiled column
-- [ ] Typing with an input method (nothing to type in yet; belongs with search)
+- [ ] Typing with an input method (the field supports it since Stage 3; not tried)
 - [ ] Building the core for Windows, MuPDF above all
 
 #### Where it stands, December 24, 2026
@@ -130,10 +130,14 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 
 ### Stage 3: The library
 
-- [ ] First screen with the current passage, then the shelf
-- [ ] Watched folders, adding by drag and drop or file dialog, opening from the file manager
-- [ ] Sort, filter, collections, book details
-- [ ] `Ctrl+K`
+- [x] First screen with the current passage, then the shelf (`app/src/home.rs`)
+- [x] Folders: added from a dialog or by dropping, looked through at the start and when the window is come back to. A folder that is not there, such as on an unplugged disk, keeps its books
+- [x] Opening from the file manager (`desktop/linux/install.sh`, for one user, no root). PDF and comics are not offered until Stage 5
+- [x] Sort, filter, collections, book details
+- [x] `Ctrl+K`: books, chapters of the open book, commands, themes (`app/src/finder.rs`)
+- [ ] To try by hand: dropping files and folders on the window, the file chooser, typing with an input method
+
+Covers take about 25 ms each to make and titles less than 0.1 ms, so titles are read first and a cover is made when it first comes into view. That puts 3,000 made-up books on the shelf with their titles in about 2.5 seconds. Scrolling through them at full speed while covers were being made: 2 and 10 of 600 frames over 25 ms, worst 33 ms (two rounds, `try` build).
 
 ### Stage 4: Notes, search and lookup
 

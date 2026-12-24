@@ -2,9 +2,11 @@
 
 mod desk;
 mod draw;
+mod librarian;
 mod motion;
 mod reader;
 mod settings;
+mod shelf;
 mod strip;
 mod theme;
 mod worker;

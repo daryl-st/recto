@@ -101,24 +101,33 @@ impl Open {
 
     fn picture(&mut self, path: &str, width: u32, paper: u32) -> Option<Arc<RenderImage>> {
         let data = self.book.resource(path).ok()?;
-        let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(LARGEST);
-        limits.max_image_height = Some(LARGEST);
-        limits.max_alloc = Some(512 << 20);
-        reader.limits(limits);
-        let mut picture = reader.decode().ok()?;
-        if picture.width() > width.max(1) {
-            picture = picture.thumbnail(width.max(1), u32::MAX);
-        }
-        let mut pixels = picture.into_rgba8();
+        let mut pixels = decode(data, width)?;
         if paper != WHITE && is_on_white(&pixels) {
             print_on(&mut pixels, paper);
         }
-        // GPUI wants blue first.
-        pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-        Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+        Some(on_screen(pixels))
     }
+}
+
+/// Reads a picture and makes it no wider than this.
+pub fn decode(data: Vec<u8>, width: u32) -> Option<RgbaImage> {
+    let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(LARGEST);
+    limits.max_image_height = Some(LARGEST);
+    limits.max_alloc = Some(512 << 20);
+    reader.limits(limits);
+    let mut picture = reader.decode().ok()?;
+    if picture.width() > width.max(1) {
+        picture = picture.thumbnail(width.max(1), u32::MAX);
+    }
+    Some(picture.into_rgba8())
+}
+
+pub fn on_screen(mut pixels: RgbaImage) -> Arc<RenderImage> {
+    // GPUI wants blue first.
+    pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
 }
 
 /// The paper that leaves pictures as they are.
@@ -179,7 +188,7 @@ pub fn last_read(library: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(last.uri)).filter(|path| path.is_file())
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 

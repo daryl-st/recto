@@ -327,6 +327,16 @@ impl Store {
         Ok((id, position))
     }
 
+    /// The book with this fingerprint, where reading is in it and how far
+    /// that is, without counting as opening it.
+    pub fn known(&self, fingerprint: &str) -> Result<Option<(i64, Position, f32)>> {
+        let mut query = self.db.prepare_cached("SELECT id, chapter, offset, quote, normalizer, progress FROM books WHERE fingerprint = ?1")?;
+        let known = query.query_row([fingerprint], |r: &Row| {
+            Ok((r.get(0)?, Position { chapter: r.get(1)?, offset: r.get(2)?, quote: r.get(3)?, normalizer: r.get(4)? }, r.get(5)?))
+        });
+        Ok(known.optional()?)
+    }
+
     pub fn save_position(&self, id: i64, position: &Position, progress: f32, now: i64) -> Result<()> {
         // Going back to the start of a finished book means reading it again.
         self.db

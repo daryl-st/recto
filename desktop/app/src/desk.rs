@@ -19,7 +19,7 @@ impl Desk {
         let gutter = (size * 4.5).round();
         let margin = (width * 0.07).clamp(20.0, 110.0);
         // Two narrow pages are worse than one good one.
-        let columns = if settings.spread && width >= 2.0 * size * 22.0 + gutter + 2.0 * margin { 2 } else { 1 };
+        let columns = if settings.spread && !settings.scroll && width >= 2.0 * size * 22.0 + gutter + 2.0 * margin { 2 } else { 1 };
         let gaps = 2.0 * margin + if columns == 2 { gutter } else { 0.0 };
         let page = ((width - gaps) / columns as f32).min(size * settings.em()).max(60.0).floor();
         let all = page * columns as f32 + if columns == 2 { gutter } else { 0.0 };
@@ -30,13 +30,6 @@ impl Desk {
         let page_height = ((height - 2.0 * edge) / grid).floor().max(2.0) * grid;
         let top = ((height - page_height) / 2.0 - 4.0).max(0.0).round();
         Self { columns, width: page, height: page_height, left: [first, first + page + gutter], top }
-    }
-
-    /// The page at a point of the sheet, and the point on that page.
-    pub fn page_at(&self, x: f32, y: f32) -> Option<(usize, f32, f32)> {
-        (0..self.columns)
-            .map(|column| (column, x - self.left[column], y - self.top))
-            .find(|(_, x, y)| (-8.0..self.width + 8.0).contains(x) && (-8.0..self.height + 8.0).contains(y))
     }
 }
 

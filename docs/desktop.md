@@ -99,9 +99,9 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 - [x] Full typesetter: headings, lists, quotes, pictures, book styling, stand-in fonts, right-to-left
 - [x] Tests that compare laid out pages with saved ones (`typeset/src/saved.txt`)
 - [x] Spread and single page, page turns
-- [ ] Scrolling mode
+- [x] Scrolling mode: the same pages as one strip across chapters (`app/src/strip.rs`)
 - [x] Keyboard
-- [ ] Mouse, wheel and touchpad: written, only clicks tried so far
+- [ ] Mouse, wheel and touchpad: clicks, wheel and a touchpad push tried from a script; the feel is for the user to judge
 - [x] The place is kept, using the same positions as the phone
 - [x] Contents, links, footnotes, going back
 - [x] Themes, fonts, size, spacing, line length
@@ -125,7 +125,8 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 - Drawings on white are printed on the paper of light themes. Photographs keep their colors.
 - `desktop/try.sh` builds a version that plays keys and clicks, and `desktop/shoot.sh` takes a picture of it. `desktop/check.sh` runs all tests.
 - Measure and take pictures only with the screen unlocked: niri hardly draws windows behind the lock screen, and every number comes out far too slow.
-- These numbers too are from Rust 1.99; to be taken again with 1.100.
+- Again with Rust 1.100, one round: start 90 to 110 ms, 95 MB, 0 of 900 frames over 25 ms, worst 24.9 ms.
+- Scrolling a screen every quarter second: 0 of 1,200 frames over 25 ms, worst 17.9 ms (*Pride and Prejudice* and *War and Peace*).
 
 ### Stage 3: The library
 

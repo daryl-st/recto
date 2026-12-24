@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Context, CursorStyle, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PathPromptOptions, Render, ScrollDelta, ScrollEvent, ScrollHandle, Stateful, TouchPhase, Window, canvas, div, point,
+    PathPromptOptions, Render, ScrollDelta, ScrollEvent, ScrollHandle, Stateful, TouchPhase, Window, canvas, div, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative,
 };
 use recto_core::TocEntry;
@@ -19,6 +19,7 @@ use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::motion::Glide;
 use crate::settings::{FAMILIES, Settings};
+use crate::strip;
 use crate::theme::{PALETTES, Palette, color, palette};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
@@ -28,6 +29,10 @@ const FRAME: f32 = 8.0;
 const EDGE: f32 = 14.0;
 const PANEL: f32 = 320.0;
 const NOTE: f32 = 380.0;
+/// Kept free for the footer below a strip.
+const FOOT: f32 = 40.0;
+/// How long a push on the touchpad rolls on.
+const ROLL: Duration = Duration::from_millis(650);
 
 struct Shelf {
     title: String,
@@ -53,12 +58,28 @@ impl Going {
     }
 }
 
+/// A page on the sheet, and where it is.
+struct Piece {
+    laid: Arc<Laid>,
+    index: usize,
+    left: f32,
+    top: f32,
+}
+
+impl Piece {
+    fn page(&self) -> &Page {
+        &self.laid.pages[self.index]
+    }
+}
+
 /// What is on the sheet: the pages from this one on.
 #[derive(Clone)]
 struct Spread {
     laid: Arc<Laid>,
     at: usize,
     desk: Desk,
+    /// When scrolling, how far down in the chapter the top of the text is.
+    y: Option<f32>,
 }
 
 impl Spread {
@@ -128,6 +149,13 @@ pub struct Reader {
     wheel: f32,
     wheel_at: Instant,
     turned_by_wheel: bool,
+    /// Scrolling under way, and how much of it is done.
+    rolling: Glide,
+    rolled: f32,
+    /// Pixels a second on the touchpad.
+    speed: f32,
+    /// The place moved, and is saved in a moment.
+    saving: bool,
     pub first_frame: bool,
 }
 
@@ -163,6 +191,10 @@ impl Reader {
             wheel: 0.0,
             wheel_at: Instant::now(),
             turned_by_wheel: false,
+            rolling: Glide::still(0.0),
+            rolled: 0.0,
+            speed: 0.0,
+            saving: false,
             first_frame: true,
         }
     }
@@ -233,7 +265,12 @@ impl Reader {
             Going::To(place) => place,
             Going::End(chapter) => (chapter, laid.pages[at].start),
         };
-        self.show(Spread { laid, at, desk: self.desk }, place, turns, cx);
+        let y = self.settings.scroll.then(|| match going {
+            Going::To((_, offset)) => strip::height_of(&laid.pages, offset),
+            Going::End(_) => (strip::tall(&laid.pages) - self.desk.height).max(0.0),
+        });
+        self.stop();
+        self.show(Spread { laid, at, desk: self.desk, y }, place, turns, cx);
     }
 
     fn show(&mut self, spread: Spread, place: Place, turns: bool, cx: &mut Context<Self>) {
@@ -268,7 +305,10 @@ impl Reader {
     fn progress(&self) -> f32 {
         let (Some(book), Some(shown)) = (&self.book, &self.shown) else { return 0.0 };
         let laid = &shown.laid;
-        let is_last = laid.chapter + 1 == book.weights.len() && shown.at + shown.desk.columns >= laid.pages.len();
+        let is_last = laid.chapter + 1 == book.weights.len() && match shown.y {
+                Some(y) => y + shown.desk.height >= strip::tall(&laid.pages) - 1.0,
+                None => shown.at + shown.desk.columns >= laid.pages.len(),
+            };
         let within = if is_last { 1.0 } else { self.place.1 as f32 / laid.length.max(1) as f32 };
         progress(&book.weights, laid.chapter, within)
     }
@@ -277,8 +317,10 @@ impl Reader {
     fn prepare(&mut self) {
         let (Some(book), Some(format)) = (&self.book, &self.format) else { return };
         let chapter = self.going.map_or(self.place.0, Going::chapter);
-        let near = [Some(chapter), Some(chapter + 1), chapter.checked_sub(1)];
-        let near: Vec<usize> = near.into_iter().flatten().filter(|&c| c < book.weights.len()).collect();
+        // Short chapters may follow each other on one strip.
+        let after = if self.settings.scroll { 4 } else { 1 };
+        let near = [Some(chapter), Some(chapter + 1), chapter.checked_sub(1)].into_iter().chain((2..=after).map(|by| Some(chapter + by)));
+        let near: Vec<usize> = near.flatten().filter(|&c| c < book.weights.len()).collect();
         self.laid.retain(|index, _| near.contains(index));
         let missing: Vec<usize> = near.into_iter().filter(|index| !self.laid.contains_key(index)).collect();
         if missing != self.wanted && !missing.is_empty() {
@@ -316,6 +358,11 @@ impl Reader {
                 shown.at = shown.at / self.desk.columns * self.desk.columns;
             }
             shown.desk = self.desk;
+            if shown.y.is_some() != self.settings.scroll {
+                shown.at = shown.laid.pages.iter().rposition(|page| page.start <= self.place.1).unwrap_or(0);
+                shown.y = self.settings.scroll.then(|| strip::height_of(&shown.laid.pages, self.place.1));
+                self.prepare();
+            }
         }
     }
 
@@ -325,6 +372,11 @@ impl Reader {
         self.forward = forward;
         // Turning again before the chapter came goes on from there.
         let Some(shown) = self.shown.clone().filter(|_| self.going.is_none()) else { return };
+        if shown.y.is_some() {
+            // Two lines stay, to find the way on.
+            let screen = (self.desk.height - 2.0 * self.line()).max(self.line());
+            return self.roll(if forward { screen } else { -screen }, cx);
+        }
         let step = self.desk.columns;
         let count = shown.laid.pages.len();
         let at = if forward { Some(shown.at + step).filter(|&at| at < count) } else { shown.at.checked_sub(step) };
@@ -345,6 +397,117 @@ impl Reader {
             }
         }
         cx.notify();
+    }
+
+    /// The height of a line.
+    fn line(&self) -> f32 {
+        self.settings.size as f32 * self.settings.line()
+    }
+
+    /// Scrolls some way, on top of what is still under way.
+    fn roll(&mut self, by: f32, cx: &mut Context<Self>) {
+        let left = self.rolling.target() - self.rolled;
+        // Turning around does not wait for the old way to end.
+        let left = if left * by < 0.0 { 0.0 } else { left };
+        self.stop();
+        self.rolling.toward(left + by, !cx.reduce_motion());
+        cx.notify();
+    }
+
+    fn stop(&mut self) {
+        (self.rolling, self.rolled) = (Glide::still(0.0), 0.0);
+    }
+
+    /// Called with every frame: does the part of the scrolling that is due.
+    fn roll_on(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let at = self.rolling.at(now);
+        let by = at - self.rolled;
+        self.rolled = at;
+        if by != 0.0 && !self.move_strip(by, cx) {
+            self.stop();
+        }
+    }
+
+    /// Moves the strip at once. False at either end of the book.
+    fn move_strip(&mut self, by: f32, cx: &mut Context<Self>) -> bool {
+        let gap = self.line() * 4.0;
+        let last = self.book.as_ref().map_or(0, |book| book.weights.len().saturating_sub(1));
+        let Some(shown) = self.shown.as_mut().filter(|_| self.going.is_none()) else { return false };
+        let Some(before) = shown.y else { return false };
+        let chapter = shown.laid.chapter;
+        let mut y = before + by;
+        while y < 0.0
+            && let Some(laid) = shown.laid.chapter.checked_sub(1).and_then(|index| self.laid.get(&index))
+        {
+            y += strip::tall(&laid.pages) + gap;
+            shown.laid = laid.clone();
+        }
+        while y >= strip::tall(&shown.laid.pages) + gap
+            && let Some(laid) = self.laid.get(&(shown.laid.chapter + 1))
+        {
+            y -= strip::tall(&shown.laid.pages) + gap;
+            shown.laid = laid.clone();
+        }
+        let tall = strip::tall(&shown.laid.pages);
+        // The next chapter may not be there yet; the book ends with its text.
+        let lowest = if shown.laid.chapter == last { tall - shown.desk.height } else { tall + gap - 1.0 };
+        let within = y.clamp(0.0, lowest.max(0.0));
+        shown.y = Some(within);
+        shown.at = strip::page_at(&shown.laid.pages, within).0;
+        self.place = (shown.laid.chapter, strip::offset_at(&shown.laid.pages, within));
+        let moved_on = shown.laid.chapter != chapter;
+        self.note = None;
+        if moved_on {
+            self.prepare();
+        }
+        // Once a second at most, and always after the last movement.
+        if !std::mem::replace(&mut self.saving, true) {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                _ = this.update(cx, |this, _| {
+                    this.saving = false;
+                    this.save();
+                });
+            })
+            .detach();
+        }
+        (within - y).abs() < 0.5
+    }
+
+    /// The pages on a sheet, and with `beyond` those that come soon.
+    fn pieces(&self, spread: &Spread, beyond: bool) -> Vec<Piece> {
+        let laid = &spread.laid;
+        let Some(y) = spread.y else {
+            let count = spread.desk.columns * if beyond { 2 } else { 1 };
+            let shown = (spread.at..laid.pages.len()).take(count).enumerate();
+            return shown.map(|(n, index)| Piece { laid: laid.clone(), index, left: spread.desk.left[n % spread.desk.columns], top: spread.desk.top }).collect();
+        };
+        let height = spread.desk.height + 2.0 * spread.desk.top;
+        let (above, below) = if beyond { (-height, 2.0 * height) } else { (0.0, height) };
+        let gap = self.line() * 4.0;
+        let near = |index: usize| self.laid.get(&index).filter(|near| near.format == laid.format);
+        // From the first chapter that reaches onto the sheet to the last.
+        let (mut first, mut top) = (laid.clone(), spread.desk.top - y);
+        while top > above
+            && let Some(before) = first.chapter.checked_sub(1).and_then(near)
+        {
+            top -= strip::tall(&before.pages) + gap;
+            first = before.clone();
+        }
+        let mut pieces = Vec::new();
+        let mut next = Some(first);
+        while let Some(chapter) = next.take_if(|_| top < below) {
+            for (index, page) in chapter.pages.iter().enumerate() {
+                // Letters and marks may reach a little out of their page.
+                if top + page.tall > above - 40.0 && top < below + 40.0 {
+                    pieces.push(Piece { laid: chapter.clone(), index, left: spread.desk.left[0], top });
+                }
+                top += page.tall;
+            }
+            top += gap;
+            next = near(chapter.chapter + 1).cloned();
+        }
+        pieces
     }
 
     fn go(&mut self, place: Place, cx: &mut Context<Self>) {
@@ -442,6 +605,9 @@ impl Reader {
         } else {
             match key {
                 "space" if keys.shift => self.turn(false, cx),
+                "down" | "j" if self.settings.scroll => self.roll(self.line() * 3.0, cx),
+                "up" | "k" if self.settings.scroll => self.roll(self.line() * -3.0, cx),
+                "s" => self.change(cx, |s| s.scroll = !s.scroll),
                 "space" | "right" | "down" | "j" | "l" | "pagedown" => self.turn(true, cx),
                 "left" | "up" | "k" | "h" | "pageup" => self.turn(false, cx),
                 "home" => self.go((self.place.0, 0), cx),
@@ -475,17 +641,17 @@ impl Reader {
     }
 
     /// The link at a point. Footnote marks are tiny, so a near miss counts.
-    fn link_at(&self, x: f32, y: f32) -> Option<&Arc<str>> {
+    fn link_at(&self, x: f32, y: f32) -> Option<Arc<str>> {
         let shown = self.shown.as_ref()?;
-        let (column, x, y) = shown.desk.page_at(x, y)?;
-        let away = |run: &Run| {
+        let away = |run: &Run, x: f32, y: f32| {
             let reach = if run.width < 16.0 { 7.0 } else { 2.0 };
             let aside = (run.x - x).max(x - run.x - run.width).max(0.0);
             let is_near = aside <= reach && (run.baseline - 20.0_f32.max(run.size)..run.baseline + run.size * 0.35).contains(&y);
             is_near.then_some(aside)
         };
-        let near = shown.pages().get(column)?.runs.iter().filter_map(|run| Some((away(run)?, run.link.as_ref()?)));
-        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, link)| link)
+        let pieces = self.pieces(shown, false);
+        let near = pieces.iter().flat_map(|piece| piece.page().runs.iter().filter_map(|run| Some((away(run, x - piece.left, y - piece.top)?, run.link.as_ref()?))));
+        near.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, link)| link.clone())
     }
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -519,7 +685,7 @@ impl Reader {
             cx.notify();
             return;
         }
-        if let Some(link) = self.link_at(x, y).cloned() {
+        if let Some(link) = self.link_at(x, y) {
             if link.starts_with("http://") || link.starts_with("https://") || link.starts_with("mailto:") {
                 cx.open_url(&link);
                 return;
@@ -532,6 +698,9 @@ impl Reader {
             }
             return;
         }
+        if self.settings.scroll {
+            return;
+        }
         let width = f32::from(window.viewport_size().width) - 2.0 * frame;
         self.turn(x > width * 0.35, cx);
     }
@@ -540,13 +709,54 @@ impl Reader {
     fn label(&self, link: &str) -> String {
         // Footnote labels are one short run; anything longer is not one.
         let Some(shown) = &self.shown else { return String::new() };
-        let runs: Vec<&Run> = shown.pages().iter().flat_map(|p| &p.runs).filter(|run| run.link.as_deref() == Some(link)).collect();
+        let pieces = self.pieces(shown, false);
+        let runs: Vec<&Run> = pieces.iter().flat_map(|piece| &piece.page().runs).filter(|run| run.link.as_deref() == Some(link)).collect();
         let units: u32 = runs.iter().map(|run| run.end - run.start).sum();
         // The worker has the text; what it needs to know is that it is short.
         if units <= 4 { "1".into() } else { "link".into() }
     }
 
+    /// The wheel moves a strip by lines; a touchpad moves it with the fingers,
+    /// and it rolls on for a moment when they leave.
+    fn wheeled_strip(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        match event.delta {
+            ScrollDelta::Lines(lines) if lines.y != 0.0 => self.roll(-lines.y * self.line() * 3.0, cx),
+            ScrollDelta::Lines(_) => {}
+            ScrollDelta::Pixels(delta) => {
+                let by = -f32::from(delta.y);
+                let passed = self.wheel_at.elapsed().as_secs_f32();
+                if by != 0.0 {
+                    self.stop();
+                    self.move_strip(by, cx);
+                    // Fingers that rested in between have no speed left.
+                    let speed = by / passed.clamp(0.004, 0.1);
+                    self.speed = if passed > 0.1 { speed } else { self.speed * 0.6 + speed * 0.4 };
+                    self.wheel_at = Instant::now();
+                }
+                match event.touch_phase {
+                    TouchPhase::Started | TouchPhase::Cancelled => {
+                        self.stop();
+                        self.speed = 0.0;
+                    }
+                    TouchPhase::Ended => {
+                        let speed = std::mem::take(&mut self.speed).clamp(-6000.0, 6000.0);
+                        if passed < 0.06 && speed.abs() > 120.0 && !cx.reduce_motion() {
+                            self.stop();
+                            // Begins as fast as the fingers were.
+                            self.rolling = Glide::over(speed * ROLL.as_secs_f32() / 3.0, ROLL);
+                        }
+                    }
+                    TouchPhase::Moved => {}
+                }
+                cx.notify();
+            }
+        }
+    }
+
     fn wheeled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        if self.settings.scroll {
+            return self.wheeled_strip(event, cx);
+        }
         let quiet = self.wheel_at.elapsed() > Duration::from_millis(220);
         self.wheel_at = Instant::now();
         if quiet || matches!(event.touch_phase, TouchPhase::Started | TouchPhase::Ended | TouchPhase::Cancelled) {
@@ -575,8 +785,8 @@ impl Reader {
 
     fn ask_for_pictures(&mut self, scale: f32) {
         let Some(shown) = &self.shown else { return };
-        let next = shown.laid.pages.iter().skip(shown.at).take(shown.desk.columns * 2);
-        let missing: Vec<_> = next.flat_map(|page| &page.pictures).filter(|p| !self.pictures.contains_key(&p.path)).collect();
+        let next = self.pieces(shown, true);
+        let missing: Vec<_> = next.iter().flat_map(|piece| &piece.page().pictures).filter(|p| !self.pictures.contains_key(&p.path)).collect();
         for picture in missing {
             _ = self.asks.send(Ask::Picture(picture.path.clone(), (picture.width * scale).ceil() as u32, self.printed_on));
             self.pictures.insert(picture.path.clone(), None);
@@ -592,8 +802,8 @@ impl Reader {
         let near: Vec<Arc<str>> = [&self.shown, &self.leaving]
             .into_iter()
             .flatten()
-            .flat_map(|s| s.laid.pages.iter().skip(s.at).take(s.desk.columns * 2))
-            .flat_map(|page| page.pictures.iter().map(|p| p.path.clone()))
+            .flat_map(|spread| self.pieces(spread, true))
+            .flat_map(|piece| piece.page().pictures.iter().map(|p| p.path.clone()).collect::<Vec<_>>())
             .collect();
         for (_, picture) in self.pictures.extract_if(|path, _| !near.contains(path)) {
             if let Some(picture) = picture {
@@ -605,22 +815,24 @@ impl Reader {
     fn sheet(&self, colors: Palette, now: Instant) -> impl IntoElement + use<> {
         let part = self.turning.at(now);
         let way = if self.forward { 1.0 } else { -1.0 };
-        let leaving = self.leaving.clone().filter(|_| part < 1.0);
-        let shown = self.shown.clone();
+        let leaving = self.leaving.as_ref().filter(|_| part < 1.0).map(|spread| self.pieces(spread, false));
+        let shown = self.shown.as_ref().map(|spread| self.pieces(spread, false));
         let pictures: Pictures = [&shown, &leaving]
             .into_iter()
             .flatten()
-            .flat_map(|s| s.pages().iter().flat_map(|page| &page.pictures))
+            .flatten()
+            .flat_map(|piece| &piece.page().pictures)
             .filter_map(|p| Some((p.path.clone(), self.pictures.get(&p.path)?.clone())))
             .collect();
         let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, _: &mut App| {
             // The old page is gone before the new one is there, so that two
             // texts are never on top of each other.
-            let mut draw = |spread: &Spread, opacity: f32, shift: f32| {
-                let family = FAMILIES.iter().find(|f| f.1 == spread.laid.format.family).unwrap_or(&FAMILIES[0]).1;
+            let mut draw = |pieces: &[Piece], opacity: f32, shift: f32| {
+                let Some(first) = pieces.first() else { return };
+                let family = FAMILIES.iter().find(|f| f.1 == first.laid.format.family).unwrap_or(&FAMILIES[0]).1;
                 let paint = Paint { palette: colors, family, pictures: &pictures, opacity };
-                for (page, left) in spread.pages().iter().zip(spread.desk.left) {
-                    paint.page(page, bounds.origin + point(px(left + shift), px(spread.desk.top)), window);
+                for piece in pieces {
+                    paint.page(piece.page(), bounds.origin + point(px(piece.left + shift), px(piece.top)), window);
                 }
             };
             match (&leaving, &shown) {
@@ -645,12 +857,13 @@ impl Reader {
         let percent = format!("{:.0}%", self.progress() * 100.0);
         let part = |text: String| div().flex_none().child(text);
         Some(
-            div().absolute().bottom(px(12.0)).left_0().right_0().px(px(24.0)).flex().justify_center().gap(px(18.0))
+            div().absolute().bottom_0().left_0().right_0().px(px(24.0)).pb(px(12.0)).flex()
+                .when(shown.y.is_some(), |row| row.h(px(FOOT)).items_end().bg(color(colors.paper))).justify_center().gap(px(18.0))
                 .text_size(px(12.0)).text_color(color(colors.muted)).font_family(FAMILIES[0].1)
                 .when(!title.is_empty() && self.desk.width > 340.0, |row| {
                     row.child(div().min_w_0().max_w(px(320.0)).truncate().child(title))
                 })
-                .child(part(pages))
+                .when(shown.y.is_none(), |row| row.child(part(pages)))
                 .child(part(percent)),
         )
     }
@@ -659,7 +872,7 @@ impl Reader {
     /// before the end of the first page shown.
     fn entry(&self) -> usize {
         let (Some(book), Some(shown)) = (&self.book, &self.shown) else { return 0 };
-        let (chapter, end) = (shown.laid.chapter, shown.pages().first().map_or(0, |page| page.end));
+        let (chapter, end) = (shown.laid.chapter, if shown.y.is_some() { self.place.1 + 1 } else { shown.pages().first().map_or(0, |page| page.end) });
         let start = |entry: &TocEntry| {
             let anchor = entry.anchor.as_ref().filter(|_| entry.chapter == chapter);
             (entry.chapter, anchor.and_then(|name| shown.laid.anchors.get(name)).copied().unwrap_or(0))
@@ -763,7 +976,8 @@ impl Reader {
             .child(stepper("Line length", (settings.measure + 1).to_string(), |s, by| s.step_measure(by as isize)))
             .child(switch("Even right edge", settings.justify, |s| s.justify = !s.justify))
             .child(switch("The book’s own styling", settings.book_style, |s| s.book_style = !s.book_style))
-            .child(switch("Two pages if there is room", settings.spread, |s| s.spread = !s.spread))
+            .child(switch("Scroll instead of pages", settings.scroll, |s| s.scroll = !s.scroll))
+            .when(!settings.scroll, |look| look.child(switch("Two pages if there is room", settings.spread, |s| s.spread = !s.spread)))
     }
 
     /// Puts a panel over the sheet, as far in as it has come.
@@ -855,10 +1069,11 @@ impl Render for Reader {
         let size = window.viewport_size();
         let (width, height) = (f32::from(size.width) - 2.0 * frame, f32::from(size.height) - 2.0 * frame);
         self.fit(width, height);
+        let now = Instant::now();
+        self.roll_on(now, cx);
         self.ask_for_pictures(window.scale_factor());
         self.forget_pictures(window);
-        let now = Instant::now();
-        if [self.turning, self.contents.glide, self.look.glide].iter().any(|glide| !glide.is_done(now)) {
+        if [self.turning, self.rolling, self.contents.glide, self.look.glide].iter().any(|glide| !glide.is_done(now)) {
             window.request_animation_frame();
         } else {
             self.leaving = None;
@@ -888,6 +1103,12 @@ impl Render for Reader {
                     .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, _, cx| this.go_back(cx)))
                     .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.wheeled(event, cx)))
                     .child(self.sheet(colors, now))
+                    // A strip fades out above the footer.
+                    .when(self.settings.scroll && self.shown.is_some(), |sheet| {
+                        let paper = color(colors.paper);
+                        let fade = linear_gradient(0.0, linear_color_stop(paper, 0.0), linear_color_stop(paper.opacity(0.0), 1.0));
+                        sheet.child(div().absolute().bottom(px(FOOT)).left_0().right_0().h(px(28.0)).bg(fade))
+                    })
                     .children(self.footer(colors))
                     .when(self.book.is_none(), |sheet| sheet.child(self.welcome(colors, cx)))
                     .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx)))

@@ -22,11 +22,13 @@ pub struct Settings {
     pub book_style: bool,
     /// Two pages side by side where there is room.
     pub spread: bool,
+    /// One long strip instead of pages.
+    pub scroll: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true }
+        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false }
     }
 }
 
@@ -70,6 +72,7 @@ impl Settings {
             justify: flag("justify", default.justify),
             book_style: flag("bookStyle", default.book_style),
             spread: flag("spread", default.spread),
+            scroll: flag("scroll", default.scroll),
         }
     }
 
@@ -77,6 +80,7 @@ impl Settings {
         json!({
             "theme": self.theme, "family": self.family, "size": self.size, "spacing": self.spacing,
             "measure": self.measure, "justify": self.justify, "bookStyle": self.book_style, "spread": self.spread,
+            "scroll": self.scroll,
         })
     }
 

@@ -27,6 +27,11 @@ impl Glide {
         }
     }
 
+    /// Goes some way in some time, for what was pushed and rolls on.
+    pub fn over(to: f32, length: Duration) -> Self {
+        Self { from: 0.0, to, start: Instant::now(), length }
+    }
+
     pub fn at(&self, now: Instant) -> f32 {
         if self.is_done(now) {
             return self.to;

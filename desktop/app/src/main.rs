@@ -5,6 +5,7 @@ mod draw;
 mod motion;
 mod reader;
 mod settings;
+mod strip;
 mod theme;
 mod worker;
 
@@ -74,6 +75,26 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
                 // Later, as the reader itself is busy with this step.
                 match parts[..] {
                     ["wait"] => {}
+                    ["wheel", notches] => {
+                        let delta = gpui::ScrollDelta::Lines(gpui::point(0.0, notches.parse().unwrap_or(0.0)));
+                        let position = window.viewport_size().center();
+                        window.defer(cx, move |window, cx| {
+                            let event = gpui::ScrollEvent { position, delta, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::Scroll(event), cx);
+                        });
+                    }
+                    ["pad", by] => {
+                        let by = number(by);
+                        let position = window.viewport_size().center();
+                        window.defer(cx, move |window, cx| {
+                            use gpui::TouchPhase::{Ended, Moved, Started};
+                            for (touch_phase, y) in [(Started, px(0.0)), (Moved, by), (Ended, px(0.0))] {
+                                let delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), y));
+                                let event = gpui::ScrollEvent { position, delta, touch_phase, ..Default::default() };
+                                window.dispatch_event(gpui::PlatformInput::Scroll(event), cx);
+                            }
+                        });
+                    }
                     ["turns", count] => measure(count.parse().unwrap_or(0), Vec::new(), window, cx),
                     ["open", path] => reader.open(path.into()),
                     ["click", x, y] => {

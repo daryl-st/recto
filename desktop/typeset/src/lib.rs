@@ -91,6 +91,8 @@ pub struct Page {
     pub runs: Vec<Run>,
     pub pictures: Vec<Picture>,
     pub rules: Vec<Rule>,
+    /// How much of its height is used, with the space before what comes next.
+    pub tall: f32,
 }
 
 impl Page {
@@ -137,6 +139,7 @@ struct Filling<'a> {
 impl Filling<'_> {
     fn turn(&mut self, at: u32) {
         self.page.end = at;
+        self.page.tall = self.y;
         self.pages.push(std::mem::replace(&mut self.page, Page { start: at, ..Page::default() }));
         self.y = 0.0;
         self.heading = None;
@@ -147,6 +150,7 @@ impl Filling<'_> {
         let Some((first, y, start)) = self.heading.filter(|h| h.0 > 0) else { return self.turn(at) };
         let mut carried = self.page.runs.split_off(first);
         let below = self.y - y;
+        self.y = y;
         self.turn(start);
         for run in &mut carried {
             run.baseline -= y;
@@ -183,6 +187,7 @@ impl Typesetter {
         for block in &chapter.blocks {
             if !filling.page.is_empty() {
                 if format.book_style && block.style.page_break {
+                    filling.y += grid * 2.0;
                     filling.turn(block.start);
                 } else {
                     filling.y += gap(previous, block, format, grid);

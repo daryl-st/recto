@@ -166,6 +166,8 @@ Keys: `+`, `-` and `0` or Ctrl and the wheel for the size, `w` for the width of 
 
 As on the phone, the place in a book with fixed pages is the page, so a very long page of a web comic opens at its top.
 
+Release build, one round. PDF (65 pages of text): first page 110 to 130 ms after start, 118 MB, 7 of 900 frames over 25 ms while turning pages (worst 30.5). Comic (30 pages of 1400 x 2100): 120 to 140 ms, 121 MB, no frame over 25 ms (worst 21.4). Nothing is used at rest. The program is 55 MB.
+
 ### Stage 6: One Recto on phone and PC
 
 - [ ] Sync through the shared folder, tried with the real phone

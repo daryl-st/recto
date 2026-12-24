@@ -91,7 +91,7 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 - The two start times are each toolkit's own idea of a first frame, so 20 ms between them means nothing.
 - Page turns here are far quicker than anyone reads. Laying out a chapter takes 12 to 17 ms and happens between two frames in both readers, which probably explains most slow ones. The real app does it ahead of time, elsewhere.
 - The typesetter sets all 1,902 pages of *War and Peace* in 3.1 seconds; its slowest chapter takes 24 ms. No line sticks out, and 14% end in a hyphen.
-- GPUI was built with Rust 1.99 through `desktop/rustc-for-gpui.sh`, which turns on two library features it needs. Rust 1.100, set for the `desktop` folder alone, makes that unnecessary.
+- GPUI needs Rust 1.100, which `desktop/rust-toolchain.toml` sets for the `desktop` folder alone. These numbers were taken with Rust 1.99 and a workaround that is gone since.
 - Not tried yet: input methods, resizing in a tiled column, building for Windows.
 
 ### Stage 2: A reader worth reading in
@@ -124,6 +124,8 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 
 - Drawings on white are printed on the paper of light themes. Photographs keep their colors.
 - `desktop/try.sh` builds a version that plays keys and clicks, and `desktop/shoot.sh` takes a picture of it. `desktop/check.sh` runs all tests.
+- Measure and take pictures only with the screen unlocked: niri hardly draws windows behind the lock screen, and every number comes out far too slow.
+- These numbers too are from Rust 1.99; to be taken again with 1.100.
 
 ### Stage 3: The library
 

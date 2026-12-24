@@ -571,6 +571,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn locked_files_open_with_a_password_that_is_typed_or_known() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/tests/data/locked.pdf");
+        let open = |typed: Option<&str>, known: Option<&str>| open_book(File::open(&path).unwrap(), &path, typed, || known.map(str::to_owned));
+        assert!(matches!(open(None, None), Err(recto_core::Error::Password)));
+        assert!(matches!(open(Some("wrong"), Some("open sesame")), Err(recto_core::Error::Password)));
+        assert!(open(Some("open sesame"), None).is_ok());
+        assert!(open(None, Some("open sesame")).is_ok_and(|mut book| book.pages().is_some()));
+    }
+
+    #[test]
     fn drawings_on_white_are_printed_on_the_paper() {
         let mut drawing = RgbaImage::from_pixel(20, 20, image::Rgba([255; 4]));
         drawing.put_pixel(10, 10, image::Rgba([0, 0, 0, 255]));

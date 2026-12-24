@@ -155,8 +155,16 @@ Release build, one round: first page 80 to 100 ms after start, 101 MB while read
 
 ### Stage 5: PDF and comics
 
-- [ ] Pages, zoom, moving around, two pages side by side
-- [ ] Selecting, highlights and search in PDF; locked PDF files
+- [x] Pages, zoom, moving around, two pages side by side (`app/src/reader/pages.rs`, `app/src/plates.rs`). The cover is alone, and so is a wide page
+- [x] Selecting, highlights and search in PDF; locked PDF files. The password is asked for once and kept in the library, as on the phone
+- [x] Scrolling, always for web comics; manga from right to left, which can be changed for each book
+- [ ] To try by hand: pinching on a touchpad, pulling an enlarged page
+
+A fixed page is a chapter with letters that are not drawn (`typeset/src/traced.rs`) over a picture that is, so notes, search and "Who is this?" are the same code as for other books. Pictures are drawn in tiles at the size they are shown (`app/src/tiles.rs`), and a slow drawing stops when nobody looks at it any more. A PDF takes the theme's paper and ink; comics keep their colors.
+
+Keys: `+`, `-` and `0` or Ctrl and the wheel for the size, `w` for the width of the sheet, Space down an enlarged page and on to the next, Ctrl with left and right for the contents.
+
+As on the phone, the place in a book with fixed pages is the page, so a very long page of a web comic opens at its top.
 
 ### Stage 6: One Recto on phone and PC
 

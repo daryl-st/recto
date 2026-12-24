@@ -526,7 +526,7 @@ impl Reader {
         let within = if is_last {
             return 1.0;
         } else if self.fixed.is_some() {
-            0.0
+            shown.y.map_or(0.0, |y| (y / strip::tall(&laid.pages).max(1.0)).clamp(0.0, 1.0))
         } else { self.place.1 as f32 / laid.length.max(1) as f32 };
         progress(&book.weights, laid.chapter, within)
     }

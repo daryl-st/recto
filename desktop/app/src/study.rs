@@ -12,9 +12,10 @@ use gpui::{
 use recto_core::{Annotation, Hit, MarkedBook, ShelfBook};
 
 use crate::field::{Field, Typed};
+use crate::bar::{frame, top};
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
-use crate::reader::{Reader, frame, marker, snippet};
+use crate::reader::{Reader, marker, snippet};
 use crate::scholar::Question;
 use crate::settings::FAMILIES;
 use crate::shelf::plain;
@@ -433,7 +434,7 @@ impl Render for Study {
             false => "Nothing like that among your notes.",
         });
         let rows = cx.processor(move |this: &mut Self, index: usize, _, cx| this.row(index, colors, content, cx));
-        div().size_full().p(px(frame)).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
+        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
             div().id("study").size_full().overflow_hidden().flex().flex_col().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Turn::Leave)))

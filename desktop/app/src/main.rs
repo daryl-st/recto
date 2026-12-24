@@ -1,5 +1,6 @@
 //! Recto for the desktop.
 
+mod bar;
 mod clock;
 mod dates;
 mod desk;

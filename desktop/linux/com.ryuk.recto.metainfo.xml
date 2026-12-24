@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.ryuk.recto</id>
+  <name>Recto</name>
+  <summary>Read your books in peace</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <developer id="com.ryuk">
+    <name>Recto</name>
+  </developer>
+  <description>
+    <p>Recto opens where you stopped reading, with your shelf below. It never goes online.</p>
+    <ul>
+      <li>EPUB, Kindle books, FB2, text, PDF and comics</li>
+      <li>One page or two, or one long scroll</li>
+      <li>Highlights and notes beside their line, search in one book or all of them, and a dictionary</li>
+      <li>Reading places and notes shared with your phone through a folder</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">com.ryuk.recto.desktop</launchable>
+  <provides>
+    <binary>recto</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-24"/>
+  </releases>
+</component>

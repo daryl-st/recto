@@ -1,0 +1,33 @@
+# Builds Recto from the folder it lies in; nothing is downloaded, so the
+# libraries must have been fetched once with "cargo fetch". Run ../package.sh.
+pkgname=recto
+# Every commit makes a newer version, so that pacman sees an update.
+pkgver=0.1.0.r$(git -C "$startdir" rev-list --count HEAD)
+pkgrel=1
+pkgdesc='A calm reader for EPUB, PDF, Kindle books and comics'
+arch=(x86_64)
+license=(AGPL-3.0-or-later)
+depends=(fontconfig freetype2 glibc libgcc libglvnd libxcb libxkbcommon libxkbcommon-x11 vulkan-driver vulkan-icd-loader wayland xdg-desktop-portal)
+makedepends=(clang git rustup)
+# The PDF library in C does not go together with makepkg's own LTO.
+options=(!lto !debug)
+
+_desktop=$startdir/../..
+
+build() {
+    cd "$_desktop"
+    # Without where this computer keeps its files.
+    export CFLAGS="$CFLAGS -ffile-prefix-map=$HOME=/build" CXXFLAGS="$CXXFLAGS -ffile-prefix-map=$HOME=/build"
+    export RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$HOME=/build"
+    cargo build --release --offline --locked -p recto-desktop --target-dir target/package
+}
+
+package() {
+    cd "$_desktop"
+    install -Dm755 target/package/release/recto "$pkgdir/usr/bin/recto"
+    install -Dm644 linux/com.ryuk.recto.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 linux/com.ryuk.recto.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -Dm644 linux/com.ryuk.recto.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+    install -Dm644 app/fonts/*-license.txt -t "$pkgdir/usr/share/licenses/recto"
+    install -Dm644 ../android/app/src/main/assets/dictionary/LICENSE.txt "$pkgdir/usr/share/licenses/recto/dictionary-license.txt"
+}

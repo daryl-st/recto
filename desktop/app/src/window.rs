@@ -4,13 +4,14 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, div, prelude::*, px, relative};
+use gpui::{Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
 
 use crate::field::{Field, Typed};
 use crate::finder::{Action, Finder};
 use crate::home::{Home, Wish};
 use crate::librarian::{Errand, News};
 use crate::motion::Glide;
+use crate::bar;
 use crate::keys::{Command, Group};
 use crate::reader::{Leave, Reader, ShowKeys};
 use crate::reading::{Leaf, Reading};
@@ -57,6 +58,8 @@ pub struct Recto {
     pub home: Entity<Home>,
     study: Entity<Study>,
     reading: Entity<Reading>,
+    /// The window has a bar and round corners of its own.
+    is_round: bool,
     shortcuts: Entity<Shortcuts>,
     /// Where the page with the shortcuts leads back to.
     before_shortcuts: View,
@@ -146,6 +149,7 @@ impl Recto {
             home,
             study,
             reading,
+            is_round: false,
             shortcuts,
             before_shortcuts: View::Desk,
             is_stale: false,
@@ -611,7 +615,15 @@ impl Render for Recto {
             View::Reading => self.reading.clone().into_any_element(),
             View::Shortcuts => self.shortcuts.clone().into_any_element(),
         };
+        let own = bar::needed(window);
+        if self.is_round != own.is_some() {
+            self.is_round = own.is_some();
+            // What is outside the round corners.
+            window.set_background_appearance(if self.is_round { WindowBackgroundAppearance::Transparent } else { WindowBackgroundAppearance::Opaque });
+        }
+        let is_free = own.is_some_and(|tiling| !tiling.is_tiled() && !window.is_maximized());
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
+            .when(is_free, |all| all.rounded(px(bar::ROUND)))
             .capture_key_down(cx.listener(Self::key))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 paths.paths().first().cloned().into_iter().for_each(|path| this.open(path, cx));
@@ -660,6 +672,11 @@ impl Render for Recto {
                     )
             }))
             .children(self.finder.clone())
+            .children(own.map(|_| bar::bar(colors, window, cx)))
+            .when(is_free, |all| {
+                all.child(div().absolute().inset_0().rounded(px(bar::ROUND)).border_1().border_color(color(colors.line)))
+                    .children(bar::edges(own.unwrap_or_default()))
+            })
     }
 }
 

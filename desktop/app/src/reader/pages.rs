@@ -5,6 +5,8 @@ use std::ops::Range;
 
 use gpui::{Bounds, Pixels, PinchEvent, RenderImage, canvas, fill, size};
 
+use crate::bar::{frame, top};
+
 use super::*;
 use crate::plates::{self, Plate, Room};
 use crate::tiles::{Print, Tile, cut};
@@ -431,7 +433,7 @@ impl Reader {
 
     pub(super) fn pinched(&mut self, event: &PinchEvent, window: &mut Window, cx: &mut Context<Self>) {
         let edge = frame(window);
-        let at = (f32::from(event.position.x) - edge, f32::from(event.position.y) - edge);
+        let at = (f32::from(event.position.x) - edge, f32::from(event.position.y) - top(window));
         if self.fixed.is_some() && event.delta != 0.0 {
             self.stop();
             self.zoom_to(self.zoom() * (1.0 + event.delta).clamp(0.5, 2.0), Some(at), false, cx);
@@ -444,7 +446,7 @@ impl Reader {
             return false;
         }
         let edge = frame(window);
-        let at = (f32::from(event.position.x) - edge, f32::from(event.position.y) - edge);
+        let at = (f32::from(event.position.x) - edge, f32::from(event.position.y) - top(window));
         let (x, y, is_wheel) = match event.delta {
             ScrollDelta::Lines(by) => (by.x, by.y, true),
             ScrollDelta::Pixels(by) => (f32::from(by.x), f32::from(by.y), false),

@@ -3,8 +3,9 @@
 
 use gpui::{Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString, Stateful, Window, div, prelude::*, px, relative};
 
+use crate::bar::{frame, top};
 use crate::keys::{Command, Group, name, of, shown};
-use crate::reader::{Reader, frame};
+use crate::reader::Reader;
 use crate::settings::FAMILIES;
 use crate::theme::{Palette, color, palette};
 
@@ -148,7 +149,7 @@ impl Render for Shortcuts {
                 div().mt(px(34.0)).flex().gap(px(if is_wide { 72.0 } else { 38.0 })).when(!is_wide, |both| both.flex_col())
                     .child(if is_wide { first.flex_1() } else { first }).child(if is_wide { second.flex_1() } else { second }),
             );
-        div().size_full().p(px(frame)).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
+        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
             div().id("shortcuts").size_full().overflow_y_scroll().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Done)))

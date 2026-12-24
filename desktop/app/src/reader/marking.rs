@@ -10,7 +10,8 @@ use gpui::{
 use recto_core::dictionary::{Entry, Part as Speech};
 use recto_core::{Annotation, Hit, Mentions};
 
-use super::{EDGE, Piece, Reader, frame, words};
+use super::{EDGE, Piece, Reader, words};
+use crate::bar::{frame, top};
 use crate::scholar::{Question, is_name};
 use crate::settings::FAMILIES;
 use crate::theme::{Palette, color};
@@ -117,7 +118,7 @@ impl Reader {
 
     pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let edge = frame(window);
-        let (x, y) = (f32::from(event.position.x) - edge, f32::from(event.position.y) - edge);
+        let (x, y) = (f32::from(event.position.x) - edge, f32::from(event.position.y) - top(window));
         window.focus(&self.focus, cx);
         cx.notify();
         self.grip(x, y);

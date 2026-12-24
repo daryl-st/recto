@@ -17,9 +17,10 @@ use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
 use crate::dates;
 use crate::librarian::{Errand, Library, Synced};
+use crate::bar::{frame, top};
 use crate::keys::{Command, Group, shown};
 use crate::motion::Glide;
-use crate::reader::{EDGE, PANEL, Panel, Reader, frame, panel};
+use crate::reader::{EDGE, PANEL, Panel, Reader, panel};
 use crate::settings::FAMILIES;
 use crate::shelf::{Show, Sort, arrange};
 use crate::study::Subject;
@@ -757,9 +758,9 @@ impl Render for Home {
         let shelves = is_slid(&self.shelves).then(|| self.shelves_panel(colors, cx));
         let details = if is_slid(&self.details) { self.details_panel(colors, window, cx) } else { None };
         let is_empty = self.is_known && self.library.books.is_empty() && self.library.folders.is_empty();
-        let frame = frame(window);
+        let (frame, top) = (frame(window), top(window));
         let shelf = list(self.list.clone(), cx.processor(|this, index, window, cx| this.row(index, window, cx))).size_full();
-        div().size_full().relative().p(px(frame)).track_focus(&self.focus)
+        div().size_full().relative().p(px(frame)).pt(px(top)).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))
             .child(
@@ -778,7 +779,7 @@ impl Render for Home {
                         div().absolute().bottom(px(12.0)).right(px(20.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(status)
                     })),
             )
-            .children(shelves.map(|inside| panel(inside, true, left, colors)))
-            .children(details.map(|inside| panel(inside, false, right, colors)))
+            .children(shelves.map(|inside| panel(inside, true, left, top, colors)))
+            .children(details.map(|inside| panel(inside, false, right, top, colors)))
     }
 }

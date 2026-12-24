@@ -193,7 +193,9 @@ After Stage 6: every shortcut is in one table (`app/src/keys.rs`) and on one pag
 
 ### Stage 7: Every desktop
 
-- [ ] Arch package, then Flatpak for other systems
+- [x] Arch package: `desktop/linux/package.sh` makes it from this folder, without going online (`linux/arch/PKGBUILD`)
+- [ ] Flatpak for other systems
+- [x] A window bar where the desktop leaves it to the app, as GNOME does (`app/src/bar.rs`): moves, resizes and closes the window, with the buttons the desktop is set to. Not on niri, Hyprland, Sway and the like. Seen on niri by saying it is GNOME
 - [ ] Tried on KDE and GNOME: title bar, scale, file dialogs, light and dark
 - [ ] Windows: build, installer, fonts, file types; needs a real Windows PC to test
 - [ ] Screen readers, keyboard-only use, contrast

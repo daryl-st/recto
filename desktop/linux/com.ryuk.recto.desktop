@@ -9,4 +9,4 @@ Terminal=false
 StartupWMClass=com.ryuk.recto
 Categories=Office;Viewer;Literature;
 Keywords=book;ebook;epub;reader;library;
-MimeType=application/epub+zip;application/x-mobipocket-ebook;application/vnd.amazon.ebook;application/vnd.amazon.mobi8-ebook;application/x-fictionbook+xml;application/x-fictionbook;text/plain;text/markdown;
+MimeType=application/epub+zip;application/x-mobipocket-ebook;application/vnd.amazon.ebook;application/vnd.amazon.mobi8-ebook;application/x-fictionbook+xml;application/x-fictionbook;application/x-zip-compressed-fb2;application/pdf;application/vnd.comicbook+zip;application/vnd.comicbook-rar;application/x-cbz;application/x-cbr;text/plain;text/markdown;

@@ -24,6 +24,7 @@ use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
+use crate::bar::{frame, top};
 use crate::keys::{Command, Group, shown};
 use crate::motion::Glide;
 use crate::scholar::{Anchors, Question, Reply};
@@ -51,9 +52,9 @@ const FOOT: f32 = 40.0;
 const ROLL: Duration = Duration::from_millis(650);
 
 /// A panel over the sheet, as far in as `part` of the way.
-pub fn panel(inside: Stateful<gpui::Div>, is_left: bool, part: f32, colors: Palette) -> Stateful<gpui::Div> {
+pub fn panel(inside: Stateful<gpui::Div>, is_left: bool, part: f32, top: f32, colors: Palette) -> Stateful<gpui::Div> {
     let away = px(FRAME - (PANEL + 2.0 * FRAME) * (1.0 - part));
-    inside.absolute().top(px(FRAME)).bottom(px(FRAME)).w(px(PANEL)).max_w(relative(0.92)).rounded(px(12.0)).occlude()
+    inside.absolute().top(px(top.max(FRAME))).bottom(px(FRAME)).w(px(PANEL)).max_w(relative(0.92)).rounded(px(12.0)).occlude()
         .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
         .map(|panel| if is_left { panel.left(away) } else { panel.right(away) })
 }
@@ -1049,7 +1050,7 @@ impl Reader {
         let frame = frame(window);
         if self.press.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
-                return self.dragged(x - frame, y - frame, cx);
+                return self.dragged(x - frame, y - top(window), cx);
             }
             // Let go outside the window.
             self.press = None;
@@ -1071,7 +1072,7 @@ impl Reader {
         if self.look.by_edge && x < width - PANEL - 60.0 {
             self.slide(Side::Look, false, false, cx);
         }
-        let (x, y) = (x - frame, y - frame);
+        let (x, y) = (x - frame, y - top(window));
         let over = (self.link_at(x, y).is_some(), self.is_on_text(x, y), self.is_on_ribbon(x, y, width - 2.0 * frame));
         if over != (self.over_link, self.over_text, self.over_ribbon) {
             (self.over_link, self.over_text, self.over_ribbon) = over;
@@ -1425,12 +1426,12 @@ impl Reader {
     }
 
     /// Puts a panel over the sheet, as far in as it has come.
-    fn slid(&self, side: Side, inside: Stateful<gpui::Div>, colors: Palette, now: Instant) -> impl IntoElement + use<> {
+    fn slid(&self, side: Side, inside: Stateful<gpui::Div>, top: f32, colors: Palette, now: Instant) -> impl IntoElement + use<> {
         let part = match side {
             Side::Contents => self.contents.glide.at(now),
             Side::Look => self.look.glide.at(now),
         };
-        panel(inside, side == Side::Contents, part, colors)
+        panel(inside, side == Side::Contents, part, top, colors)
     }
 
     fn note(&self, note: &Note, colors: Palette, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1478,11 +1479,6 @@ fn progress(weights: &[u64], chapter: usize, within: f32) -> f32 {
     ((before as f64 + here) / total as f64).clamp(0.0, 1.0) as f32
 }
 
-/// The frame leaves in full screen, where the sheet is all there is.
-pub fn frame(window: &Window) -> f32 {
-    if window.is_fullscreen() { 0.0 } else { FRAME }
-}
-
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.settings.theme, window.appearance());
@@ -1493,9 +1489,9 @@ impl Render for Reader {
                 _ = window.drop_image(picture);
             }
         }
-        let frame = frame(window);
+        let (frame, top) = (frame(window), top(window));
         let size = window.viewport_size();
-        let (width, height) = (f32::from(size.width) - 2.0 * frame, f32::from(size.height) - 2.0 * frame);
+        let (width, height) = (f32::from(size.width) - 2.0 * frame, f32::from(size.height) - frame - top);
         let now = Instant::now();
         self.fit(width, height, now, cx);
         self.roll_on(now, cx);
@@ -1530,7 +1526,7 @@ impl Render for Reader {
         let look = is_slid(&self.look).then(|| self.look(colors, cx));
 
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
-            .p(px(frame)).track_focus(&self.focus)
+            .p(px(frame)).pt(px(top)).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))
             .child(
@@ -1556,8 +1552,8 @@ impl Render for Reader {
                     .children(card)
                     .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx))),
             )
-            .children(contents.map(|inside| self.slid(Side::Contents, inside, colors, now)))
-            .children(look.map(|inside| self.slid(Side::Look, inside, colors, now)))
+            .children(contents.map(|inside| self.slid(Side::Contents, inside, top, colors, now)))
+            .children(look.map(|inside| self.slid(Side::Look, inside, top, colors, now)))
     }
 }
 

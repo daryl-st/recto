@@ -308,6 +308,7 @@ impl Reader {
         } else {
             self.fit_plates();
         }
+        self.save();
     }
 
     // Moving around.

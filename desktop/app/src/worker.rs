@@ -14,6 +14,7 @@ use image::{Frame, ImageReader, Limits, RgbaImage};
 use recto_core::{Annotation, Book, Chapter, Identity, NORMALIZER_VERSION, PageContent, Position, Store, TocEntry, fingerprint};
 use recto_typeset::{Format, Page, Typesetter};
 
+use crate::clock::Read;
 use crate::librarian::Errand;
 use crate::tiles::{self, Drawing, Drawn, Kept, Print, Tile};
 
@@ -26,8 +27,15 @@ const KEPT: usize = 6;
 pub type Place = (usize, u32);
 
 pub enum Ask {
-    /// A book, and the password of a locked one if it was typed.
-    Open(PathBuf, Option<String>),
+    /// A book, and the password of a locked one if it was typed. One that is
+    /// only made ready does not count as opened until it is entered.
+    Open { path: PathBuf, password: Option<String>, counts: bool },
+    /// The book that was made ready is being read now.
+    Entered,
+    /// Time spent reading, and what was read in it.
+    Read(Read),
+    /// Asks where the library has the open book, after it was synced.
+    Elsewhere,
     /// Lay out these chapters, most wanted first. Replaces what was wanted before.
     Want(Format, Vec<usize>),
     /// A picture, how wide it is shown, and the paper it is shown on.
@@ -66,6 +74,8 @@ pub enum Answer {
     /// A link leads to a footnote, which is set as one page.
     Note(Page, Place),
     Passage(Option<Page>),
+    /// Where the library has the open book, and how far that is.
+    Elsewhere(Place, f32),
     /// Everything marked in a book, in reading order.
     Marks(i64, Vec<Annotation>),
 }
@@ -124,6 +134,10 @@ impl Laid {
 
 struct Open {
     id: i64,
+    identity: Identity,
+    address: PathBuf,
+    /// Was recorded as opened.
+    counted: bool,
     book: Book,
     chapters: VecDeque<(usize, Arc<Chapter>)>,
     sizes: HashMap<String, Option<(f32, f32)>>,
@@ -132,6 +146,18 @@ struct Open {
 }
 
 impl Open {
+    /// A saved place, found again if books are read differently since.
+    fn place(&mut self, position: &Position) -> Place {
+        let index = (position.chapter as usize).min(self.book.chapter_count().saturating_sub(1));
+        if position.normalizer != NORMALIZER_VERSION
+            && !position.quote.is_empty()
+            && let Some(chapter) = self.chapter(index)
+        {
+            return (index, chapter.relocate(position.offset, &position.quote));
+        }
+        (index, position.offset)
+    }
+
     fn chapter(&mut self, index: usize) -> Option<Arc<Chapter>> {
         if let Some(at) = self.chapters.iter().position(|(i, _)| *i == index) {
             let known = self.chapters.remove(at)?;
@@ -332,8 +358,29 @@ impl Worker {
 
     fn answer(&mut self, ask: Ask) -> bool {
         match ask {
-            Ask::Open(path, password) => {
-                let answer = self.open(&path, password.as_deref());
+            Ask::Entered => {
+                if let (Some(open), Some(store)) = (&mut self.open, &mut self.store)
+                    && !std::mem::replace(&mut open.counted, true)
+                {
+                    _ = store.record_open(&open.identity, &open.address.to_string_lossy(), now());
+                }
+                true
+            }
+            Ask::Read(read) => {
+                let day = crate::dates::number(crate::dates::today());
+                if let Some(Err(error)) = self.store.as_ref().map(|store| store.add_reading(read.book, day, read.seconds, &read.steady)) {
+                    eprintln!("recto: the time could not be saved: {error}");
+                }
+                true
+            }
+            Ask::Elsewhere => {
+                let known = self.open.as_ref().and_then(|open| self.store.as_ref()?.known(&open.identity.fingerprint).ok()?);
+                let (Some((_, position, progress)), Some(open)) = (known, &mut self.open) else { return true };
+                let place = open.place(&position);
+                self.send(Answer::Elsewhere(place, progress))
+            }
+            Ask::Open { path, password, counts } => {
+                let answer = self.open(&path, password.as_deref(), counts);
                 self.send(answer.unwrap_or_else(Answer::Failed))
             }
             Ask::Tiles(tiles, print) => {
@@ -384,7 +431,7 @@ impl Worker {
         }
     }
 
-    fn open(&mut self, path: &Path, password: Option<&str>) -> Result<Answer, String> {
+    fn open(&mut self, path: &Path, password: Option<&str>, counts: bool) -> Result<Answer, String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let say = |error: &dyn std::fmt::Display| format!("“{name}” cannot be opened: {error}");
         let mut file = File::open(path).map_err(|e| say(&e))?;
@@ -406,18 +453,14 @@ impl Worker {
         });
         let identity = Identity::new(&print, book.format(), book.metadata());
         let address = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let known = self.store.as_ref().filter(|_| !counts).and_then(|store| store.known(&print).ok()?);
+        let counted = known.is_none();
         let record = |store: &mut Store| store.record_open(&identity, &address.to_string_lossy(), now()).ok();
-        let (id, position) = self.store.as_mut().and_then(record).unwrap_or_default();
-        let count = book.chapter_count();
-        let mut open = Open { id, book, chapters: VecDeque::new(), sizes: HashMap::new(), fixed, kept: None };
-        let chapter = (position.chapter as usize).min(count.saturating_sub(1));
-        let mut place = (chapter, position.offset);
-        if position.normalizer != NORMALIZER_VERSION
-            && !position.quote.is_empty()
-            && let Some(chapter) = open.chapter(chapter)
-        {
-            place.1 = chapter.relocate(position.offset, &position.quote);
-        }
+        let known = known.map(|(id, position, _)| (id, position));
+        let (id, position) = known.or_else(|| self.store.as_mut().and_then(record)).unwrap_or_default();
+        let mut open =
+            Open { id, identity, address: address.clone(), counted, book, chapters: VecDeque::new(), sizes: HashMap::new(), fixed, kept: None };
+        let place = open.place(&position);
         let metadata = open.book.metadata();
         let opened = Opened {
             id,

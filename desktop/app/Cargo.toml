@@ -18,6 +18,8 @@ drive = []
 async-channel = "2.5"
 gpui = "0.3"
 gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+# As GPUI has it; for what day it is where the reader is.
+jiff = "0.2"
 image = { version = "0.25", default-features = false }
 recto-core = { path = "../../core" }
 recto-typeset = { path = "../typeset" }

@@ -4447,6 +4447,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "jiff",
  "recto-core",
  "recto-typeset",
  "serde_json",

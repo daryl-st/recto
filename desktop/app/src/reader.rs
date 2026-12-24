@@ -20,6 +20,7 @@ use gpui::{
 use recto_core::{Annotation, TocEntry};
 use recto_typeset::{Format, Page, Run};
 
+use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
@@ -213,6 +214,12 @@ pub struct Reader {
     rolled: f32,
     /// Pixels a second on the touchpad.
     speed: f32,
+    /// Reading went on since the place was saved last.
+    moved: bool,
+    /// The place up to which words were counted.
+    counted: Place,
+    clock: Clock,
+    is_in_view: bool,
     /// A field was left with the keyboard.
     wants_focus: bool,
     /// The place moved, and is saved in a moment.
@@ -289,6 +296,10 @@ impl Reader {
             rolling: Glide::still(0.0),
             rolled: 0.0,
             speed: 0.0,
+            moved: false,
+            counted: (0, 0),
+            clock: Clock::new(),
+            is_in_view: false,
             saving: false,
             first_frame: true,
         }
@@ -302,9 +313,76 @@ impl Reader {
         self.unlock(path, None);
     }
 
+    /// Has a book ready, without counting it as opened.
+    pub fn make_ready(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.put_away(cx);
+        self.then = None;
+        self.save();
+        _ = self.asks.send(Ask::Open { path, password: None, counts: false });
+        self.drawing.stop_unless(&[]);
+    }
+
+    pub fn path(&self) -> Option<&PathBuf> {
+        self.book.as_ref().map(|book| &book.path)
+    }
+
+    /// The book comes into view, and reading begins.
+    pub fn enter(&mut self) {
+        self.is_in_view = true;
+        if let Some(book) = &self.book {
+            _ = self.asks.send(Ask::Entered);
+            let read = self.clock.stop(self.sides(), Instant::now());
+            self.clock.start(book.id, Instant::now());
+            self.tell_read(read);
+        }
+    }
+
+    /// The window is looked at, or is not any more.
+    pub fn attend(&mut self, attends: bool) {
+        if attends {
+            self.clock.resume(Instant::now());
+        } else {
+            let read = self.clock.pause(self.sides(), Instant::now());
+            self.tell_read(read);
+        }
+    }
+
+    fn tell_read(&self, read: Option<Read>) {
+        if let Some(read) = read {
+            _ = self.asks.send(Ask::Read(read));
+        }
+    }
+
+    /// Asks whether reading went on elsewhere.
+    pub fn ask_elsewhere(&self) {
+        _ = self.asks.send(Ask::Elsewhere);
+    }
+
+    /// How many pages are seen at once.
+    fn sides(&self) -> u32 {
+        self.shown.as_ref().map_or(1, |shown| shown.plates.len().max(if shown.y.is_some() { 1 } else { shown.desk.columns })) as u32
+    }
+
+    /// The words from the place counted last to where reading is now, or
+    /// nothing if that is not reading on: going back, or jumping ahead.
+    fn words_since(&self) -> Option<Words> {
+        let (from, to) = (self.counted, self.place);
+        if to < from || to.0 > from.0 + self.sides() as usize {
+            return None;
+        }
+        let mut sum = Words::default();
+        for chapter in from.0..=to.0 {
+            let text = &self.laid.get(&chapter)?.text;
+            let start = if chapter == from.0 { from.1 as usize } else { 0 };
+            let end = if chapter == to.0 { to.1 as usize } else { text.len() };
+            sum += words(text.get(start.min(text.len())..end.min(text.len()))?);
+        }
+        Some(sum)
+    }
+
     /// Opens a book, with the password that was typed for it.
     pub fn unlock(&self, path: PathBuf, password: Option<String>) {
-        _ = self.asks.send(Ask::Open(path, password));
+        _ = self.asks.send(Ask::Open { path, password, counts: true });
         self.drawing.stop_unless(&[]);
     }
 
@@ -363,6 +441,9 @@ impl Reader {
     pub fn settle(&mut self, cx: &mut Context<Self>) {
         self.put_away(cx);
         self.save();
+        self.is_in_view = false;
+        let read = self.clock.stop(self.sides(), Instant::now());
+        self.tell_read(read);
         _ = self.asks.send(Ask::Settle);
     }
 
@@ -377,7 +458,7 @@ impl Reader {
                 }
             }
             // The window shows these.
-            Answer::Failed(_) | Answer::Locked { .. } | Answer::Passage(_) => {}
+            Answer::Failed(_) | Answer::Locked { .. } | Answer::Passage(_) | Answer::Elsewhere(..) => {}
             Answer::Tile(tile, print, picture) => self.tile_came(tile, print, picture),
             Answer::Laid(laid) => {
                 if Some(&laid.format) == self.format.as_ref() {
@@ -434,6 +515,7 @@ impl Reader {
         self.stop();
         self.place = book.place;
         self.going = Some(Going::To(book.place));
+        (self.moved, self.counted) = (false, book.place);
         self.book = Some(Shelf { id: book.id, path: book.path, title: book.title, author: book.author, language: book.language, toc: book.toc, weights: book.weights });
         self.laid.clear();
         self.anchors.clear();
@@ -493,21 +575,42 @@ impl Reader {
         self.over_link = false;
         if self.place != place {
             self.place = place;
-            self.save();
+            self.moved = true;
+            // Fixed pages are saved once the ones beside them are there too.
+            if self.fixed.is_none() {
+                self.save();
+            }
         }
         self.prepare();
     }
 
-    fn save(&self) {
-        if self.book.is_some() {
-            _ = self.asks.send(Ask::Save(self.place, self.progress()));
+    /// Saves the place if reading went on. One that only was looked at stays
+    /// as it was: another device may be further by now.
+    fn save(&mut self) {
+        if self.book.is_none() || self.shown.is_none() {
+            return;
         }
+        let progress = self.progress();
+        if std::mem::take(&mut self.moved) {
+            let words = self.words_since();
+            self.counted = self.place;
+            if self.is_in_view {
+                let read = self.clock.moved(words, self.sides(), Instant::now());
+                self.tell_read(read);
+            }
+        } else if !self.is_in_view || self.place != (0, 0) || progress < 1.0 {
+            // A book of a single page is read without ever turning one.
+            return;
+        }
+        _ = self.asks.send(Ask::Save(self.place, progress));
     }
 
     pub fn finish(&mut self, cx: &mut Context<Self>) {
         self.drawing.stop_unless(&[]);
         self.put_away(cx);
         self.save();
+        let read = self.clock.stop(self.sides(), Instant::now());
+        self.tell_read(read);
         let (done, wait) = std::sync::mpsc::channel();
         if self.asks.send(Ask::Finish(done)).is_ok() {
             _ = wait.recv_timeout(Duration::from_secs(2));
@@ -689,6 +792,7 @@ impl Reader {
         shown.at = strip::page_at(&shown.laid.pages, within).0;
         self.place = (shown.laid.chapter, strip::offset_at(&shown.laid.pages, within));
         let moved_on = shown.laid.chapter != chapter;
+        self.moved |= by != 0.0;
         self.note = None;
         if moved_on {
             self.prepare();

@@ -5,11 +5,38 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::theme::PALETTES;
+
 pub const FAMILIES: [(&str, &str); 2] = [("Literata", "Literata"), ("Atkinson", "Atkinson Hyperlegible Next")];
 pub const SIZES: std::ops::RangeInclusive<u32> = 13..=36;
 const SPACINGS: [f32; 5] = [1.3, 1.4, 1.5, 1.62, 1.76];
 /// Widest line, in em. About two and a half characters fit in one.
 const MEASURES: [f32; 4] = [26.0, 31.0, 36.0, 42.0];
+
+/// How much someone wants to read. Each goal that is 0 is not set.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Goals {
+    pub day_minutes: u32,
+    pub week_minutes: u32,
+    pub month_books: u32,
+    pub year_books: u32,
+}
+
+/// As the phone calls them.
+const GOALS: [&str; 4] = ["goalDayMinutes", "goalWeekMinutes", "goalMonthBooks", "goalYearBooks"];
+
+impl Goals {
+    fn from_json(value: &Value) -> Self {
+        let number = |key: &str, most: u64| value[key].as_u64().unwrap_or(0).min(most) as u32;
+        Self { day_minutes: number(GOALS[0], 1_440), week_minutes: number(GOALS[1], 10_080), month_books: number(GOALS[2], 1_000), year_books: number(GOALS[3], 10_000) }
+    }
+
+    fn write(self, value: &mut Value) {
+        for (key, goal) in GOALS.into_iter().zip([self.day_minutes, self.week_minutes, self.month_books, self.year_books]) {
+            value[key] = goal.into();
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -29,13 +56,14 @@ pub struct Settings {
     pub print: bool,
     /// Books whose direction was chosen by hand, and whether it is right to left.
     pub right_to_left: BTreeMap<i64, bool>,
+    pub goals: Goals,
     /// Order of the shelf, one of [`crate::shelf::Sort::ALL`].
     pub sort: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), sort: 0 }
+        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), sort: 0 }
     }
 }
 
@@ -82,17 +110,46 @@ impl Settings {
             scroll: flag("scroll", default.scroll),
             print: flag("print", default.print),
             right_to_left: value["rightToLeft"].as_object().into_iter().flatten().filter_map(|(id, is)| Some((id.parse().ok()?, is.as_bool()?))).collect(),
+            goals: Goals::from_json(value),
             sort: number("sort", 0).min(4),
         }
     }
 
+    /// For a backup. The theme and the goals are the phone's too, under the
+    /// same names; the rest is measured differently there, so it is apart.
+    pub fn export(&self) -> String {
+        let mut own = self.to_json();
+        // Books have other numbers in another library.
+        own.as_object_mut().map(|own| own.remove("rightToLeft"));
+        let mut all = json!({ "theme": self.theme, "desktop": own });
+        self.goals.write(&mut all);
+        all.to_string()
+    }
+
+    /// Takes over the settings of a backup, as far as they make sense here.
+    pub fn restore(&mut self, text: &str) {
+        let Ok(saved) = serde_json::from_str::<Value>(text) else { return };
+        if saved["desktop"].is_object() {
+            let books = std::mem::take(&mut self.right_to_left);
+            *self = Self { right_to_left: books, ..Self::from_json(&saved["desktop"]) };
+        }
+        if let Some(theme) = saved["theme"].as_str().filter(|name| *name == "Auto" || PALETTES.iter().any(|palette| palette.name == *name)) {
+            self.theme = theme.to_owned();
+        }
+        if GOALS.iter().any(|key| saved[key].is_u64()) {
+            self.goals = Goals::from_json(&saved);
+        }
+    }
+
     fn to_json(&self) -> Value {
-        json!({
+        let mut value = json!({
             "theme": self.theme, "family": self.family, "size": self.size, "spacing": self.spacing,
             "measure": self.measure, "justify": self.justify, "bookStyle": self.book_style, "spread": self.spread,
             "scroll": self.scroll, "print": self.print,
             "rightToLeft": self.right_to_left.iter().map(|(id, is)| (id.to_string(), json!(is))).collect::<serde_json::Map<_, _>>(), "sort": self.sort,
-        })
+        });
+        self.goals.write(&mut value);
+        value
     }
 
     /// Written beside and moved over, so that a crash never leaves half a file.
@@ -127,6 +184,21 @@ mod tests {
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
         let strange = Settings::from_json(&json!({"size": 9000, "family": -3, "spacing": 77, "theme": 5}));
         assert_eq!((strange.size, strange.family, strange.spacing, strange.theme.as_str()), (36, 0, 4, "Auto"));
+    }
+
+    #[test]
+    fn backups_carry_over_what_both_devices_share() {
+        let goals = Goals { day_minutes: 30, year_books: 24, ..Goals::default() };
+        let settings = Settings { theme: "Forest".into(), size: 24, goals, right_to_left: [(7, true)].into(), ..Settings::default() };
+        let mut other = Settings { right_to_left: [(9, false)].into(), ..Settings::default() };
+        other.restore(&settings.export());
+        assert_eq!(other, Settings { right_to_left: [(9, false)].into(), ..settings.clone() });
+        // From the phone, where sizes and spacings are other numbers.
+        let mut other = settings.clone();
+        other.restore(r#"{"theme":"Rose","textSize":21,"spacing":150,"goalDayMinutes":45,"scroll":true}"#);
+        assert_eq!((other.theme.as_str(), other.size, other.scroll, other.goals), ("Rose", 24, false, Goals { day_minutes: 45, ..Goals::default() }));
+        other.restore("nonsense");
+        assert_eq!(other.theme, "Rose");
     }
 
     #[test]

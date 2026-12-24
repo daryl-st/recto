@@ -12,6 +12,7 @@ use crate::home::{Home, Wish};
 use crate::librarian::{Errand, News};
 use crate::motion::Glide;
 use crate::reader::{Leave, Reader};
+use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
 use crate::settings::FAMILIES;
 use crate::study::{self, Study, Subject, Turn};
@@ -20,12 +21,24 @@ use crate::worker::{Answer, Ask, Place};
 
 /// Folders are looked through again when the window is come back to.
 const STALE: Duration = Duration::from_secs(30);
+/// With a sync folder, while Recto is open.
+const SYNCED_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum View {
     Desk,
     Book,
     Study,
+    Reading,
+}
+
+/// What a file or folder is picked for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pick {
+    File,
+    Folder,
+    Sync,
+    Restore,
 }
 
 /// A book that waits for its password.
@@ -40,6 +53,11 @@ pub struct Recto {
     pub reader: Entity<Reader>,
     pub home: Entity<Home>,
     study: Entity<Study>,
+    reading: Entity<Reading>,
+    /// The book in view was read elsewhere, so it is read anew once left.
+    is_stale: bool,
+    /// Where another device is in the book in view, and how far that is.
+    elsewhere: Option<(Place, f32)>,
     finder: Option<Entity<Finder>>,
     errands: Sender<Errand>,
     questions: Sender<Question>,
@@ -61,8 +79,12 @@ impl Recto {
             Wish::Open(book) => this.open_known(book.id, book.uri.clone().into(), window, cx),
             Wish::GoOn => this.go_on(window, cx),
             Wish::Study(subject) => this.go_study(*subject, None, window, cx),
-            Wish::PickFile => this.pick(false, cx),
-            Wish::PickFolder => this.pick(true, cx),
+            Wish::Reading => this.go_reading(window, cx),
+            Wish::PickFile => this.pick(Pick::File, cx),
+            Wish::PickFolder => this.pick(Pick::Folder, cx),
+            Wish::SyncFolder => this.pick(Pick::Sync, cx),
+            Wish::Backup => this.back_up(cx),
+            Wish::Restore => this.pick(Pick::Restore, cx),
         })
         .detach();
         let study = cx.new(|cx| Study::new(reader.clone(), errands.clone(), questions.clone(), cx));
@@ -72,9 +94,39 @@ impl Recto {
             Turn::Leave => this.show_desk(window, cx),
         })
         .detach();
-        cx.observe_window_activation(window, |this, window, _| {
-            if window.is_window_active() && this.looked.elapsed() > STALE {
+        let reading = cx.new(|cx| Reading::new(reader.clone(), home.clone(), errands.clone(), cx));
+        cx.subscribe_in(&reading, window, |this, _, leaf: &Leaf, window, cx| match leaf {
+            Leaf::Open(id) => {
+                let known = this.home.read(cx).library.books.iter().find(|book| book.id == *id).map(|book| book.uri.clone());
+                if let Some(uri) = known {
+                    this.open_known(*id, uri.into(), window, cx);
+                }
+            }
+            Leaf::Leave => this.show_desk(window, cx),
+        })
+        .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            let is_active = window.is_window_active();
+            this.reader.update(cx, |reader, _| reader.attend(is_active));
+            // What another device wrote is read, and what was read here written.
+            _ = this.errands.send(Errand::Sync);
+            if is_active && this.looked.elapsed() > STALE {
                 this.look();
+            }
+        })
+        .detach();
+        // The window may stay in front long after reading went on elsewhere.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SYNCED_EVERY).await;
+                let asked = this.update(cx, |this: &mut Self, cx| {
+                    if this.home.read(cx).synced.folder.is_some() {
+                        _ = this.errands.send(Errand::Sync);
+                    }
+                });
+                if asked.is_err() {
+                    break;
+                }
             }
         })
         .detach();
@@ -83,6 +135,9 @@ impl Recto {
             reader,
             home,
             study,
+            reading,
+            is_stale: false,
+            elsewhere: None,
             finder: None,
             locked: None,
             errands,
@@ -93,6 +148,9 @@ impl Recto {
             coming: Glide::still(1.0), message: None, looked: Instant::now() };
         this.look();
         this.focus(window, cx);
+        if enters {
+            this.reader.update(cx, |reader, _| reader.enter());
+        }
         this
     }
 
@@ -105,6 +163,7 @@ impl Recto {
         let focus = match self.view {
             View::Book => self.reader.read(cx).focus.clone(),
             View::Desk => self.home.read(cx).focus.clone(),
+            View::Reading => self.reading.read(cx).focus.clone(),
             View::Study => return self.study.update(cx, |study, cx| study.focus(window, cx)),
         };
         window.focus(&focus, cx);
@@ -114,8 +173,14 @@ impl Recto {
         if self.view != view {
             if view == View::Book {
                 self.came_from = self.view;
+                self.reader.update(cx, |reader, _| reader.enter());
             } else if self.view == View::Book {
                 self.reader.update(cx, |reader, cx| reader.settle(cx));
+                self.elsewhere = None;
+                _ = self.errands.send(Errand::Sync);
+                if std::mem::take(&mut self.is_stale) {
+                    self.make_ready(cx);
+                }
             }
             self.view = view;
             self.coming = Glide::still(0.0);
@@ -126,6 +191,9 @@ impl Recto {
     }
 
     fn leave_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.came_from == View::Reading {
+            return self.go_reading(window, cx);
+        }
         // Back to the notes or places found, if that is where it began.
         if self.came_from == View::Study {
             let subject = self.study.read(cx).subject;
@@ -142,6 +210,63 @@ impl Recto {
         window.set_window_title("Recto");
         self.home.update(cx, Home::come);
         self.turn_to(View::Desk, window, cx);
+    }
+
+    fn go_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.set_window_title("Recto");
+        self.turn_to(View::Reading, window, cx);
+        self.reading.update(cx, Reading::come);
+    }
+
+    /// Has the book ready that was read last on any device.
+    fn make_ready(&mut self, cx: &mut Context<Self>) {
+        let books = &self.home.read(cx).library.books;
+        let last = books.iter().filter(|book| book.opened_at > 0 && !book.finished).max_by_key(|book| book.opened_at);
+        let last = last.map(|book| PathBuf::from(&book.uri)).filter(|path| path.is_file());
+        if let Some(path) = last.or_else(|| self.reader.read(cx).path().cloned()) {
+            self.reader.update(cx, |reader, cx| reader.make_ready(path, cx));
+        }
+    }
+
+    /// Something came from another device or a backup.
+    fn arrived(&mut self, cx: &mut Context<Self>) {
+        if self.view == View::Book {
+            // The page does not jump while it is read.
+            self.is_stale = true;
+            self.reader.read(cx).marks_changed();
+            self.reader.read(cx).ask_elsewhere();
+        } else if !self.enters {
+            self.make_ready(cx);
+        }
+    }
+
+    fn back_up(&mut self, cx: &mut Context<Self>) {
+        let name = format!("Recto backup {}.json", crate::dates::today());
+        let chosen = cx.prompt_for_new_path(&documents(), Some(&name));
+        cx.spawn(async move |this, cx| {
+            let answer = chosen.await;
+            _ = this.update(cx, |this, cx| {
+                match answer {
+                    Ok(Ok(Some(path))) => {
+                        let settings = this.reader.read(cx).settings.export();
+                        _ = this.errands.send(Errand::Backup(path, settings));
+                    }
+                    Ok(Err(error)) => this.message = Some(format!("The file chooser did not open: {error}")),
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Saves everything before the app ends.
+    pub fn finish(&mut self, cx: &mut gpui::App) {
+        self.reader.update(cx, |reader, cx| reader.finish(cx));
+        let (done, wait) = std::sync::mpsc::channel();
+        if self.errands.send(Errand::Finish(done)).is_ok() {
+            _ = wait.recv_timeout(Duration::from_secs(2));
+        }
     }
 
     fn go_study(&mut self, subject: Subject, text: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,9 +292,7 @@ impl Recto {
     }
 
     fn export(&mut self, text: String, cx: &mut Context<Self>) {
-        let home = std::env::home_dir().unwrap_or_default();
-        let documents = Some(home.join("Documents")).filter(|folder| folder.is_dir()).unwrap_or(home);
-        let chosen = cx.prompt_for_new_path(&documents, Some("Recto notes.md"));
+        let chosen = cx.prompt_for_new_path(&documents(), Some("Recto notes.md"));
         cx.spawn(async move |this, cx| {
             let said = match chosen.await {
                 Ok(Ok(Some(path))) => study::write(path, &text).err(),
@@ -213,14 +336,19 @@ impl Recto {
         cx.notify();
     }
 
-    fn pick(&mut self, folder: bool, cx: &mut Context<Self>) {
-        let prompt = Some(if folder { "Add" } else { "Open" }.into());
+    fn pick(&mut self, what: Pick, cx: &mut Context<Self>) {
+        let folder = matches!(what, Pick::Folder | Pick::Sync);
+        let prompt = Some(match what { Pick::File => "Open", Pick::Folder => "Add", Pick::Sync => "Sync here", Pick::Restore => "Restore" }.into());
         let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: false, prompt });
         cx.spawn(async move |this, cx| {
             let answer = chosen.await;
             _ = this.update(cx, |this, cx| {
                 match answer {
-                    Ok(Ok(Some(paths))) => paths.into_iter().next().into_iter().for_each(|path| this.open(path, cx)),
+                    Ok(Ok(Some(paths))) => paths.into_iter().next().into_iter().for_each(|path| match what {
+                        Pick::Sync => _ = this.errands.send(Errand::SyncFolder(Some(path))),
+                        Pick::Restore => _ = this.errands.send(Errand::Restore(path)),
+                        Pick::File | Pick::Folder => this.open(path, cx),
+                    }),
                     Ok(Err(error)) => this.message = Some(format!("The file chooser did not open: {error}")),
                     _ => {}
                 }
@@ -247,12 +375,21 @@ impl Recto {
                     self.ask_password(path, wrong, window, cx);
                 }
             }
+            Answer::Elsewhere(place, progress) => {
+                let is_here = self.reader.read(cx).reading().is_some_and(|(_, here)| here == place);
+                self.elsewhere = (self.view == View::Book && !is_here).then_some((place, progress));
+            }
             Answer::Passage(page) => self.home.update(cx, |home, cx| home.passage_came(page, cx)),
             answer => {
                 let opened = matches!(answer, Answer::Opened(_));
                 self.reader.update(cx, |reader, cx| reader.hear(answer, window, cx));
                 if opened {
                     self.locked = None;
+                    self.elsewhere = None;
+                    // Another book may come while one is in view.
+                    if self.view == View::Book {
+                        self.reader.update(cx, |reader, _| reader.enter());
+                    }
                     _ = self.errands.send(Errand::Refresh);
                     if std::mem::take(&mut self.enters) {
                         self.reader.read(cx).name_window(window);
@@ -304,8 +441,10 @@ impl Recto {
                 self.home.update(cx, |home, cx| home.know(library, cx));
                 _ = self.questions.send(Question::CatchUp);
                 // A mark made just before may only be saved now.
-                if self.view == View::Study {
-                    _ = self.errands.send(Errand::Marks);
+                match self.view {
+                    View::Study => _ = self.errands.send(Errand::Marks),
+                    View::Reading => self.reading.read(cx).refresh(),
+                    _ => {}
                 }
             }
             News::Marks(marked) => {
@@ -314,6 +453,17 @@ impl Recto {
                 self.study.update(cx, |study, cx| study.know_marks(marked, cx));
             }
             News::Cover(book, width, cover) => self.home.update(cx, |home, cx| home.cover_came(book, width, cover, window, cx)),
+            News::Synced(synced) => self.home.update(cx, |home, cx| {
+                home.synced = synced;
+                cx.notify();
+            }),
+            News::Arrived => self.arrived(cx),
+            News::Restored(settings, books) => {
+                self.reader.update(cx, |reader, cx| reader.change(cx, |own| own.restore(&settings)));
+                self.message = Some(if books == 1 { "One book’s places and notes are back.".into() } else { format!("The places and notes of {books} books are back.") });
+            }
+            News::Diary(diary) => self.reading.update(cx, |reading, cx| reading.know(diary, cx)),
+            News::Stats(book, stats) => self.home.update(cx, |home, cx| home.stats_came(book, stats, cx)),
             News::Status(status) => self.home.update(cx, |home, cx| {
                 home.status = status;
                 cx.notify();
@@ -351,8 +501,13 @@ impl Recto {
             Action::Desk => self.show_desk(window, cx),
             Action::Notes => self.go_study(Subject::Notes, None, window, cx),
             Action::Search(text) => self.go_study(Subject::Search, Some(text), window, cx),
-            Action::PickFile => self.pick(false, cx),
-            Action::PickFolder => self.pick(true, cx),
+            Action::Reading => self.go_reading(window, cx),
+            Action::Sync if self.home.read(cx).synced.folder.is_some() => _ = self.errands.send(Errand::Sync),
+            Action::Sync => self.pick(Pick::Sync, cx),
+            Action::Backup => self.back_up(cx),
+            Action::Restore => self.pick(Pick::Restore, cx),
+            Action::PickFile => self.pick(Pick::File, cx),
+            Action::PickFolder => self.pick(Pick::Folder, cx),
             Action::Look => self.look(),
             Action::Theme(name) => self.reader.update(cx, |reader, cx| reader.change(cx, |settings| settings.theme = (*name).into())),
             Action::Scroll => self.reader.update(cx, |reader, cx| reader.change(cx, |settings| settings.scroll = !settings.scroll)),
@@ -377,7 +532,7 @@ impl Recto {
         match key {
             _ if is_typing => return,
             "k" if event.keystroke.modifiers.control && self.locked.is_none() => self.find(window, cx),
-            "o" if event.keystroke.modifiers.control => self.pick(false, cx),
+            "o" if event.keystroke.modifiers.control => self.pick(Pick::File, cx),
             "q" | "w" if event.keystroke.modifiers.control => window.remove_window(),
             "f11" => window.toggle_fullscreen(),
             _ => return,
@@ -398,6 +553,7 @@ impl Render for Recto {
             View::Book => self.reader.clone().into_any_element(),
             View::Desk => self.home.clone().into_any_element(),
             View::Study => self.study.clone().into_any_element(),
+            View::Reading => self.reading.clone().into_any_element(),
         };
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .capture_key_down(cx.listener(Self::key))
@@ -405,6 +561,24 @@ impl Render for Recto {
                 paths.paths().first().cloned().into_iter().for_each(|path| this.open(path, cx));
             }))
             .child(div().size_full().opacity(self.coming.at(now)).child(view))
+            .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
+                let word = |id: &'static str| div().id(id).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
+                    .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);
+                div().absolute().bottom(px(48.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
+                    div().id("elsewhere").occlude().max_w(px(520.0)).pl(px(18.0)).pr(px(8.0)).py(px(6.0)).rounded(px(8.0)).bg(color(colors.surface)).border_1()
+                        .border_color(color(colors.line)).shadow_md().text_size(px(14.0)).flex().items_center().gap(px(6.0))
+                        .child(div().mr(px(8.0)).child(format!("On another device you are at {:.0}%.", progress * 100.0)))
+                        .child(word("Go there").text_color(color(colors.accent)).on_click(cx.listener(move |this, _, _, cx| {
+                            this.elsewhere = None;
+                            this.reader.update(cx, |reader, cx| reader.show_place(place, "", cx));
+                            cx.notify();
+                        })))
+                        .child(word("Stay").text_color(color(colors.muted)).on_click(cx.listener(|this, _, _, cx| {
+                            this.elsewhere = None;
+                            cx.notify();
+                        }))),
+                )
+            }))
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(48.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
                     div().id("message").max_w(px(520.0)).px(px(18.0)).py(px(12.0)).rounded(px(8.0)).bg(color(colors.ink))
@@ -434,6 +608,12 @@ impl Render for Recto {
 }
 
 /// Asks for a book before the window is there, so that both are ready together.
-pub fn ask_early(asks: &Sender<Ask>, path: PathBuf) {
-    _ = asks.send(Ask::Open(path, None));
+pub fn ask_early(asks: &Sender<Ask>, path: PathBuf, counts: bool) {
+    _ = asks.send(Ask::Open { path, password: None, counts });
+}
+
+/// Where files are likely to be wanted.
+fn documents() -> PathBuf {
+    let home = std::env::home_dir().unwrap_or_default();
+    Some(home.join("Documents")).filter(|folder| folder.is_dir()).unwrap_or(home)
 }

@@ -10,12 +10,13 @@ use gpui::{
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Render, RenderImage, SharedString, Stateful, Window, canvas, div,
     img, linear_color_stop, linear_gradient, list, prelude::*, px, relative,
 };
-use recto_core::ShelfBook;
+use recto_core::{BookStats, ShelfBook};
 use recto_typeset::{Format, Page};
 
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
-use crate::librarian::{Errand, Library};
+use crate::dates;
+use crate::librarian::{Errand, Library, Synced};
 use crate::motion::Glide;
 use crate::reader::{EDGE, PANEL, Panel, Reader, frame, panel};
 use crate::settings::FAMILIES;
@@ -40,6 +41,10 @@ pub enum Wish {
     PickFile,
     PickFolder,
     Study(Subject),
+    Reading,
+    SyncFolder,
+    Backup,
+    Restore,
 }
 
 enum Row {
@@ -56,6 +61,7 @@ enum Row {
 enum Remove {
     Folder(i64),
     Collection(i64),
+    Sync,
 }
 
 /// A cover, if it is there, and the frame it was last seen in.
@@ -87,6 +93,9 @@ pub struct Home {
     sure: Option<Remove>,
     field: Entity<Field>,
     pub status: Option<String>,
+    pub synced: Synced,
+    /// How long the book in the details was read.
+    stats: Option<(i64, BookStats)>,
     first_frame: bool,
 }
 
@@ -129,6 +138,8 @@ impl Home {
             sure: None,
             field,
             status: None,
+            synced: Synced::default(),
+            stats: None,
             first_frame: true,
         }
     }
@@ -163,6 +174,11 @@ impl Home {
                 _ = window.drop_image(cover);
             }
         }
+        cx.notify();
+    }
+
+    pub fn stats_came(&mut self, book: i64, stats: BookStats, cx: &mut Context<Self>) {
+        self.stats = Some((book, stats));
         cx.notify();
     }
 
@@ -244,6 +260,7 @@ impl Home {
             }
             "c" | "tab" => self.slide_shelves(!self.shelves.is_open(), false, cx),
             "n" => cx.emit(Wish::Study(Subject::Notes)),
+            "r" => cx.emit(Wish::Reading),
             "/" => cx.emit(Wish::Study(Subject::Search)),
             "escape" => {
                 if !self.close_all(cx) {
@@ -297,6 +314,7 @@ impl Home {
     fn tell_about(&mut self, book: i64, cx: &mut Context<Self>) {
         self.slide_shelves(false, false, cx);
         self.detail = Some(book);
+        self.ask(Errand::Stats(book));
         self.slide_details(true, cx);
     }
 
@@ -322,15 +340,26 @@ impl Home {
     /// The cover of a book this wide, or its title on cloth.
     fn cover(&mut self, index: usize, width: f32, colors: Palette, scale: f32) -> gpui::Div {
         let book = &self.library.books[index];
+        let (id, uri, title) = (book.id, book.uri.clone(), book.title.clone());
+        self.cover_from(id, Some(uri), &title, width, colors, scale)
+    }
+
+    /// The same of a book that may not be on the shelf any more.
+    pub fn cover_of(&mut self, id: i64, title: &str, width: f32, colors: Palette, scale: f32) -> gpui::Div {
+        let uri = self.library.books.iter().find(|book| book.id == id).map(|book| book.uri.clone());
+        self.cover_from(id, uri, title, width, colors, scale)
+    }
+
+    fn cover_from(&mut self, id: i64, uri: Option<String>, title: &str, width: f32, colors: Palette, scale: f32) -> gpui::Div {
         let pixels = (width * scale).ceil() as u32;
         let frames = self.frames;
-        let known = self.covers.get_mut(&(book.id, pixels)).map(|(cover, seen)| {
+        let known = self.covers.get_mut(&(id, pixels)).map(|(cover, seen)| {
             *seen = frames;
             cover.clone()
         });
-        if known.is_none() {
-            self.covers.insert((book.id, pixels), (None, frames));
-            _ = self.errands.send(Errand::Cover { book: book.id, uri: book.uri.clone(), width: pixels });
+        if known.is_none() && let Some(uri) = uri {
+            self.covers.insert((id, pixels), (None, frames));
+            _ = self.errands.send(Errand::Cover { book: id, uri, width: pixels });
         }
         let frame = div().relative().flex_none().w(px(width)).h(px((width / COVER).round())).rounded(px(4.0)).overflow_hidden().shadow_sm();
         match known.flatten() {
@@ -339,10 +368,10 @@ impl Home {
                 // White covers glare in the dark.
                 .when(colors.dark, |frame| frame.child(div().absolute().inset_0().rounded(px(4.0)).bg(gpui::black().opacity(0.18)))),
             None => {
-                let cloth = CLOTH[book.title.bytes().fold(7usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into())) % CLOTH.len()];
+                let cloth = CLOTH[title.bytes().fold(7usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into())) % CLOTH.len()];
                 frame.bg(color(cloth)).p(px(width * 0.1)).child(
                     div().font_family(FAMILIES[0].1).text_size(px((width * 0.1).clamp(9.0, 20.0))).line_height(relative(1.4))
-                        .text_color(color(THREAD)).line_clamp(6).child(shown_title(&book.title)),
+                        .text_color(color(THREAD)).line_clamp(6).child(shown_title(title)),
                 )
             }
         }
@@ -456,6 +485,7 @@ impl Home {
             cx.notify();
         }));
         let notes = word("notes".into(), "Notes".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Study(Subject::Notes))));
+        let reading = word("reading".into(), "Reading".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Reading)));
         let search = word("search".into(), "Search".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Study(Subject::Search))));
         let folders = word("folders".into(), "Folders".into(), false).on_click(cx.listener(|this, _, _, cx| this.slide_shelves(true, false, cx)));
         let mut orders = div().flex().flex_wrap().justify_end().gap_x(px(22.0));
@@ -468,7 +498,7 @@ impl Home {
         }
         let is_first = !matches!(self.rows.first(), Some(Row::Current(_)));
         div().pb(px(22.0)).when(!is_first, |bar| bar.border_t_1().border_color(color(colors.line)).pt(px(14.0)))
-            .child(div().flex().flex_wrap().justify_end().gap_x(px(28.0)).child(shows.min_w(px(180.0))).child(div().flex().flex_none().gap(px(22.0)).child(order).child(notes).child(search).child(folders)))
+            .child(div().flex().flex_wrap().justify_end().gap_x(px(28.0)).child(shows.min_w(px(180.0))).child(div().flex().flex_none().gap(px(22.0)).child(order).child(notes).child(reading).child(search).child(folders)))
             .when(self.sorting, |bar| bar.child(orders))
             .into_any_element()
     }
@@ -506,7 +536,7 @@ impl Home {
         let mut inside = div().id("shelves").overflow_y_scroll().px(px(12.0)).pt(px(26.0)).pb(px(16.0)).child(heading("Folders", colors));
         let removal = |what: Remove, name: String, note: String, cx: &mut Context<Self>| {
             let is_sure = self.sure == Some(what);
-            let key = match what { Remove::Folder(id) => format!("folder {id}"), Remove::Collection(id) => format!("collection {id}") };
+            let key = match what { Remove::Folder(id) => format!("folder {id}"), Remove::Collection(id) => format!("collection {id}"), Remove::Sync => "sync".into() };
             line(SharedString::from(key.clone()), colors).cursor(CursorStyle::Arrow)
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(div().flex_none().text_size(px(12.0)).text_color(color(colors.muted)).child(note))
@@ -516,7 +546,7 @@ impl Home {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.sure == Some(what) {
                                 this.sure = None;
-                                this.ask(match what { Remove::Folder(id) => Errand::RemoveFolder(id), Remove::Collection(id) => Errand::DropCollection(id) });
+                                this.ask(match what { Remove::Folder(id) => Errand::RemoveFolder(id), Remove::Collection(id) => Errand::DropCollection(id), Remove::Sync => Errand::SyncFolder(None) });
                             } else {
                                 this.sure = Some(what);
                             }
@@ -541,7 +571,22 @@ impl Home {
                 inside = inside.child(removal(Remove::Collection(collection.id), collection.name.clone(), collection.books.len().to_string(), cx));
             }
         }
-        inside
+        inside = inside.child(div().h(px(18.0))).child(heading("Your phone", colors));
+        let said = |text: String| div().px(px(12.0)).pb(px(8.0)).text_size(px(12.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(text);
+        inside = match &self.synced.folder {
+            Some(folder) => {
+                let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let state = self.synced.problem.clone().unwrap_or_else(|| synced_when(self.synced.at));
+                inside.child(removal(Remove::Sync, name, String::new(), cx)).child(said(state))
+                    .child(line("sync now", colors).child("Sync now").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Sync))))
+            }
+            None => inside
+                .child(line("sync folder", colors).text_color(color(colors.accent)).child("Sync through a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::SyncFolder))))
+                .child(said("Places and notes go to your phone and back through a folder that Syncthing or a similar app keeps the same on both.".into())),
+        };
+        inside.child(div().h(px(18.0))).child(heading("Backup", colors))
+            .child(line("backup", colors).child("Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
+            .child(line("restore", colors).child("Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))))
     }
 
     fn details_panel(&mut self, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
@@ -569,6 +614,7 @@ impl Home {
                         .child(small([book.format.clone(), state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "))),
                 ),
             )
+            .children(self.stats.as_ref().filter(|(of, stats)| *of == id && stats.totals.seconds >= 60).map(|(_, stats)| about(stats, colors)))
             .child(line("read", colors).text_color(color(colors.accent)).child("Read").on_click(cx.listener({
                 let book = book.clone();
                 move |this, _, _, cx| {
@@ -640,6 +686,37 @@ fn line(id: impl Into<gpui::ElementId>, colors: Palette) -> Stateful<gpui::Div> 
 
 fn heading(text: &'static str, colors: Palette) -> gpui::Div {
     div().px(px(12.0)).pb(px(6.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(text)
+}
+
+fn synced_when(at: i64) -> String {
+    let minutes = (crate::worker::now() - at) / 60_000;
+    match minutes {
+        _ if at == 0 => "Not synced yet".to_owned(),
+        ..1 => "Synced just now".to_owned(),
+        1 => "Synced a minute ago".to_owned(),
+        2..60 => format!("Synced {minutes} minutes ago"),
+        _ if dates::of(at) == dates::today() => "Synced earlier today".to_owned(),
+        _ => format!("Synced on {}", dates::of(at).strftime("%-d %B")),
+    }
+}
+
+/// How long a book was read, and when.
+fn about(stats: &BookStats, colors: Palette) -> gpui::Div {
+    let day = |number: i64| {
+        let day = dates::date(number);
+        let format = if day.year() == dates::today().year() { "%-d %B" } else { "%-d %B %Y" };
+        day.strftime(format).to_string()
+    };
+    let days = stats.totals.days;
+    let when = match (stats.first_day, stats.last_day) {
+        (Some(first), Some(last)) if first != last => format!("On {days} days between {} and {}", day(first), day(last)),
+        (Some(first), _) => format!("On {}", day(first)),
+        _ => String::new(),
+    };
+    let speed = crate::diary::speed(&stats.totals).map(|speed| format!("{} {} a minute", speed.a_minute, if speed.is_words { "words" } else { "characters" }));
+    div().px(px(12.0)).pb(px(18.0)).text_size(px(13.0)).line_height(relative(1.6)).text_color(color(colors.muted))
+        .child(div().text_size(px(15.0)).text_color(color(colors.ink)).child(format!("Read for {}", dates::duration(stats.totals.seconds))))
+        .child(when).children(speed)
 }
 
 /// A title as some files give it, less what only a catalog needs.

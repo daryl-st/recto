@@ -1,6 +1,9 @@
 //! Recto for the desktop.
 
+mod clock;
+mod dates;
 mod desk;
+mod diary;
 mod draw;
 mod field;
 mod finder;
@@ -9,11 +12,13 @@ mod librarian;
 mod motion;
 mod plates;
 mod reader;
+mod reading;
 mod scholar;
 mod settings;
 mod shelf;
 mod strip;
 mod study;
+mod sync;
 mod theme;
 mod tiles;
 mod window;
@@ -216,7 +221,7 @@ fn main() {
     let (asks, answers) = worker::start(library, &FONTS, errands.clone(), drawing.clone());
     let (questions, replies) = scholar::start(library_path, folder.join("search.db"));
     if let Some(path) = path {
-        window::ask_early(&asks, path);
+        window::ask_early(&asks, path, enters);
     }
     gpui_platform::application().run(move |cx: &mut App| {
         cx.text_system().add_fonts(FONTS.iter().map(|font| (*font).into()).collect()).expect("the bundled fonts are sound");
@@ -232,8 +237,11 @@ fn main() {
             let reader = cx.new(|cx| Reader::new(asks, drawing, questions.clone(), settings, settings_path, cx));
             cx.new(|cx| {
                 let recto = Recto::new(reader, errands, questions, enters, window, cx);
+                // Closing the window lets go of it before the app quits, so
+                // that both have to save.
+                cx.on_release(|recto: &mut Recto, cx| recto.finish(cx)).detach();
                 cx.on_app_quit(|recto: &mut Recto, cx| {
-                    recto.reader.update(cx, |reader, cx| reader.finish(cx));
+                    recto.finish(cx);
                     async {}
                 })
                 .detach();

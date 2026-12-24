@@ -15,8 +15,11 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gpui::RenderImage;
-use recto_core::{MarkedBook, Collection, Folder, FoundFile, Identity, PendingFile, Scan, ShelfBook, Store};
+use recto_core::{BookStats, MarkedBook, Collection, Folder, FoundFile, Identity, PendingFile, Scan, ShelfBook, Store};
 
+use crate::dates;
+use crate::diary::Diary;
+use crate::sync::{self, Sync as SyncState};
 use crate::worker::{decode, now, on_screen};
 
 /// Of the small copies of covers, in pixels.
@@ -44,6 +47,18 @@ pub enum Errand {
     Collect(String, Option<i64>),
     DropCollection(i64),
     Member { collection: i64, book: i64, member: bool },
+    /// Reads what other devices wrote, and writes what this one knows.
+    Sync,
+    /// Syncs through this folder from now on, or not at all.
+    SyncFolder(Option<PathBuf>),
+    /// Writes everything into a file, with these settings.
+    Backup(PathBuf, String),
+    Restore(PathBuf),
+    /// What was read lately and in this year.
+    Diary(i16),
+    Stats(i64),
+    /// Syncs once more, and answers when that is done.
+    Finish(Sender<()>),
     /// The cover of a book, as wide as this in pixels of the screen.
     Cover { book: i64, uri: String, width: u32 },
 }
@@ -63,13 +78,29 @@ pub enum News {
     Library(Library),
     /// Of a book, this wide.
     Cover(i64, u32, Option<Arc<RenderImage>>),
+    Synced(Synced),
+    /// Something came from another device or a backup.
+    Arrived,
+    /// The settings in a backup, and how many books it had.
+    Restored(String, u32),
+    Diary(Box<Diary>),
+    Stats(i64, BookStats),
     /// What is going on, if it takes a while.
     Status(Option<String>),
     Problem(String),
 }
 
+/// How syncing goes, for the screen.
+#[derive(Default, Clone)]
+pub struct Synced {
+    pub folder: Option<PathBuf>,
+    pub at: i64,
+    pub problem: Option<String>,
+}
+
 struct Librarian {
     store: Store,
+    sync: SyncState,
     covers: PathBuf,
     news: async_channel::Sender<News>,
     pending: VecDeque<PendingFile>,
@@ -99,6 +130,7 @@ impl Librarian {
         std::fs::create_dir_all(&covers)?;
         Ok(Self {
             store,
+            sync: SyncState::load(library.with_file_name("sync.json")),
             covers,
             news,
             pending: VecDeque::new(),
@@ -110,7 +142,8 @@ impl Librarian {
     }
 
     fn run(&mut self, inbox: &Receiver<Errand>) {
-        if !self.tell() {
+        // The shelf first; what other devices wrote comes right after.
+        if !self.tell() || !self.sync().unwrap_or(true) {
             return;
         }
         let mut covers = Vec::new();
@@ -174,6 +207,43 @@ impl Librarian {
             Errand::Cover { book, uri, width } => return Ok(self.make_covers(&[(book, uri, width)])),
             Errand::Scan => self.scan()?,
             Errand::Refresh => {}
+            Errand::Sync => return self.sync(),
+            Errand::SyncFolder(folder) => {
+                self.sync.choose(folder);
+                return self.sync();
+            }
+            Errand::Backup(path, settings) => {
+                let text = self.store.backup(&settings, now())?;
+                let path = if path.extension().is_none() { path.with_extension("json") } else { path };
+                let said = match sync::write(&path, &text) {
+                    Ok(()) => format!("Everything is in “{}”.", path.file_name().unwrap_or_default().to_string_lossy()),
+                    Err(error) => format!("The backup could not be written: {error}"),
+                };
+                return Ok(self.send(News::Problem(said)));
+            }
+            Errand::Restore(path) => {
+                let text = std::fs::read_to_string(&path).map_err(recto_core::Error::from);
+                match text.and_then(|text| self.store.restore(&text)) {
+                    Ok(restored) => {
+                        return Ok(self.send(News::Restored(restored.settings, restored.books)) && self.tell() && self.send(News::Arrived) && self.sync()?);
+                    }
+                    Err(recto_core::Error::Malformed(_)) => return Ok(self.send(News::Problem("That file is not a Recto backup.".into()))),
+                    Err(error) => return Ok(self.send(News::Problem(format!("The backup could not be read: {error}")))),
+                }
+            }
+            Errand::Diary(year) => {
+                let diary = Diary::read(&self.store, dates::today(), year)?;
+                return Ok(self.send(News::Diary(Box::new(diary))));
+            }
+            Errand::Stats(book) => {
+                let stats = self.store.book_stats(book)?;
+                return Ok(self.send(News::Stats(book, stats)));
+            }
+            Errand::Finish(done) => {
+                _ = self.sync.run(&mut self.store);
+                _ = done.send(());
+                return Ok(true);
+            }
             Errand::AddFolder(path) => {
                 let name = path.file_name().map_or_else(|| "Books".into(), |name| name.to_string_lossy().into_owned());
                 self.store.add_folder(&path.to_string_lossy(), &name)?;
@@ -208,6 +278,13 @@ impl Librarian {
             Errand::Member { collection, book, member } => self.store.set_in_collection(collection, book, member)?,
         }
         Ok(self.tell())
+    }
+
+    fn sync(&mut self) -> recto_core::Result<bool> {
+        let done = self.sync.run(&mut self.store);
+        let changed = matches!(done, Ok(true));
+        let synced = Synced { folder: self.sync.folder.clone(), at: self.sync.at, problem: done.err() };
+        Ok(self.send(News::Synced(synced)) && (!changed || (self.tell() && self.send(News::Arrived))))
     }
 
     fn scan(&mut self) -> recto_core::Result<()> {

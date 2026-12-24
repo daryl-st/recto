@@ -1094,7 +1094,7 @@ impl Render for Reader {
         }
         if self.first_frame && self.shown.is_some() {
             self.first_frame = false;
-            window.on_next_frame(|_, _| crate::report_start());
+            window.on_next_frame(|_, _| crate::report("first page"));
         }
         let is_slid = |panel: &Panel| panel.is_open() || !panel.glide.is_done(now);
         let contents = if is_slid(&self.contents) { self.contents(colors, cx) } else { None };

@@ -56,6 +56,9 @@ enum Remove {
     Collection(i64),
 }
 
+/// A cover, if it is there, and the frame it was last seen in.
+type Seen = (Option<Arc<RenderImage>>, u64);
+
 pub struct Home {
     pub focus: FocusHandle,
     reader: Entity<Reader>,
@@ -70,7 +73,7 @@ pub struct Home {
     /// Width of a cover on the shelf.
     cell: f32,
     /// Covers by book and width, and when they were last seen.
-    covers: HashMap<(i64, u32), (Option<Arc<RenderImage>>, u64)>,
+    covers: HashMap<(i64, u32), Seen>,
     frames: u64,
     passage: Option<Page>,
     passage_of: Option<(i64, Place, Format)>,
@@ -82,6 +85,7 @@ pub struct Home {
     sure: Option<Remove>,
     field: Entity<Field>,
     pub status: Option<String>,
+    first_frame: bool,
 }
 
 impl EventEmitter<Wish> for Home {}
@@ -123,6 +127,7 @@ impl Home {
             sure: None,
             field,
             status: None,
+            first_frame: true,
         }
     }
 
@@ -599,7 +604,7 @@ impl Home {
     /// How wide the shelf is.
     fn content(&self, window: &Window) -> f32 {
         let width = f32::from(window.viewport_size().width) - 2.0 * frame(window);
-        (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).min(1180.0).max(200.0).floor()
+        (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1180.0).floor()
     }
 
     fn welcome(&self, colors: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -640,6 +645,9 @@ fn shown_title(title: &str) -> String {
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames += 1;
+        if self.is_known && std::mem::take(&mut self.first_frame) {
+            window.on_next_frame(|_, _| crate::report("desk"));
+        }
         let colors = self.colors(window, cx);
         let content = self.content(window);
         let columns = (((content + GAP) / (146.0 + GAP)) as usize).max(2);

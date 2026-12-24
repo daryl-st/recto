@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Recto
+GenericName=Book Reader
+Comment=Read books
+Exec=recto %f
+Icon=com.ryuk.recto
+Terminal=false
+StartupWMClass=com.ryuk.recto
+Categories=Office;Viewer;Literature;
+Keywords=book;ebook;epub;reader;library;
+MimeType=application/epub+zip;application/x-mobipocket-ebook;application/vnd.amazon.ebook;application/vnd.amazon.mobi8-ebook;application/x-fictionbook+xml;application/x-fictionbook;text/plain;text/markdown;

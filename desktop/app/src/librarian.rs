@@ -2,26 +2,30 @@
 //! thread of its own, so that reading never waits for it.
 //!
 //! Listing a folder is quick and puts every book on the shelf under its file
-//! name; titles and covers follow, newest files first. Stopping at any point
-//! is safe: the rest is done next time.
+//! name; titles follow, newest files first. Stopping at any point is safe: the
+//! rest is done next time. Covers take the longest by far, so they are made
+//! when they are first looked at.
 
 use std::collections::{HashSet, VecDeque};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use gpui::RenderImage;
-use image::RgbaImage;
 use recto_core::{Collection, Folder, FoundFile, Identity, PendingFile, Scan, ShelfBook, Store};
 
 use crate::worker::{decode, now, on_screen};
 
 /// Of the small copies of covers, in pixels.
 const COVER: u32 = 480;
-/// Files that are looked into at once.
-const AT_ONCE: usize = 4;
+/// Files that are looked into at once: half of what the computer can do, so
+/// that it stays free for everything else.
+fn at_once() -> usize {
+    std::thread::available_parallelism().map_or(2, |all| (all.get() / 2).clamp(1, 8))
+}
 
 pub enum Errand {
     /// Looks through all folders for what is new, moved or gone.
@@ -105,23 +109,23 @@ impl Librarian {
         if !self.tell() {
             return;
         }
+        let mut covers = Vec::new();
         loop {
-            // What was asked for comes before looking into more files.
-            let errand = if self.round > 0 {
-                match inbox.try_recv() {
-                    Ok(errand) => Some(errand),
-                    Err(TryRecvError::Empty) => None,
-                    Err(TryRecvError::Disconnected) => return,
-                }
-            } else {
-                match inbox.recv() {
-                    Ok(errand) => Some(errand),
-                    Err(_) => return,
-                }
-            };
+            let is_idle = self.round == 0 && covers.is_empty();
+            let errand = if is_idle { inbox.recv().map_err(|_| TryRecvError::Disconnected) } else { inbox.try_recv() };
             let done = match errand {
-                Some(errand) => self.run_errand(errand),
-                None => self.look_into_some(),
+                Ok(Errand::Cover { book, uri, width }) => {
+                    covers.push((book, uri, width));
+                    continue;
+                }
+                Ok(errand) => self.run_errand(errand),
+                Err(TryRecvError::Disconnected) => return,
+                // What was asked for last is most likely still in sight.
+                Err(TryRecvError::Empty) if !covers.is_empty() => {
+                    let some = covers.split_off(covers.len().saturating_sub(at_once()));
+                    Ok(self.make_covers(&some))
+                }
+                Err(TryRecvError::Empty) => self.look_into_some(),
             };
             match done {
                 Ok(true) => {}
@@ -163,10 +167,7 @@ impl Librarian {
     /// False once nobody listens any more.
     fn run_errand(&mut self, errand: Errand) -> recto_core::Result<bool> {
         match errand {
-            Errand::Cover { book, uri, width } => {
-                let cover = self.cover(book, Path::new(&uri), width);
-                return Ok(self.send(News::Cover(book, width, cover)));
-            }
+            Errand::Cover { book, uri, width } => return Ok(self.make_covers(&[(book, uri, width)])),
             Errand::Scan => self.scan()?,
             Errand::Refresh => {}
             Errand::AddFolder(path) => {
@@ -218,31 +219,22 @@ impl Librarian {
     }
 
     fn look_into_some(&mut self) -> recto_core::Result<bool> {
-        let some: Vec<PendingFile> = self.pending.drain(..self.pending.len().min(AT_ONCE)).collect();
+        let some: Vec<PendingFile> = self.pending.drain(..self.pending.len().min(200)).collect();
         if some.is_empty() {
             self.round = 0;
             let gone = self.store.drop_lost()?;
             self.forget_covers(&gone);
             return Ok(self.send(News::Status(None)) && self.tell());
         }
-        let found: Vec<Option<(Identity, Option<RgbaImage>)>> = std::thread::scope(|scope| {
-            let looks: Vec<_> = some.iter().map(|file| scope.spawn(|| look_into(Path::new(&file.uri), &file.name))).collect();
-            looks.into_iter().map(|look| look.join().ok().flatten()).collect()
-        });
-        for (file, found) in some.iter().zip(found) {
-            let Some((identity, cover)) = found else {
-                self.store.skip(&file.uri)?;
-                continue;
-            };
-            if let Some(book) = self.store.index(&file.uri, &identity, now())?
-                && let Some(cover) = cover
-            {
-                self.save_cover(book, &cover);
+        for (file, found) in some.iter().zip(at_the_same_time(&some, |file| look_into(Path::new(&file.uri), &file.name))) {
+            match found {
+                Some((identity, _)) => _ = self.store.index(&file.uri, &identity, now())?,
+                None => self.store.skip(&file.uri)?,
             }
         }
-        if self.round > 20 {
+        if self.round > 500 {
             let done = self.round.saturating_sub(self.pending.len());
-            self.send(News::Status(Some(format!("Reading titles and covers, {done} of {}", self.round))));
+            self.send(News::Status(Some(format!("Reading titles, {done} of {}", self.round))));
         }
         Ok(self.told.elapsed() < Duration::from_millis(1200) || self.tell())
     }
@@ -251,33 +243,34 @@ impl Librarian {
         self.covers.join(format!("{book}.jpg"))
     }
 
-    fn cover(&mut self, book: i64, file: &Path, width: u32) -> Option<Arc<RenderImage>> {
-        let saved = self.cover_file(book);
-        if !saved.exists() {
-            if self.coverless.contains(&book) {
-                return None;
+    /// Reads covers, and makes the small copies that are not there yet.
+    fn make_covers(&mut self, wanted: &[(i64, String, u32)]) -> bool {
+        // The threads get only what they need: the store is for one thread.
+        let (folder, coverless) = (&self.covers, &self.coverless);
+        let covers = at_the_same_time(wanted, |(book, uri, width)| {
+            let saved = folder.join(format!("{book}.jpg"));
+            if !saved.exists() {
+                if coverless.contains(book) {
+                    return None;
+                }
+                let file = Path::new(uri);
+                let (_, cover) = look_into(file, &file.file_name().unwrap_or_default().to_string_lossy())?;
+                // Written beside and moved over, so that half a file is never shown.
+                let draft = folder.join(format!("{book}.new"));
+                std::fs::write(&draft, small(cover?)?).ok()?;
+                std::fs::rename(&draft, &saved).ok()?;
             }
-            // Opened by hand, so no scan has seen it.
-            let name = file.file_name().unwrap_or_default().to_string_lossy();
-            match look_into(file, &name).and_then(|(_, cover)| cover) {
-                Some(cover) => self.save_cover(book, &cover),
-                None => _ = self.coverless.insert(book),
+            Some(on_screen(decode(std::fs::read(saved).ok()?, *width)?))
+        });
+        for ((book, _, width), cover) in wanted.iter().zip(covers) {
+            if cover.is_none() {
+                self.coverless.insert(*book);
+            }
+            if !self.send(News::Cover(*book, *width, cover)) {
+                return false;
             }
         }
-        let pixels = decode(std::fs::read(saved).ok()?, width)?;
-        Some(on_screen(pixels))
-    }
-
-    fn save_cover(&mut self, book: i64, cover: &RgbaImage) {
-        // Written beside and moved over, so that half a file is never shown.
-        let draft = self.covers.join(format!("{book}.new"));
-        let picture = image::DynamicImage::ImageRgba8(cover.clone()).into_rgb8();
-        let saved = picture.save_with_format(&draft, image::ImageFormat::Jpeg).is_ok() && std::fs::rename(&draft, self.cover_file(book)).is_ok();
-        if saved {
-            self.coverless.remove(&book);
-        } else {
-            self.coverless.insert(book);
-        }
+        true
     }
 
     /// Ids are used again, so the cover of a book that is gone goes at once.
@@ -290,10 +283,38 @@ impl Librarian {
 }
 
 /// What a file is and its cover, or nothing if it is not a book.
-fn look_into(path: &Path, name: &str) -> Option<(Identity, Option<RgbaImage>)> {
+fn look_into(path: &Path, name: &str) -> Option<(Identity, Option<Vec<u8>>)> {
     let scan: Scan = recto_core::scan(File::open(path).ok()?, name).ok()?;
-    let cover = scan.cover.as_ref().and_then(|cover| decode(cover.clone(), COVER));
-    Some((Identity::from(&scan), cover))
+    Some((Identity::from(&scan), scan.cover))
+}
+
+/// A small copy of a cover, as JPEG.
+fn small(cover: Vec<u8>) -> Option<Vec<u8>> {
+    let picture = image::DynamicImage::ImageRgba8(decode(cover, COVER)?).into_rgb8();
+    let mut data = std::io::Cursor::new(Vec::new());
+    picture.write_to(&mut data, image::ImageFormat::Jpeg).ok()?;
+    Some(data.into_inner())
+}
+
+/// Does the same with everything, on several threads, and keeps the order.
+fn at_the_same_time<T: Sync, R: Send>(all: &[T], work: impl Fn(&T) -> Option<R> + Sync) -> Vec<Option<R>> {
+    let next = AtomicUsize::new(0);
+    let take = || {
+        let mut done = Vec::new();
+        while let Some((index, one)) = Some(next.fetch_add(1, Relaxed)).and_then(|index| Some((index, all.get(index)?))) {
+            done.push((index, work(one)));
+        }
+        done
+    };
+    let mut results: Vec<Option<R>> = all.iter().map(|_| None).collect();
+    let done = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..at_once().min(all.len())).map(|_| scope.spawn(take)).collect();
+        threads.into_iter().flat_map(|thread| thread.join().unwrap_or_default()).collect::<Vec<_>>()
+    });
+    for (index, result) in done {
+        results[index] = result;
+    }
+    results
 }
 
 /// Every file below a folder. False if a part could not be listed.

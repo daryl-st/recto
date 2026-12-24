@@ -34,7 +34,7 @@ static FONTS: [&[u8]; 8] = [
 ];
 
 /// Tells how long it took until a page was on the screen, if `RECTO_PERF` is set.
-fn report_start() {
+fn report(what: &str) {
     if std::env::var_os("RECTO_PERF").is_none() {
         return;
     }
@@ -43,8 +43,37 @@ fn report_start() {
     let ticks: Option<f64> = stat.rsplit(')').next().and_then(|s| s.split_whitespace().nth(19)).and_then(|v| v.parse().ok());
     let uptime: Option<f64> = read("/proc/uptime").split_whitespace().next().and_then(|v| v.parse().ok());
     if let (Some(ticks), Some(uptime)) = (ticks, uptime) {
-        eprintln!("first page: {:.0} ms after start", (uptime - ticks / 100.0) * 1e3);
+        eprintln!("{what}: {:.0} ms after start", (uptime - ticks / 100.0) * 1e3);
     }
+}
+
+/// Scrolls the desk down without a stop and tells how long the frames took.
+#[cfg(feature = "drive")]
+fn measure_desk(frames: usize, mut times: Vec<std::time::Instant>, window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
+    times.push(std::time::Instant::now());
+    if times.len() > frames {
+        tell_frames(&times);
+        return;
+    }
+    cx.on_next_frame(window, move |_, window, cx| {
+        let position = window.viewport_size().center();
+        window.defer(cx, move |window, cx| {
+            let delta = gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-60.0)));
+            let event = gpui::ScrollEvent { position, delta, ..Default::default() };
+            window.dispatch_event(gpui::PlatformInput::Scroll(event), cx);
+        });
+        cx.notify();
+        measure_desk(frames, times, window, cx);
+    });
+}
+
+#[cfg(feature = "drive")]
+fn tell_frames(times: &[std::time::Instant]) {
+    let mut took: Vec<f32> = times.windows(2).map(|t| (t[1] - t[0]).as_secs_f32() * 1e3).collect();
+    took.sort_by(f32::total_cmp);
+    let at = |share: f32| took[((took.len() - 1) as f32 * share) as usize];
+    let slow = took.iter().filter(|t| **t > 25.0).count();
+    eprintln!("frames: {} median {:.1} 95% {:.1} worst {:.1} ms, {slow} over 25 ms", took.len(), at(0.5), at(0.95), at(1.0));
 }
 
 /// Turns a page every 15 frames and tells how long the frames took.
@@ -61,11 +90,7 @@ fn measure(frames: usize, mut times: Vec<std::time::Instant>, window: &mut gpui:
         });
         return;
     }
-    let mut took: Vec<f32> = times.windows(2).map(|t| (t[1] - t[0]).as_secs_f32() * 1e3).collect();
-    took.sort_by(f32::total_cmp);
-    let at = |share: f32| took[((took.len() - 1) as f32 * share) as usize];
-    let slow = took.iter().filter(|t| **t > 25.0).count();
-    eprintln!("frames: {} median {:.1} 95% {:.1} worst {:.1} ms, {slow} over 25 ms", took.len(), at(0.5), at(0.95), at(1.0));
+    tell_frames(&times);
     cx.quit();
 }
 
@@ -116,6 +141,7 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
                             }
                         });
                     }
+                    ["scrolls", count] => measure_desk(count.parse().unwrap_or(0), Vec::new(), window, cx),
                     ["turns", count] => measure(count.parse().unwrap_or(0), Vec::new(), window, cx),
                     ["open", path] => recto.open(path.into(), cx),
                     ["click", x, y] => {

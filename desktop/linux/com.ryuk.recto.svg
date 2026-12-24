@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
+  <!-- An open book seen from above; the right-hand page, the recto, is lit. -->
+  <rect x="10" y="10" width="88" height="88" rx="20" fill="#2B211B"/>
+  <path fill="#D98A68" d="M53,39 C47,35 39,34 32,35 L32,71 C39,70 47,71 53,75 Z"/>
+  <path fill="#FAF5EC" d="M55,39 C61,35 69,34 76,35 L76,71 C69,70 61,71 55,75 Z"/>
+</svg>

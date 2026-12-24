@@ -1,0 +1,137 @@
+== width 260, page 1
+  22   0.0 Down the Rabbit-
+  49   0.0 Hole
+ 100   0.0 Alice was beginning to get
+ 127   0.0 very tired of sitting by her sis-
+ 154   0.0 ter on the bank, and of having
+ 181   0.0 nothing to do: once or twice
+ 208   0.0 she had peeped into the book
+ 235   0.0 her sister was reading, but it
+ 262   0.0 had no pictures or conversa-
+ 289   0.0 tions in it, “and what is the
+ 316   0.0 use of a book,” thought Alice
+ 343  -4.7 “without pictures or conversa-
+ 370   0.0 tions?”
+== width 260, page 2
+  19  23.4 Alice was beginning to get
+  46   0.0 very tired of sitting by her sis-
+  73   0.0 ter on the bank, and of having
+ 100   0.0 nothing to do: once or twice
+ 127   0.0 she had peeped into the book
+ 154   0.0 her sister was reading, but it
+ 181   0.0 had no pictures or conversa-
+ 208   0.0 tions in it, “and what is the
+ 235   0.0 use of a book,” thought Alice
+ 262  -4.7 “without pictures or conversa-
+ 289   0.0 tions?”
+ 343  25.2 Alice was beginning to
+ 370  25.2 get very tired of sitting
+ 397  25.2 by her sister on the bank,
+== width 260, page 3
+  19  25.2 and of having nothing
+  46  25.2 to do: once or twice
+  73  25.2 she had peeped into the
+ 100  25.2 book her sister was read-
+ 127  25.2 ing, but it had no pic-
+ 154  25.2 tures or conversations in
+ 181  25.2 it, “and what is the use
+ 208  25.2 of a book,” thought Alice
+ 235  20.5 “without pictures or con-
+ 262  25.2 versations?”
+== width 260, page 4
+  22   0.0 The Pool of Tears
+  73   0.0 Alice was beginning to get
+ 100   0.0 very tired of sitting by her sis-
+ 127   0.0 ter on the bank, and of having
+ 154   0.0 nothing to do: once or twice
+ 181   0.0 she had peeped into the book
+ 208   0.0 her sister was reading, but it
+ 235   0.0 had no pictures or conversa-
+ 262   0.0 tions in it, “and what is the
+ 289   0.0 use of a book,” thought Alice
+ 316  -4.7 “without pictures or conversa-
+ 343   0.0 tions?”
+ 370  23.4 Alice was beginning to get
+ 397   0.0 very tired of sitting by her sis-
+== width 260, page 5
+  19   0.0 ter on the bank, and of having
+  46   0.0 nothing to do: once or twice
+  73   0.0 she had peeped into the book
+ 100   0.0 her sister was reading, but it
+ 127   0.0 had no pictures or conversa-
+ 154   0.0 tions in it, “and what is the
+ 181   0.0 use of a book,” thought Alice
+ 208  -4.7 “without pictures or conversa-
+ 235   0.0 tions?”
+== width 400, page 1
+  22   0.0 Down the Rabbit-Hole
+  73   0.0 Alice was beginning to get very tired of sitting
+ 100   0.0 by her sister on the bank, and of having noth-
+ 127   0.0 ing to do: once or twice she had peeped into the
+ 154   0.0 book her sister was reading, but it had no pic-
+ 181   0.0 tures or conversations in it, “and what is the
+ 208   0.0 use of a book,” thought Alice “without pictures
+ 235   0.0 or conversations?”
+ 262  23.4 Alice was beginning to get very tired of sit-
+ 289   0.0 ting by her sister on the bank, and of having
+ 316   0.0 nothing to do: once or twice she had peeped
+ 343   0.0 into the book her sister was reading, but it had
+ 370   0.0 no pictures or conversations in it, “and what is
+== width 400, page 2
+  19   0.0 the use of a book,” thought Alice “without pic-
+  46   0.0 tures or conversations?”
+ 100  25.2 Alice was beginning to get very tired of
+ 127  25.2 sitting by her sister on the bank, and of
+ 154  25.2 having nothing to do: once or twice she
+ 181  25.2 had peeped into the book her sister was
+ 208  25.2 reading, but it had no pictures or conver-
+ 235  25.2 sations in it, “and what is the use of a
+ 262  25.2 book,” thought Alice “without pictures
+ 289  25.2 or conversations?”
+== width 400, page 3
+  22   0.0 The Pool of Tears
+  73   0.0 Alice was beginning to get very tired of sitting
+ 100   0.0 by her sister on the bank, and of having noth-
+ 127   0.0 ing to do: once or twice she had peeped into the
+ 154   0.0 book her sister was reading, but it had no pic-
+ 181   0.0 tures or conversations in it, “and what is the
+ 208   0.0 use of a book,” thought Alice “without pictures
+ 235   0.0 or conversations?”
+ 262  23.4 Alice was beginning to get very tired of sit-
+ 289   0.0 ting by her sister on the bank, and of having
+ 316   0.0 nothing to do: once or twice she had peeped
+ 343   0.0 into the book her sister was reading, but it had
+ 370   0.0 no pictures or conversations in it, “and what is
+== width 400, page 4
+  19   0.0 the use of a book,” thought Alice “without pic-
+  46   0.0 tures or conversations?”
+== width 560, page 1
+  22   0.0 Down the Rabbit-Hole
+  73   0.0 Alice was beginning to get very tired of sitting by her sister on the
+ 100   0.0 bank, and of having nothing to do: once or twice she had peeped
+ 127   0.0 into the book her sister was reading, but it had no pictures or con-
+ 154   0.0 versations in it, “and what is the use of a book,” thought Alice
+ 181  -4.7 “without pictures or conversations?”
+ 208  23.4 Alice was beginning to get very tired of sitting by her sister
+ 235   0.0 on the bank, and of having nothing to do: once or twice she had
+ 262   0.0 peeped into the book her sister was reading, but it had no pictures
+ 289   0.0 or conversations in it, “and what is the use of a book,” thought
+ 316   0.0 Alice “without pictures or conversations?”
+ 370  25.2 Alice was beginning to get very tired of sitting by her sister
+ 397  25.2 on the bank, and of having nothing to do: once or twice she
+== width 560, page 2
+  19  25.2 had peeped into the book her sister was reading, but it had
+  46  25.2 no pictures or conversations in it, “and what is the use of a
+  73  25.2 book,” thought Alice “without pictures or conversations?”
+ 157   0.0 The Pool of Tears
+ 208   0.0 Alice was beginning to get very tired of sitting by her sister on the
+ 235   0.0 bank, and of having nothing to do: once or twice she had peeped
+ 262   0.0 into the book her sister was reading, but it had no pictures or con-
+ 289   0.0 versations in it, “and what is the use of a book,” thought Alice
+ 316  -4.7 “without pictures or conversations?”
+ 343  23.4 Alice was beginning to get very tired of sitting by her sister
+ 370   0.0 on the bank, and of having nothing to do: once or twice she had
+ 397   0.0 peeped into the book her sister was reading, but it had no pictures
+== width 560, page 3
+  19   0.0 or conversations in it, “and what is the use of a book,” thought
+  46   0.0 Alice “without pictures or conversations?”

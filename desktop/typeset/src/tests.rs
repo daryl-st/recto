@@ -213,3 +213,30 @@ fn dots_come_down_to_their_letters() {
     let moved: Vec<f32> = runs.flat_map(|run| run.glyphs.iter().map(|glyph| glyph.y - run.baseline)).filter(|y| y.abs() > 2.0).collect();
     assert!(moved.iter().all(|y| *y > 0.0), "dots move away from their letters: {moved:?}");
 }
+
+/// Pages change only on purpose. After a change that is meant, run the tests
+/// once with `SAVE_PAGES=1` and look at what is different in `saved.txt`.
+#[test]
+fn pages_are_as_saved() {
+    let quote = Block { kind: BlockKind::Quote, ..paragraph(TEXT) };
+    let blocks = vec![heading("Down the Rabbit-Hole"), paragraph(TEXT), paragraph(TEXT), quote, heading("The Pool of Tears"), paragraph(TEXT), paragraph(TEXT)];
+    let mut found = String::new();
+    for width in [260.0, 400.0, 560.0] {
+        let (pages, chapter) = set(blocks.clone(), &Format { width, height: 420.0, ..format() });
+        for (index, page) in pages.iter().enumerate() {
+            found += &format!("== width {width}, page {}\n", index + 1);
+            for line in lines(page) {
+                let words: Vec<String> = line.iter().map(|run| says(run, &chapter)).collect();
+                let hyphen = if line.iter().any(|run| run.hyphenated) { "-" } else { "" };
+                found += &format!("{:>4} {:>5.1} {}{hyphen}\n", line[0].baseline, line[0].x, words.join(" "));
+            }
+        }
+    }
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/saved.txt");
+    if std::env::var_os("SAVE_PAGES").is_some() {
+        std::fs::write(path, &found).unwrap();
+    }
+    let saved = std::fs::read_to_string(path).unwrap().replace('\r', "");
+    let first = found.lines().zip(saved.lines()).find(|(a, b)| a != b);
+    assert!(first.is_none() && found.len() == saved.len(), "pages changed, first at {first:?}");
+}

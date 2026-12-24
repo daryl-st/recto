@@ -206,15 +206,14 @@ impl Breaking {
                 }
                 places.push(Place { end: i, next: i + 1, hyphen: false, forced: newline });
                 word = i + 1;
-            } else if matches!(piece, "-" | "\u{2010}" | "\u{2013}" | "\u{2014}") && i > word
+            } else if let Some(next) = atoms.get(i + 1) {
+                let is_dash = matches!(piece, "-" | "\u{2010}" | "\u{2013}" | "\u{2014}") && i > word;
                 // A closing mark never starts a line.
-                && atoms.get(i + 1).is_some_and(|next| next.text.starts_with(|c: char| c.is_alphanumeric() || "\u{201c}\u{2018}(".contains(c)))
-            {
-                places.push(Place { end: i + 1, next: i + 1, hyphen: false, forced: false });
-                word = i + 1;
-            } else if atoms.get(i + 1).is_some_and(|next| breaks_between(piece, &next.text)) {
-                places.push(Place { end: i + 1, next: i + 1, hyphen: false, forced: false });
-                word = i + 1;
+                let opens = next.text.starts_with(|c: char| c.is_alphanumeric() || "\u{201c}\u{2018}(".contains(c));
+                if (is_dash && opens) || breaks_between(piece, &next.text) {
+                    places.push(Place { end: i + 1, next: i + 1, hyphen: false, forced: false });
+                    word = i + 1;
+                }
             }
         }
         if can_hyphenate {

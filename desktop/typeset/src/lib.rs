@@ -476,7 +476,7 @@ fn fitting(set: &Set, first: usize, room: f32, empty: bool, whole: bool) -> usiz
 }
 
 /// The atoms of a line from left to right.
-fn visual<'a>(atoms: &'a [Atom], rtl: bool) -> Vec<&'a Atom> {
+fn visual(atoms: &[Atom], rtl: bool) -> Vec<&Atom> {
     if !rtl && atoms.iter().all(|atom| !atom.rtl) {
         return atoms.iter().collect();
     }

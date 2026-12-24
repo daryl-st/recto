@@ -93,7 +93,7 @@ impl Open {
         }
         let size = self.book.resource(path).ok().and_then(|data| {
             let (width, height) = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()?;
-            Some((width as f32, height as f32)).filter(|_| width <= LARGEST && height <= LARGEST)
+            (width <= LARGEST && height <= LARGEST).then_some((width as f32, height as f32))
         });
         self.sizes.insert(path.to_owned(), size);
         size
@@ -259,7 +259,10 @@ impl Worker {
         let say = |error: &dyn std::fmt::Display| format!("“{name}” cannot be opened: {error}");
         let mut file = File::open(path).map_err(|e| say(&e))?;
         let print = fingerprint(&mut file).map_err(|e| say(&e))?;
-        let mut book = Book::open(file, &name).map_err(|e| say(&e))?;
+        let mut book = Book::open(file, &name).map_err(|error| match error {
+            recto_core::Error::Malformed(_) => format!("“{name}” is damaged and cannot be opened."),
+            error => say(&error),
+        })?;
         if book.pages().is_some() {
             return Err(format!("“{name}” has fixed pages. PDF files and comics come later."));
         }

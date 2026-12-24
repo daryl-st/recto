@@ -96,14 +96,34 @@ The same reader in both toolkits (the iced one is deleted since), on this laptop
 
 ### Stage 2: A reader worth reading in
 
-- [ ] Carried over from Stage 1: resizing in a tiled column, typing with an input method, building the core for Windows (MuPDF above all)
-- [ ] Full typesetter: headings, lists, quotes, pictures, book styling, fallback fonts, right-to-left
-- [ ] Tests that compare laid out pages with saved ones
-- [ ] Spread and single page, page turns, scrolling mode
-- [ ] Keyboard, mouse, wheel and touchpad
-- [ ] The place is kept, using the same positions as the phone
-- [ ] Contents, links, footnotes, going back
-- [ ] Themes, fonts, size, spacing, margins
+- [x] Full typesetter: headings, lists, quotes, pictures, book styling, stand-in fonts, right-to-left
+- [x] Tests that compare laid out pages with saved ones (`typeset/src/saved.txt`)
+- [x] Spread and single page, page turns
+- [ ] Scrolling mode
+- [x] Keyboard
+- [ ] Mouse, wheel and touchpad: written, only clicks tried so far
+- [x] The place is kept, using the same positions as the phone
+- [x] Contents, links, footnotes, going back
+- [x] Themes, fonts, size, spacing, line length
+- [x] Resizing in a tiled column
+- [ ] Typing with an input method (nothing to type in yet; belongs with search)
+- [ ] Building the core for Windows, MuPDF above all
+
+#### Where it stands, December 24, 2026
+
+*Pride and Prejudice* with its pictures, on the same laptop as before, one round of `desktop/measure.sh`:
+
+| | |
+|---|---|
+| Start to first page, 6 starts | 80 to 170 ms |
+| Memory while reading (PSS, without graphics memory) | 90 MB |
+| Processor at rest | none |
+| 900 frames with a page turn every 15: median, 95%, worst | 16.7, 17.0, 21.9 ms |
+| Of those, slower than 25 ms | 0 |
+| Program | 44 MB |
+
+- Drawings on white are printed on the paper of light themes. Photographs keep their colors.
+- `desktop/try.sh` builds a version that plays keys and clicks, and `desktop/shoot.sh` takes a picture of it. `desktop/check.sh` runs all tests.
 
 ### Stage 3: The library
 

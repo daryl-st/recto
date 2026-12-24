@@ -45,7 +45,7 @@ fn measure(frames: usize, mut times: Vec<std::time::Instant>, window: &mut gpui:
     times.push(std::time::Instant::now());
     if times.len() <= frames {
         cx.on_next_frame(window, move |reader, window, cx| {
-            if times.len() % 15 == 0 {
+            if times.len().is_multiple_of(15) {
                 reader.turn(true, cx);
             }
             cx.notify();
@@ -157,10 +157,10 @@ fn main() {
         })
         .detach();
         cx.spawn(async move |cx| match opening.await {
-            Ok(_) => _ = cx.update(|cx| cx.activate(true)),
+            Ok(_) => cx.update(|cx| cx.activate(true)),
             Err(error) => {
                 eprintln!("recto: no window: {error:#}");
-                _ = cx.update(|cx| cx.quit());
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();

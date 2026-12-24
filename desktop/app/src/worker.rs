@@ -10,6 +10,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::RenderImage;
+use crate::librarian::Errand;
 use image::{Frame, ImageReader, Limits, RgbaImage};
 use recto_core::{Book, Chapter, Identity, NORMALIZER_VERSION, Position, Store, TocEntry, fingerprint};
 use recto_typeset::{Format, Page, Typesetter};
@@ -26,13 +27,16 @@ pub enum Ask {
     Open(PathBuf),
     /// Lay out these chapters, most wanted first. Replaces what was wanted before.
     Want(Format, Vec<usize>),
-    /// Shown this wide, in pixels of the screen.
     /// A picture, how wide it is shown, and the paper it is shown on.
     Picture(Arc<str>, u32, u32),
     Follow { link: Arc<str>, label: String, format: Format },
     /// Where a named place in a chapter is.
     Anchor(usize, String),
     Save(Place, f32),
+    /// A few lines from a place on, as wide as this format.
+    Passage(Place, Format, usize),
+    /// Has the library look again, once everything before it is done.
+    Settle,
     /// Answers once everything before it is done.
     Finish(Sender<()>),
 }
@@ -47,9 +51,11 @@ pub enum Answer {
     Leads(Place),
     /// A link leads to a footnote, which is set as one page.
     Note(Page, Place),
+    Passage(Option<Page>),
 }
 
 pub struct Opened {
+    pub id: i64,
     pub title: String,
     pub author: String,
     pub language: String,
@@ -162,10 +168,11 @@ struct Worker {
     open: Option<Open>,
     want: Option<(Format, VecDeque<usize>)>,
     answers: async_channel::Sender<Answer>,
+    librarian: Sender<Errand>,
 }
 
 /// Starts the worker. It ends when the sender is dropped.
-pub fn start(library: PathBuf, fonts: &'static [&'static [u8]]) -> (Sender<Ask>, async_channel::Receiver<Answer>) {
+pub fn start(library: PathBuf, fonts: &'static [&'static [u8]], librarian: Sender<Errand>) -> (Sender<Ask>, async_channel::Receiver<Answer>) {
     let (asks, inbox) = channel();
     let (answers, outbox) = async_channel::unbounded();
     let work = move || {
@@ -174,17 +181,22 @@ pub fn start(library: PathBuf, fonts: &'static [&'static [u8]]) -> (Sender<Ask>,
             eprintln!("recto: places cannot be saved: {error}");
         }
         let mut worker =
-            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, answers };
+            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, answers, librarian };
         worker.run(&inbox);
     };
     std::thread::Builder::new().name("worker".into()).spawn(work).expect("cannot start a thread");
     (asks, outbox)
 }
 
+/// Whether a format has flowing text. The others come later.
+pub fn flows(format: &str) -> bool {
+    !matches!(format, "PDF" | "CBZ" | "CBR")
+}
+
 /// The book that was read last, if its file is still there.
 pub fn last_read(library: &Path) -> Option<PathBuf> {
     let books = Store::open(&library.to_string_lossy()).ok()?.books().ok()?;
-    let last = books.into_iter().filter(|b| b.opened_at > 0 && !b.uri.is_empty()).max_by_key(|b| b.opened_at)?;
+    let last = books.into_iter().filter(|b| b.opened_at > 0 && !b.finished && flows(&b.format)).max_by_key(|b| b.opened_at)?;
     Some(PathBuf::from(last.uri)).filter(|path| path.is_file())
 }
 
@@ -256,6 +268,14 @@ impl Worker {
                 self.save(place, progress);
                 true
             }
+            Ask::Passage(place, format, lines) => {
+                let page = self.passage(place, &format, lines);
+                self.send(Answer::Passage(page))
+            }
+            Ask::Settle => {
+                _ = self.librarian.send(Errand::Refresh);
+                true
+            }
             Ask::Finish(done) => {
                 _ = done.send(());
                 true
@@ -291,6 +311,7 @@ impl Worker {
         }
         let metadata = open.book.metadata();
         let opened = Opened {
+            id,
             title: metadata.title.clone(),
             author: metadata.authors.join(", "),
             language: metadata.language.clone().unwrap_or_else(|| "en".into()),
@@ -321,6 +342,30 @@ impl Worker {
             length: chapter.length,
             anchors: chapter.anchors.iter().map(|anchor| (anchor.id.clone(), anchor.offset)).collect(),
         })))
+    }
+
+    /// Sets the lines from a place on, without laying out the whole chapter.
+    fn passage(&mut self, place: Place, format: &Format, lines: usize) -> Option<Page> {
+        let chapter = self.open.as_mut()?.chapter(place.0)?;
+        let has_text = |block: &&recto_core::Block| !matches!(block.kind, recto_core::BlockKind::Image { .. });
+        let first = chapter.blocks.iter().rposition(|block| block.start <= place.1).unwrap_or(0);
+        let blocks: Vec<_> = chapter.blocks[first.min(chapter.blocks.len())..].iter().filter(has_text).take(lines + 1).cloned().collect();
+        let length = blocks.last().map_or(0, |block| block.start + block.text.encode_utf16().count() as u32);
+        let format = Format { height: 100_000.0, ..format.clone() };
+        let few = Chapter { blocks, length, ..Chapter::default() };
+        let mut page = self.typesetter.pages(&few, &format, |_| None).into_iter().next()?;
+        let top = page.runs.iter().filter(|run| run.start <= place.1).map(|run| run.baseline).fold(0.0, f32::max);
+        let top = if top > 0.0 { top } else { page.runs.first()?.baseline };
+        let grid = (format.size * format.line).round();
+        let (up, end) = (top - format.size, top + grid * (lines as f32 - 0.5));
+        // Marks of footnotes stand a little higher than their line.
+        page.runs.retain(|run| run.baseline > top - grid * 0.5 && run.baseline < end);
+        for run in &mut page.runs {
+            run.baseline -= up;
+            run.glyphs.iter_mut().for_each(|glyph| glyph.y -= up);
+        }
+        page.rules.clear();
+        Some(page)
     }
 
     fn follow(&mut self, link: &str, label: &str, format: &Format) -> bool {

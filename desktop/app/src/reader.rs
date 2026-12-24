@@ -8,8 +8,8 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, CursorStyle, ExternalPaths, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PathPromptOptions, Render, ScrollDelta, ScrollEvent, ScrollHandle, Stateful, TouchPhase, Window, canvas, div, linear_color_stop, linear_gradient, point,
+    App, Context, CursorStyle, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    Render, ScrollDelta, ScrollEvent, ScrollHandle, Stateful, TouchPhase, Window, canvas, div, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative,
 };
 use recto_core::TocEntry;
@@ -24,17 +24,31 @@ use crate::theme::{PALETTES, Palette, color, palette};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
 /// Around the sheet.
-const FRAME: f32 = 8.0;
+pub const FRAME: f32 = 8.0;
 /// The pointer this close to a side brings in its panel.
-const EDGE: f32 = 14.0;
-const PANEL: f32 = 320.0;
+pub const EDGE: f32 = 14.0;
+pub const PANEL: f32 = 320.0;
 const NOTE: f32 = 380.0;
 /// Kept free for the footer below a strip.
 const FOOT: f32 = 40.0;
 /// How long a push on the touchpad rolls on.
 const ROLL: Duration = Duration::from_millis(650);
 
+/// A panel over the sheet, as far in as `part` of the way.
+pub fn panel(inside: Stateful<gpui::Div>, is_left: bool, part: f32, colors: Palette) -> Stateful<gpui::Div> {
+    let away = px(FRAME - (PANEL + 2.0 * FRAME) * (1.0 - part));
+    inside.absolute().top(px(FRAME)).bottom(px(FRAME)).w(px(PANEL)).max_w(relative(0.92)).rounded(px(12.0)).occlude()
+        .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
+        .map(|panel| if is_left { panel.left(away) } else { panel.right(away) })
+}
+
+/// The reader wants to go back to the shelf.
+pub struct Leave;
+
+impl gpui::EventEmitter<Leave> for Reader {}
+
 struct Shelf {
+    id: i64,
     title: String,
     author: String,
     language: String,
@@ -95,14 +109,14 @@ enum Side {
     Look,
 }
 
-struct Panel {
-    glide: Glide,
+pub struct Panel {
+    pub glide: Glide,
     /// Came because the pointer touched the edge, so it leaves with it.
-    by_edge: bool,
+    pub by_edge: bool,
 }
 
 impl Panel {
-    fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         self.glide.target() > 0.0
     }
 }
@@ -118,10 +132,8 @@ pub struct Reader {
     asks: Sender<Ask>,
     pub settings: Settings,
     settings_path: PathBuf,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     book: Option<Shelf>,
-    /// Said where the book would be, or below it.
-    message: Option<String>,
     desk: Desk,
     /// Chapters laid out in the present format.
     laid: HashMap<usize, Arc<Laid>>,
@@ -169,7 +181,6 @@ impl Reader {
             settings_path,
             focus: cx.focus_handle(),
             book: None,
-            message: None,
             laid: HashMap::new(),
             wanted: Vec::new(),
             format: None,
@@ -199,13 +210,48 @@ impl Reader {
         }
     }
 
-    pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.focus, cx);
-    }
-
     pub fn open(&mut self, path: PathBuf) {
         self.save();
         _ = self.asks.send(Ask::Open(path));
+    }
+
+    /// The book that is open, and where reading is in it.
+    pub fn reading(&self) -> Option<(i64, Place)> {
+        self.book.as_ref().map(|book| (book.id, self.place))
+    }
+
+    pub fn toc(&self) -> &[TocEntry] {
+        self.book.as_ref().map_or(&[], |book| &book.toc)
+    }
+
+    /// The format of a few lines of this book on another page.
+    pub fn format_of(&self, width: f32) -> Option<Format> {
+        Some(Format {
+            width: width.floor(),
+            height: 1000.0,
+            size: 19.0,
+            line: 1.55,
+            justify: self.settings.justify,
+            book_style: false,
+            family: FAMILIES[self.settings.family].1.into(),
+            language: self.book.as_ref()?.language.clone(),
+        })
+    }
+
+    pub fn ask_for_passage(&self, place: Place, format: Format, lines: usize) {
+        _ = self.asks.send(Ask::Passage(place, format, lines));
+    }
+
+    pub fn name_window(&self, window: &mut Window) {
+        if let Some(book) = &self.book {
+            window.set_window_title(&format!("{} · Recto", book.title));
+        }
+    }
+
+    /// Saves the place, and has the shelf show it.
+    pub fn settle(&self) {
+        self.save();
+        _ = self.asks.send(Ask::Settle);
     }
 
     // What the worker says.
@@ -213,7 +259,8 @@ impl Reader {
     pub fn hear(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
         match answer {
             Answer::Opened(book) => self.opened(book, window),
-            Answer::Failed(message) => self.message = Some(message),
+            // The window shows these.
+            Answer::Failed(_) | Answer::Passage(_) => {}
             Answer::Laid(laid) => {
                 if Some(&laid.format) == self.format.as_ref() {
                     self.laid.insert(laid.chapter, laid);
@@ -232,17 +279,16 @@ impl Reader {
     }
 
     fn opened(&mut self, book: Opened, window: &mut Window) {
-        window.set_window_title(&format!("{} · Recto", book.title));
         for picture in self.pictures.drain().filter_map(|(_, picture)| picture) {
             _ = window.drop_image(picture);
         }
         self.place = book.place;
         self.going = Some(Going::To(book.place));
-        self.book = Some(Shelf { title: book.title, author: book.author, language: book.language, toc: book.toc, weights: book.weights });
+        self.book = Some(Shelf { id: book.id, title: book.title, author: book.author, language: book.language, toc: book.toc, weights: book.weights });
         self.laid.clear();
         self.wanted.clear();
         self.back.clear();
-        (self.shown, self.leaving, self.format, self.note, self.message) = (None, None, None, None, None);
+        (self.shown, self.leaving, self.format, self.note) = (None, None, None, None);
     }
 
     /// Shows the chapter that was waited for, if it is there now.
@@ -532,7 +578,7 @@ impl Reader {
         }
     }
 
-    fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+    pub fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
         if let Err(error) = self.settings.save(&self.settings_path) {
             eprintln!("recto: the settings could not be saved: {error}");
@@ -561,28 +607,11 @@ impl Reader {
     }
 
     fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
-        let any = self.contents.is_open() || self.look.is_open() || self.note.is_some() || self.message.is_some();
+        let any = self.contents.is_open() || self.look.is_open() || self.note.is_some();
         self.slide(Side::Contents, false, false, cx);
         self.slide(Side::Look, false, false, cx);
-        (self.note, self.message) = (None, None);
+        self.note = None;
         any
-    }
-
-    fn choose_file(&mut self, cx: &mut Context<Self>) {
-        let options = PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) };
-        let chosen = cx.prompt_for_paths(options);
-        cx.spawn(async move |this, cx| {
-            let answer = chosen.await;
-            _ = this.update(cx, |this, cx| {
-                match answer {
-                    Ok(Ok(Some(paths))) => paths.into_iter().next().into_iter().for_each(|path| this.open(path)),
-                    Ok(Err(error)) => this.message = Some(format!("The file chooser did not open: {error}")),
-                    _ => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     // Keys and the pointer.
@@ -592,8 +621,6 @@ impl Reader {
         let key = event.keystroke.key.as_str();
         if keys.control || keys.alt || keys.platform {
             match key {
-                "o" if keys.control => self.choose_file(cx),
-                "q" | "w" if keys.control => window.remove_window(),
                 "=" | "+" if keys.control => self.change(cx, |s| s.step_size(1)),
                 "-" if keys.control => self.change(cx, |s| s.step_size(-1)),
                 "0" if keys.control => self.change(cx, |s| s.size = Settings::default().size),
@@ -622,8 +649,8 @@ impl Reader {
                 "-" => self.change(cx, |s| s.step_size(-1)),
                 "f" | "f11" => window.toggle_fullscreen(),
                 "escape" => {
-                    if !self.close_all(cx) && window.is_fullscreen() {
-                        window.toggle_fullscreen();
+                    if !self.close_all(cx) {
+                        cx.emit(Leave);
                     }
                 }
                 _ => return,
@@ -908,13 +935,16 @@ impl Reader {
         let open = div().id("open").mx(px(12.0)).mb(px(12.0)).px(px(12.0)).h(px(40.0)).flex().items_center().justify_between()
             .rounded(px(8.0)).cursor(CursorStyle::PointingHand).text_size(px(14.0)).text_color(color(colors.muted))
             .hover(|row| row.bg(color(colors.line).opacity(0.55)))
-            .child("Open another book")
-            .child(div().text_size(px(12.0)).child("Ctrl O"))
-            .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx)));
+            .child("All books")
+            .child(div().text_size(px(12.0)).child("Esc"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.close_all(cx);
+                cx.emit(Leave);
+            }));
         Some(div().id("contents").flex().flex_col().child(head).child(list).child(open))
     }
 
-    fn jump_to_entry(&mut self, chapter: usize, anchor: Option<&str>, cx: &mut Context<Self>) {
+    pub fn jump_to_entry(&mut self, chapter: usize, anchor: Option<&str>, cx: &mut Context<Self>) {
         match anchor {
             Some(anchor) => _ = self.asks.send(Ask::Anchor(chapter, anchor.to_owned())),
             None => self.jump((chapter, 0), cx),
@@ -986,10 +1016,7 @@ impl Reader {
             Side::Contents => self.contents.glide.at(now),
             Side::Look => self.look.glide.at(now),
         };
-        let away = px(FRAME - (PANEL + 2.0 * FRAME) * (1.0 - part));
-        inside.absolute().top(px(FRAME)).bottom(px(FRAME)).w(px(PANEL)).max_w(relative(0.92)).rounded(px(12.0)).occlude()
-            .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
-            .map(|panel| if side == Side::Contents { panel.left(away) } else { panel.right(away) })
+        panel(inside, side == Side::Contents, part, colors)
     }
 
     fn note(&self, note: &Note, colors: Palette, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1024,19 +1051,6 @@ impl Reader {
             )
     }
 
-    fn welcome(&self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
-        div().absolute().inset_0().flex().flex_col().items_center().justify_center().gap(px(14.0))
-            .child(div().font_family(FAMILIES[0].1).text_size(px(34.0)).child("Recto"))
-            .child(div().max_w(px(420.0)).text_center().text_size(px(15.0)).text_color(color(colors.muted))
-                .child(self.message.clone().unwrap_or_else(|| "Drop a book here, or choose one.".into())))
-            .child(
-                div().id("choose").mt(px(10.0)).px(px(22.0)).h(px(44.0)).rounded(px(8.0)).flex().items_center()
-                    .bg(color(colors.accent)).text_color(color(colors.on_accent)).text_size(px(15.0))
-                    .cursor(CursorStyle::PointingHand).child("Open a book")
-                    .on_click(cx.listener(|this, _, _, cx| this.choose_file(cx))),
-            )
-            .into_any_element()
-    }
 }
 
 /// How much of the book lies before a point in a chapter.
@@ -1051,7 +1065,7 @@ fn progress(weights: &[u64], chapter: usize, within: f32) -> f32 {
 }
 
 /// The frame leaves in full screen, where the sheet is all there is.
-fn frame(window: &Window) -> f32 {
+pub fn frame(window: &Window) -> f32 {
     if window.is_fullscreen() { 0.0 } else { FRAME }
 }
 
@@ -1085,16 +1099,11 @@ impl Render for Reader {
         let is_slid = |panel: &Panel| panel.is_open() || !panel.glide.is_done(now);
         let contents = if is_slid(&self.contents) { self.contents(colors, cx) } else { None };
         let look = is_slid(&self.look).then(|| self.look(colors, cx));
-        let message = self.message.clone().filter(|_| self.book.is_some());
 
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .p(px(frame)).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                paths.paths().first().cloned().into_iter().for_each(|path| this.open(path));
-                cx.notify();
-            }))
             .child(
                 div().id("sheet").size_full().relative().overflow_hidden().bg(color(colors.paper))
                     .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
@@ -1110,14 +1119,7 @@ impl Render for Reader {
                         sheet.child(div().absolute().bottom(px(FOOT)).left_0().right_0().h(px(28.0)).bg(fade))
                     })
                     .children(self.footer(colors))
-                    .when(self.book.is_none(), |sheet| sheet.child(self.welcome(colors, cx)))
-                    .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx)))
-                    .children(message.map(|text| {
-                        div().absolute().bottom(px(40.0)).left_0().right_0().flex().justify_center().child(
-                            div().max_w(px(520.0)).px(px(18.0)).py(px(12.0)).rounded(px(8.0)).bg(color(colors.ink))
-                                .text_color(color(colors.paper)).text_size(px(14.0)).child(text),
-                        )
-                    })),
+                    .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx))),
             )
             .children(contents.map(|inside| self.slid(Side::Contents, inside, colors, now)))
             .children(look.map(|inside| self.slid(Side::Look, inside, colors, now)))

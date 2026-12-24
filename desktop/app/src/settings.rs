@@ -24,11 +24,13 @@ pub struct Settings {
     pub spread: bool,
     /// One long strip instead of pages.
     pub scroll: bool,
+    /// Order of the shelf, one of [`crate::shelf::Sort::ALL`].
+    pub sort: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false }
+        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, sort: 0 }
     }
 }
 
@@ -73,6 +75,7 @@ impl Settings {
             book_style: flag("bookStyle", default.book_style),
             spread: flag("spread", default.spread),
             scroll: flag("scroll", default.scroll),
+            sort: number("sort", 0).min(4),
         }
     }
 
@@ -80,7 +83,7 @@ impl Settings {
         json!({
             "theme": self.theme, "family": self.family, "size": self.size, "spacing": self.spacing,
             "measure": self.measure, "justify": self.justify, "bookStyle": self.book_style, "spread": self.spread,
-            "scroll": self.scroll,
+            "scroll": self.scroll, "sort": self.sort,
         })
     }
 

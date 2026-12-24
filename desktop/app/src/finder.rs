@@ -1,0 +1,128 @@
+//! `Ctrl+K`: any book, chapter or command, by typing a little of its name.
+
+use gpui::{Context, CursorStyle, Entity, EventEmitter, KeyDownEvent, MouseButton, Render, Window, div, prelude::*, px, relative};
+use recto_core::{ShelfBook, TocEntry};
+
+use crate::field::{Field, Typed};
+use crate::settings::FAMILIES;
+use crate::shelf::matches;
+use crate::theme::{PALETTES, Palette, color};
+
+const SHOWN: usize = 9;
+
+#[derive(Clone)]
+pub enum Action {
+    Close,
+    Book(i64, String),
+    Chapter(usize, Option<String>),
+    Desk,
+    PickFile,
+    PickFolder,
+    Look,
+    Theme(&'static str),
+    Scroll,
+    Fullscreen,
+    Quit,
+}
+
+struct Entry {
+    name: String,
+    /// What it is, or who wrote it.
+    note: String,
+    action: Action,
+}
+
+pub struct Finder {
+    pub field: Entity<Field>,
+    colors: Palette,
+    entries: Vec<Entry>,
+    found: Vec<usize>,
+    at: usize,
+}
+
+impl EventEmitter<Action> for Finder {}
+
+impl Finder {
+    pub fn new(books: Vec<ShelfBook>, toc: Vec<TocEntry>, colors: Palette, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| Field::new("A book, a chapter, something to do", colors, cx));
+        cx.subscribe(&field, |this, _, typed: &Typed, cx| match typed {
+            Typed::Changed => this.search(cx),
+            Typed::Done => cx.emit(this.found.get(this.at).map_or(Action::Close, |&index| this.entries[index].action.clone())),
+        })
+        .detach();
+        let entry = |name: &str, note: &str, action| Entry { name: name.into(), note: note.into(), action };
+        let mut entries: Vec<Entry> = books.into_iter().map(|book| entry(&book.title, &book.author, Action::Book(book.id, book.uri))).collect();
+        entries.extend(toc.into_iter().map(|part| entry(&part.title, "In this book", Action::Chapter(part.chapter, part.anchor))));
+        entries.extend([
+            entry("All books", "Go", Action::Desk),
+            entry("Open a file", "Ctrl O", Action::PickFile),
+            entry("Add a folder", "Library", Action::PickFolder),
+            entry("Look for new books", "Library", Action::Look),
+            entry("Scroll or turn pages", "Reading", Action::Scroll),
+            entry("Full screen", "F11", Action::Fullscreen),
+            entry("Quit", "Ctrl Q", Action::Quit),
+        ]);
+        let themes = std::iter::once("Auto").chain(PALETTES.iter().map(|palette| palette.name));
+        entries.extend(themes.map(|name| entry(name, "Theme", Action::Theme(name))));
+        let mut this = Self { field, colors, entries, found: Vec::new(), at: 0 };
+        this.search(cx);
+        this
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let typed = self.field.read(cx).text.clone();
+        let mut found: Vec<(u32, usize)> = (self.entries.iter().enumerate())
+            // A name that fits is better than an author or a kind that does.
+            .filter_map(|(index, entry)| {
+                let by_name = matches(&typed, &entry.name).map(|score| score * 2 + 1);
+                by_name.or_else(|| matches(&typed, &format!("{} {}", entry.name, entry.note))).map(|score| (score, index))
+            })
+            .collect();
+        // Equal ones stay in order, which has the books read last first.
+        found.sort_by_key(|&(score, index)| (std::cmp::Reverse(score), index));
+        self.found = found.into_iter().take(SHOWN).map(|(_, index)| index).collect();
+        self.at = 0;
+        cx.notify();
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let last = self.found.len().saturating_sub(1);
+        match event.keystroke.key.as_str() {
+            "escape" => cx.emit(Action::Close),
+            "down" | "tab" => self.at = if self.at >= last { 0 } else { self.at + 1 },
+            "up" => self.at = if self.at == 0 { last } else { self.at - 1 },
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+impl Render for Finder {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = self.colors;
+        let mut rows = div().px(px(8.0)).pb(px(8.0));
+        for (row, &index) in self.found.iter().enumerate() {
+            let entry = &self.entries[index];
+            let action = entry.action.clone();
+            rows = rows.child(
+                div().id(("found", row)).h(px(42.0)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                    .when(row == self.at, |row| row.bg(color(colors.line).opacity(0.7)))
+                    .hover(|row| row.bg(color(colors.line).opacity(0.45)))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).when(matches!(entry.action, Action::Book(..)), |name| name.font_family(FAMILIES[0].1)).child(entry.name.clone()))
+                    .child(div().flex_none().max_w(relative(0.4)).truncate().text_size(px(12.0)).text_color(color(colors.muted)).child(entry.note.clone()))
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(action.clone()))),
+            );
+        }
+        let nothing = self.found.is_empty().then(|| div().px(px(12.0)).py(px(10.0)).text_size(px(14.0)).text_color(color(colors.muted)).child("Nothing by that name."));
+        div().absolute().inset_0().occlude().flex().justify_center().items_start().pt(relative(0.14)).px(px(16.0))
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Action::Close)))
+            .child(
+                div().id("finder").w(px(560.0)).max_w_full().rounded(px(12.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(div().px(px(20.0)).pt(px(18.0)).pb(px(14.0)).text_size(px(18.0)).child(self.field.clone()))
+                    .child(rows.children(nothing)),
+            )
+    }
+}

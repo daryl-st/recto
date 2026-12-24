@@ -2,6 +2,9 @@
 
 mod desk;
 mod draw;
+mod field;
+mod finder;
+mod home;
 mod librarian;
 mod motion;
 mod reader;
@@ -9,12 +12,14 @@ mod settings;
 mod shelf;
 mod strip;
 mod theme;
+mod window;
 mod worker;
 
 use std::path::PathBuf;
 
 use gpui::{App, WindowBounds, WindowOptions, prelude::*, px, size};
 use reader::Reader;
+use window::Recto;
 use settings::Settings;
 
 static FONTS: [&[u8]; 8] = [
@@ -44,12 +49,12 @@ fn report_start() {
 
 /// Turns a page every 15 frames and tells how long the frames took.
 #[cfg(feature = "drive")]
-fn measure(frames: usize, mut times: Vec<std::time::Instant>, window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
+fn measure(frames: usize, mut times: Vec<std::time::Instant>, window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
     times.push(std::time::Instant::now());
     if times.len() <= frames {
-        cx.on_next_frame(window, move |reader, window, cx| {
+        cx.on_next_frame(window, move |recto, window, cx| {
             if times.len().is_multiple_of(15) {
-                reader.turn(true, cx);
+                recto.reader.update(cx, |reader, cx| reader.turn(true, cx));
             }
             cx.notify();
             measure(frames, times, window, cx);
@@ -66,17 +71,31 @@ fn measure(frames: usize, mut times: Vec<std::time::Instant>, window: &mut gpui:
 
 /// Plays steps such as `right c click:300:200 wait`, a third of a second apart.
 #[cfg(feature = "drive")]
-fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
+fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
     let steps = std::env::var("RECTO_DRIVE").unwrap_or_default();
     cx.spawn_in(window, async move |this, cx| {
         for step in steps.split_whitespace().map(str::to_owned) {
             cx.background_executor().timer(std::time::Duration::from_millis(330)).await;
-            let done = this.update_in(cx, move |reader, window, cx| {
+            let done = this.update_in(cx, move |recto, window, cx| {
                 let number = |text: &str| px(text.parse().unwrap_or(0.0));
                 let parts: Vec<&str> = step.split(':').collect();
                 // Later, as the reader itself is busy with this step.
                 match parts[..] {
                     ["wait"] => {}
+                    // Underscores stand for spaces.
+                    ["type", text] => {
+                        for letter in text.replace('_', " ").chars() {
+                            let key = gpui::Keystroke { key: letter.to_string(), key_char: Some(letter.to_string()), ..Default::default() };
+                            window.defer(cx, move |window, cx| _ = window.dispatch_keystroke(key, cx));
+                        }
+                    }
+                    ["right-click", x, y] => {
+                        let position = gpui::point(number(x), number(y));
+                        window.defer(cx, move |window, cx| {
+                            let down = gpui::MouseDownEvent { position, click_count: 1, button: gpui::MouseButton::Right, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                        });
+                    }
                     ["wheel", notches] => {
                         let delta = gpui::ScrollDelta::Lines(gpui::point(0.0, notches.parse().unwrap_or(0.0)));
                         let position = window.viewport_size().center();
@@ -98,7 +117,7 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
                         });
                     }
                     ["turns", count] => measure(count.parse().unwrap_or(0), Vec::new(), window, cx),
-                    ["open", path] => reader.open(path.into()),
+                    ["open", path] => recto.open(path.into(), cx),
                     ["click", x, y] => {
                         let position = gpui::point(number(x), number(y));
                         window.defer(cx, move |window, cx| {
@@ -133,13 +152,16 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
 fn main() {
     let folder = settings::data_folder();
     let library = folder.join("library.db");
-    let path = std::env::args_os().nth(1).map(PathBuf::from).or_else(|| worker::last_read(&library));
+    let asked_for = std::env::args_os().nth(1).map(PathBuf::from);
+    let enters = asked_for.is_some();
+    // Also brings the library up to date, before two threads use it.
+    let path = asked_for.or_else(|| worker::last_read(&library));
     let settings_path = folder.join("settings.json");
     let settings = Settings::load(&settings_path);
-    let (asks, answers) = worker::start(library, &FONTS);
+    let (errands, news) = librarian::start(library.clone(), folder.join("covers"));
+    let (asks, answers) = worker::start(library, &FONTS, errands.clone());
     if let Some(path) = path {
-        // Read while the window opens, so that both are ready together.
-        _ = asks.send(worker::Ask::Open(path));
+        window::ask_early(&asks, path);
     }
     gpui_platform::application().run(move |cx: &mut App| {
         cx.text_system().add_fonts(FONTS.iter().map(|font| (*font).into()).collect()).expect("the bundled fonts are sound");
@@ -149,20 +171,28 @@ fn main() {
             window_min_size: Some(size(px(320.0), px(280.0))),
             ..WindowOptions::default()
         };
-        let opening = cx.open_window(options, |window, cx| {
+        let opening = cx.open_window(options, move |window, cx| {
             window.set_window_title("Recto");
             window.observe_window_appearance(|window, _| window.refresh()).detach();
+            let reader = cx.new(|cx| Reader::new(asks, settings, settings_path, cx));
             cx.new(|cx| {
-                let reader = Reader::new(asks, settings, settings_path, cx);
-                reader.focus(window, cx);
-                cx.on_app_quit(|reader: &mut Reader, _| {
-                    reader.finish();
+                let recto = Recto::new(reader, errands, enters, window, cx);
+                cx.on_app_quit(|recto: &mut Recto, cx| {
+                    recto.reader.read(cx).finish();
                     async {}
                 })
                 .detach();
                 cx.spawn_in(window, async move |this, cx| {
                     while let Ok(answer) = answers.recv().await {
-                        if this.update_in(cx, |reader: &mut Reader, window, cx| reader.hear(answer, window, cx)).is_err() {
+                        if this.update_in(cx, |recto: &mut Recto, window, cx| recto.hear(answer, window, cx)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Ok(news) = news.recv().await {
+                        if this.update_in(cx, |recto: &mut Recto, window, cx| recto.learn(news, window, cx)).is_err() {
                             break;
                         }
                     }
@@ -170,7 +200,7 @@ fn main() {
                 .detach();
                 #[cfg(feature = "drive")]
                 drive(window, cx);
-                reader
+                recto
             })
         });
         cx.on_window_closed(|cx, _| {

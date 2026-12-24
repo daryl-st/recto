@@ -53,7 +53,8 @@ pub struct Library {
 
 pub enum News {
     Library(Library),
-    Cover(i64, Option<Arc<RenderImage>>),
+    /// Of a book, this wide.
+    Cover(i64, u32, Option<Arc<RenderImage>>),
     /// What is going on, if it takes a while.
     Status(Option<String>),
     Problem(String),
@@ -164,7 +165,7 @@ impl Librarian {
         match errand {
             Errand::Cover { book, uri, width } => {
                 let cover = self.cover(book, Path::new(&uri), width);
-                return Ok(self.send(News::Cover(book, cover)));
+                return Ok(self.send(News::Cover(book, width, cover)));
             }
             Errand::Scan => self.scan()?,
             Errand::Refresh => {}

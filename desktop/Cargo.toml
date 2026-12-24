@@ -1,9 +1,17 @@
 [workspace]
 resolver = "3"
-members = ["typeset", "spike-gpui"]
+members = ["typeset", "app"]
 
 [profile.release]
 opt-level = 3
 lto = "thin"
 codegen-units = 4
 strip = "symbols"
+
+# For trying things out: nearly as fast as a release, and quick to build again.
+[profile.try]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+strip = "none"

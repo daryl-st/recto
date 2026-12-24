@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use hypher::Lang;
 use parley::FontData;
-use recto_core::Align;
+use recto_core::{Align, Style};
 
 #[derive(Debug)]
 pub struct Face {
@@ -21,15 +21,21 @@ pub struct Face {
 /// The smallest piece of text that stays whole.
 #[derive(Debug, Clone)]
 pub struct Atom {
-    pub bytes: Range<usize>,
     pub text: Box<str>,
+    /// Offset in the block and length, in UTF-16 code units.
+    pub unit: u32,
+    pub units: u32,
+    pub byte: usize,
     pub advance: f32,
     pub space: bool,
     /// Drawn as part of the atom before, as in "fi".
     pub joined: bool,
-    /// Glyph, offset and advance.
-    pub glyphs: Vec<(u32, f32, f32)>,
+    pub rtl: bool,
+    /// Glyph, offset to the right and up, and advance.
+    pub glyphs: Vec<(u32, f32, f32, f32)>,
     pub face: Arc<Face>,
+    pub style: Style,
+    pub link: Option<Arc<str>>,
 }
 
 pub struct Breaking {
@@ -46,6 +52,8 @@ pub struct Line {
     /// Leaves out the space the line ends in.
     pub end: usize,
     pub x: f32,
+    /// Of the text, once its spaces are stretched.
+    pub width: f32,
     /// Added to every space.
     pub extra: f32,
     pub hyphen: Option<Atom>,
@@ -64,20 +72,21 @@ struct Place {
 
 #[derive(Clone, Copy)]
 struct Best {
-    cost: f32,
+    cost: f64,
     from: usize,
 }
 
-const HYPHEN: f32 = 3000.0;
-const SECOND_HYPHEN: f32 = 8000.0;
+const HYPHEN: f64 = 3000.0;
+const SECOND_HYPHEN: f64 = 8000.0;
 /// Spaces may shrink by this much and like to grow by no more than that.
 const SHRINK: f32 = 0.22;
 const STRETCH: f32 = 0.5;
 
 impl Breaking {
-    pub fn lines(&self, text: &str, atoms: &[Atom], hyphen: Option<Atom>) -> Vec<Line> {
+    pub fn lines(&self, atoms: &[Atom], hyphen: Option<Atom>) -> Vec<Line> {
+        let hangs = self.justify && matches!(self.align, Align::Start);
         let dash = hyphen.as_ref().map_or(0.0, |h| h.advance);
-        let places = self.places(text, atoms, hyphen.is_some());
+        let places = self.places(atoms, hyphen.is_some());
         // Widths and spaces up to each atom, so that any line is a subtraction.
         let mut sums = Vec::with_capacity(atoms.len() + 1);
         let (mut width, mut spaces, mut space) = (0.0, 0u32, 0.0);
@@ -96,14 +105,14 @@ impl Breaking {
             let end = place.end.max(start);
             let (a, b) = (sums[start], sums[end]);
             let mut width = b.0 - a.0 + if from == 0 { self.indent } else { 0.0 };
-            if self.justify {
-                width -= hang(text, atoms, start, end, place.hyphen, dash).1;
+            if hangs {
+                width -= hang(atoms, start, end, place.hyphen, dash).1;
             }
             (width + if place.hyphen { dash } else { 0.0 }, b.1 - a.1, b.2 - a.2)
         };
 
         // places[0] is the start of the paragraph.
-        let mut best = vec![Best { cost: f32::INFINITY, from: 0 }; places.len()];
+        let mut best = vec![Best { cost: f64::INFINITY, from: 0 }; places.len()];
         best[0].cost = 0.0;
         let mut oldest = 0;
         for to in 1..places.len() {
@@ -117,7 +126,7 @@ impl Breaking {
                         // Longer lines only get worse. One that cannot be
                         // broken at all sticks out.
                         if best[to].cost.is_infinite() {
-                            best[to] = Best { cost: best[from].cost + 1e7, from };
+                            best[to] = Best { cost: best[from].cost + 1e12, from };
                         }
                         break;
                     }
@@ -130,7 +139,7 @@ impl Breaking {
                     } else {
                         left / (space * STRETCH).max(1.0)
                     };
-                    let mut cost = (10.0 + 100.0 * ratio.abs().min(20.0).powi(3)).powi(2);
+                    let mut cost = (10.0 + 100.0 * f64::from(ratio.abs().min(20.0)).powi(3)).powi(2);
                     if places[to].hyphen {
                         cost += HYPHEN + if places[from].hyphen { SECOND_HYPHEN } else { 0.0 };
                     }
@@ -163,17 +172,20 @@ impl Breaking {
                 let (width, spaces, _) = measure(from, to);
                 let left = self.width - width;
                 let indent = if from == 0 { self.indent } else { 0.0 };
-                let outside = if self.justify { hang(text, atoms, start, end, place.hyphen, dash).0 } else { 0.0 };
+                let outside = if hangs { hang(atoms, start, end, place.hyphen, dash).0 } else { 0.0 };
                 let full = self.justify && spaces > 0 && (!place.forced || left < 0.0);
                 let x = match self.align {
                     Align::Center => left / 2.0,
+                    Align::End if full => 0.0,
                     Align::End => left,
                     _ => 0.0,
                 };
                 Line {
                     first: start,
                     end,
-                    x: x + indent - outside,
+                    // Read from right to left, the indent is on the right.
+                    x: if matches!(self.align, Align::End) { x } else { x + indent - outside },
+                    width: if full { self.width } else { width } - indent,
                     extra: if full { left / spaces as f32 } else { 0.0 },
                     hyphen: place.hyphen.then(|| hyphen.clone()).flatten(),
                 }
@@ -181,16 +193,16 @@ impl Breaking {
             .collect()
     }
 
-    fn places(&self, text: &str, atoms: &[Atom], can_hyphenate: bool) -> Vec<Place> {
+    fn places(&self, atoms: &[Atom], can_hyphenate: bool) -> Vec<Place> {
         let mut places = vec![Place { end: 0, next: 0, hyphen: false, forced: true }];
         let mut word = 0;
         for (i, atom) in atoms.iter().enumerate() {
-            let piece = &text[atom.bytes.clone()];
+            let piece = &*atom.text;
             let newline = piece.contains(['\n', '\u{2028}']);
             let breaks = atom.space && !piece.contains(['\u{a0}', '\u{202f}']);
             if newline || breaks {
                 if can_hyphenate {
-                    self.hyphenate(text, atoms, word..i, &mut places);
+                    self.hyphenate(atoms, word..i, &mut places);
                 }
                 places.push(Place { end: i, next: i + 1, hyphen: false, forced: newline });
                 word = i + 1;
@@ -200,24 +212,27 @@ impl Breaking {
             {
                 places.push(Place { end: i + 1, next: i + 1, hyphen: false, forced: false });
                 word = i + 1;
+            } else if atoms.get(i + 1).is_some_and(|next| breaks_between(piece, &next.text)) {
+                places.push(Place { end: i + 1, next: i + 1, hyphen: false, forced: false });
+                word = i + 1;
             }
         }
         if can_hyphenate {
-            self.hyphenate(text, atoms, word..atoms.len(), &mut places);
+            self.hyphenate(atoms, word..atoms.len(), &mut places);
         }
         places.push(Place { end: atoms.len(), next: atoms.len(), hyphen: false, forced: true });
         places
     }
 
-    fn hyphenate(&self, text: &str, atoms: &[Atom], word: Range<usize>, places: &mut Vec<Place>) {
+    fn hyphenate(&self, atoms: &[Atom], word: Range<usize>, places: &mut Vec<Place>) {
         let Some(language) = self.hyphenate else { return };
         if word.len() < 5 {
             return;
         }
-        let bytes = atoms[word.start].bytes.start..atoms[word.end - 1].bytes.end;
-        let whole = &text[bytes.clone()];
+        let whole: String = atoms[word.clone()].iter().map(|atom| &*atom.text).collect();
+        let first = atoms[word.start].byte;
         let bare = whole.trim_start_matches(|c: char| !c.is_alphabetic());
-        let from = bytes.end - bare.len();
+        let from = first + whole.len() - bare.len();
         let bare = bare.trim_end_matches(|c: char| !c.is_alphabetic());
         // Names and words with signs inside stay whole.
         if bare.chars().count() < 6 || !bare.chars().all(char::is_alphabetic) || bare.starts_with(char::is_uppercase) {
@@ -230,30 +245,41 @@ impl Breaking {
             if at >= from + bare.len() {
                 break;
             }
-            while atom < word.end && atoms[atom].bytes.start < at {
+            while atom < word.end && atoms[atom].byte < at {
                 atom += 1;
             }
-            if atom < word.end && atoms[atom].bytes.start == at && !atoms[atom].joined {
+            if atom < word.end && atoms[atom].byte == at && !atoms[atom].joined {
                 places.push(Place { end: atom, next: atom, hyphen: true, forced: false });
             }
         }
     }
 }
 
+/// Chinese and Japanese may break between any two characters, except that no
+/// closing mark starts a line and no opening mark ends one.
+fn breaks_between(this: &str, next: &str) -> bool {
+    let wide = |c: char| matches!(c, '\u{2e80}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}' | '\u{20000}'..='\u{3ffff}');
+    let (Some(a), Some(b)) = (this.chars().next(), next.chars().next()) else { return false };
+    (wide(a) || wide(b))
+        && !next.starts_with(char::is_whitespace)
+        && !"「『（〔［｛〈《【([{“‘".contains(a)
+        && !"、。，．・：；？！」』）〕］｝〉》】ーぁぃぅぇぉっゃゅょァィゥェォッャュョ々…,.:;?!)]}”’".contains(b)
+}
+
 /// How far the marks at both ends of a line hang into the margins. Edges look
 /// straighter when small marks sit a little outside.
-fn hang(text: &str, atoms: &[Atom], start: usize, end: usize, hyphen: bool, dash: f32) -> (f32, f32) {
+fn hang(atoms: &[Atom], start: usize, end: usize, hyphen: bool, dash: f32) -> (f32, f32) {
     if start >= end {
         return (0.0, 0.0);
     }
-    let left = match &text[atoms[start].bytes.clone()] {
+    let left = match &*atoms[start].text {
         "\u{201c}" | "\"" | "\u{2018}" | "'" => atoms[start].advance * 0.5,
         _ => 0.0,
     };
     let right = if hyphen {
         dash * 0.6
     } else {
-        let share = match &text[atoms[end - 1].bytes.clone()] {
+        let share = match &*atoms[end - 1].text {
             "." | "," | "-" => 0.6,
             "\u{201d}" | "\"" | "\u{2019}" | "'" => 0.5,
             ":" | ";" => 0.3,

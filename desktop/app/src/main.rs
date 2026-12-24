@@ -1,0 +1,145 @@
+//! Recto for the desktop.
+
+mod desk;
+mod draw;
+mod motion;
+mod reader;
+mod settings;
+mod theme;
+mod worker;
+
+use std::path::PathBuf;
+
+use gpui::{App, WindowBounds, WindowOptions, prelude::*, px, size};
+use reader::Reader;
+use settings::Settings;
+
+static FONTS: [&[u8]; 8] = [
+    include_bytes!("../fonts/literata.ttf"),
+    include_bytes!("../fonts/literata-bold.ttf"),
+    include_bytes!("../fonts/literata-italic.ttf"),
+    include_bytes!("../fonts/literata-italic-bold.ttf"),
+    include_bytes!("../fonts/atkinson.ttf"),
+    include_bytes!("../fonts/atkinson-bold.ttf"),
+    include_bytes!("../fonts/atkinson-italic.ttf"),
+    include_bytes!("../fonts/atkinson-italic-bold.ttf"),
+];
+
+/// Tells how long it took until a page was on the screen, if `RECTO_PERF` is set.
+fn report_start() {
+    if std::env::var_os("RECTO_PERF").is_none() {
+        return;
+    }
+    let read = |path| std::fs::read_to_string(path).unwrap_or_default();
+    let stat = read("/proc/self/stat");
+    let ticks: Option<f64> = stat.rsplit(')').next().and_then(|s| s.split_whitespace().nth(19)).and_then(|v| v.parse().ok());
+    let uptime: Option<f64> = read("/proc/uptime").split_whitespace().next().and_then(|v| v.parse().ok());
+    if let (Some(ticks), Some(uptime)) = (ticks, uptime) {
+        eprintln!("first page: {:.0} ms after start", (uptime - ticks / 100.0) * 1e3);
+    }
+}
+
+/// Plays steps such as `right c click:300:200 wait`, a third of a second apart.
+#[cfg(feature = "drive")]
+fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Reader>) {
+    let steps = std::env::var("RECTO_DRIVE").unwrap_or_default();
+    cx.spawn_in(window, async move |this, cx| {
+        for step in steps.split_whitespace().map(str::to_owned) {
+            cx.background_executor().timer(std::time::Duration::from_millis(330)).await;
+            let done = this.update_in(cx, move |reader, window, cx| {
+                let number = |text: &str| px(text.parse().unwrap_or(0.0));
+                let parts: Vec<&str> = step.split(':').collect();
+                // Later, as the reader itself is busy with this step.
+                match parts[..] {
+                    ["wait"] => {}
+                    ["open", path] => reader.open(path.into()),
+                    ["click", x, y] => {
+                        let position = gpui::point(number(x), number(y));
+                        window.defer(cx, move |window, cx| {
+                            let down = gpui::MouseDownEvent { position, click_count: 1, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseDown(down), cx);
+                            let up = gpui::MouseUpEvent { position, click_count: 1, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseUp(up), cx);
+                        });
+                    }
+                    ["move", x, y] => {
+                        let position = gpui::point(number(x), number(y));
+                        window.defer(cx, move |window, cx| {
+                            let event = gpui::MouseMoveEvent { position, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::MouseMove(event), cx);
+                        });
+                    }
+                    _ => {
+                        if let Ok(key) = gpui::Keystroke::parse(step.clone().leak()) {
+                            window.defer(cx, move |window, cx| _ = window.dispatch_keystroke(key, cx));
+                        }
+                    }
+                }
+            });
+            if done.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
+fn main() {
+    let folder = settings::data_folder();
+    let library = folder.join("library.db");
+    let path = std::env::args_os().nth(1).map(PathBuf::from).or_else(|| worker::last_read(&library));
+    let settings_path = folder.join("settings.json");
+    let settings = Settings::load(&settings_path);
+    let (asks, answers) = worker::start(library, &FONTS);
+    if let Some(path) = path {
+        // Read while the window opens, so that both are ready together.
+        _ = asks.send(worker::Ask::Open(path));
+    }
+    gpui_platform::application().run(move |cx: &mut App| {
+        cx.text_system().add_fonts(FONTS.iter().map(|font| (*font).into()).collect()).expect("the bundled fonts are sound");
+        let options = WindowOptions {
+            app_id: Some("com.ryuk.recto".into()),
+            window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::centered(None, size(px(1180.0), px(820.0)), cx))),
+            window_min_size: Some(size(px(320.0), px(280.0))),
+            ..WindowOptions::default()
+        };
+        let opening = cx.open_window(options, |window, cx| {
+            window.set_window_title("Recto");
+            window.observe_window_appearance(|window, _| window.refresh()).detach();
+            cx.new(|cx| {
+                let reader = Reader::new(asks, settings, settings_path, cx);
+                reader.focus(window, cx);
+                cx.on_app_quit(|reader: &mut Reader, _| {
+                    reader.finish();
+                    async {}
+                })
+                .detach();
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Ok(answer) = answers.recv().await {
+                        if this.update_in(cx, |reader: &mut Reader, window, cx| reader.hear(answer, window, cx)).is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                #[cfg(feature = "drive")]
+                drive(window, cx);
+                reader
+            })
+        });
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.spawn(async move |cx| match opening.await {
+            Ok(_) => _ = cx.update(|cx| cx.activate(true)),
+            Err(error) => {
+                eprintln!("recto: no window: {error:#}");
+                _ = cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
+    });
+}

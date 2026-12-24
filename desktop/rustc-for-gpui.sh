@@ -1,9 +1,7 @@
 #!/bin/sh
-# Experiment only: GPUI 0.3 needs Rust 1.100. This lets 1.99 build it, by
-# turning on the missing library features for its crates alone.
-# Goes away with `rustup update`.
+# Only for building with Rust 1.99, before 1.100 is installed: turns on the
+# two library features GPUI 0.3 needs, for its own crates alone.
 case " $* " in
-  *" --crate-name gpui "*) RUSTC_BOOTSTRAP=1 exec "$@" -Zcrate-attr='feature(drop_guard)' ;;
-  *" --crate-name gpui_platform_linux "*) RUSTC_BOOTSTRAP=1 exec "$@" -Zcrate-attr='feature(trim_prefix_suffix)' ;;
+  *" --crate-name gpui"*) RUSTC_BOOTSTRAP=1 exec "$@" -Zcrate-attr='feature(drop_guard, trim_prefix_suffix)' ;;
 esac
 exec "$@"

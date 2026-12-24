@@ -1,0 +1,25 @@
+[package]
+name = "recto-desktop"
+description = "Recto for Linux and Windows"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "recto"
+path = "src/main.rs"
+
+[features]
+# Plays the keys and clicks in RECTO_DRIVE, for trying the app from a script.
+drive = []
+
+[dependencies]
+async-channel = "2.5"
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false }
+recto-core = { path = "../../core" }
+recto-typeset = { path = "../typeset" }
+serde_json = "1"
+skrifa = "0.50"

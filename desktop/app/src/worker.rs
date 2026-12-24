@@ -1,0 +1,301 @@
+//! Everything slow happens here, on a thread of its own: opening books,
+//! laying out chapters, reading pictures and saving the place.
+
+use std::collections::{HashMap, VecDeque};
+use std::fs::File;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui::RenderImage;
+use image::{Frame, ImageReader, Limits};
+use recto_core::{Book, Chapter, Identity, NORMALIZER_VERSION, Position, Store, TocEntry, fingerprint};
+use recto_typeset::{Format, Page, Typesetter};
+
+/// A picture larger than this is not worth the memory.
+const LARGEST: u32 = 12_000;
+/// Parsed chapters kept at hand.
+const KEPT: usize = 6;
+
+/// A place in the book, as chapter and offset.
+pub type Place = (usize, u32);
+
+pub enum Ask {
+    Open(PathBuf),
+    /// Lay out these chapters, most wanted first. Replaces what was wanted before.
+    Want(Format, Vec<usize>),
+    /// Shown this wide, in pixels of the screen.
+    Picture(Arc<str>, u32),
+    Follow { link: Arc<str>, label: String, format: Format },
+    /// Where a named place in a chapter is.
+    Anchor(usize, String),
+    Save(Place, f32),
+    /// Answers once everything before it is done.
+    Finish(Sender<()>),
+}
+
+pub enum Answer {
+    Opened(Opened),
+    /// The book that was asked for cannot be shown. The other one stays.
+    Failed(String),
+    Laid(Arc<Laid>),
+    Picture(Arc<str>, Option<Arc<RenderImage>>),
+    /// A link leads here.
+    Leads(Place),
+    /// A link leads to a footnote, which is set as one page.
+    Note(Page, Place),
+}
+
+pub struct Opened {
+    pub title: String,
+    pub author: String,
+    pub language: String,
+    pub toc: Vec<TocEntry>,
+    pub weights: Vec<u64>,
+    pub place: Place,
+}
+
+/// A chapter, ready to be drawn.
+pub struct Laid {
+    pub chapter: usize,
+    pub format: Format,
+    pub pages: Vec<Page>,
+    pub length: u32,
+}
+
+struct Open {
+    id: i64,
+    book: Book,
+    chapters: VecDeque<(usize, Arc<Chapter>)>,
+    sizes: HashMap<String, Option<(f32, f32)>>,
+}
+
+impl Open {
+    fn chapter(&mut self, index: usize) -> Option<Arc<Chapter>> {
+        if let Some(at) = self.chapters.iter().position(|(i, _)| *i == index) {
+            let known = self.chapters.remove(at)?;
+            self.chapters.push_front(known);
+        } else {
+            self.chapters.push_front((index, Arc::new(self.book.chapter(index).ok()?)));
+            self.chapters.truncate(KEPT);
+        }
+        self.chapters.front().map(|(_, chapter)| chapter.clone())
+    }
+
+    fn size(&mut self, path: &str) -> Option<(f32, f32)> {
+        if let Some(known) = self.sizes.get(path) {
+            return *known;
+        }
+        let size = self.book.resource(path).ok().and_then(|data| {
+            let (width, height) = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()?;
+            Some((width as f32, height as f32)).filter(|_| width <= LARGEST && height <= LARGEST)
+        });
+        self.sizes.insert(path.to_owned(), size);
+        size
+    }
+
+    fn picture(&mut self, path: &str, width: u32) -> Option<Arc<RenderImage>> {
+        let data = self.book.resource(path).ok()?;
+        let mut reader = ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(LARGEST);
+        limits.max_image_height = Some(LARGEST);
+        limits.max_alloc = Some(512 << 20);
+        reader.limits(limits);
+        let mut picture = reader.decode().ok()?;
+        if picture.width() > width.max(1) {
+            picture = picture.thumbnail(width.max(1), u32::MAX);
+        }
+        let mut pixels = picture.into_rgba8();
+        // GPUI wants blue first.
+        pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
+        Some(Arc::new(RenderImage::new(vec![Frame::new(pixels)])))
+    }
+}
+
+struct Worker {
+    typesetter: Typesetter,
+    store: Option<Store>,
+    open: Option<Open>,
+    want: Option<(Format, VecDeque<usize>)>,
+    answers: async_channel::Sender<Answer>,
+}
+
+/// Starts the worker. It ends when the sender is dropped.
+pub fn start(library: PathBuf, fonts: &'static [&'static [u8]]) -> (Sender<Ask>, async_channel::Receiver<Answer>) {
+    let (asks, inbox) = channel();
+    let (answers, outbox) = async_channel::unbounded();
+    let work = move || {
+        let store = Store::open(&library.to_string_lossy());
+        if let Err(error) = &store {
+            eprintln!("recto: places cannot be saved: {error}");
+        }
+        let mut worker =
+            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, answers };
+        worker.run(&inbox);
+    };
+    std::thread::Builder::new().name("worker".into()).spawn(work).expect("cannot start a thread");
+    (asks, outbox)
+}
+
+/// The book that was read last, if its file is still there.
+pub fn last_read(library: &Path) -> Option<PathBuf> {
+    let books = Store::open(&library.to_string_lossy()).ok()?.books().ok()?;
+    let last = books.into_iter().filter(|b| b.opened_at > 0 && !b.uri.is_empty()).max_by_key(|b| b.opened_at)?;
+    Some(PathBuf::from(last.uri)).filter(|path| path.is_file())
+}
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The start of the text at an offset, to find the place again if books are
+/// ever read differently. As long as on the phone.
+fn quote(chapter: &Chapter, offset: u32) -> String {
+    let units: Vec<u16> = chapter.text().encode_utf16().skip(offset as usize).take(40).collect();
+    String::from_utf16_lossy(&units).trim_end_matches('\u{fffd}').to_owned()
+}
+
+impl Worker {
+    fn run(&mut self, inbox: &Receiver<Ask>) {
+        loop {
+            // Whatever was asked comes before chapters that might be needed.
+            let ask = if self.want.is_some() {
+                match inbox.try_recv() {
+                    Ok(ask) => Some(ask),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                    Err(_) => return,
+                }
+            } else {
+                match inbox.recv() {
+                    Ok(ask) => Some(ask),
+                    Err(_) => return,
+                }
+            };
+            let alive = match ask {
+                Some(ask) => self.answer(ask),
+                None => self.lay_out_next(),
+            };
+            if !alive {
+                return;
+            }
+        }
+    }
+
+    fn send(&self, answer: Answer) -> bool {
+        self.answers.send_blocking(answer).is_ok()
+    }
+
+    fn answer(&mut self, ask: Ask) -> bool {
+        match ask {
+            Ask::Open(path) => {
+                let answer = match self.open(&path) {
+                    Ok(opened) => Answer::Opened(opened),
+                    Err(error) => Answer::Failed(error),
+                };
+                self.send(answer)
+            }
+            Ask::Want(format, chapters) => {
+                self.want = Some((format, chapters.into()));
+                true
+            }
+            Ask::Picture(path, width) => {
+                let picture = self.open.as_mut().and_then(|open| open.picture(&path, width));
+                self.send(Answer::Picture(path, picture))
+            }
+            Ask::Follow { link, label, format } => self.follow(&link, &label, &format),
+            Ask::Anchor(chapter, name) => {
+                let laid = self.open.as_mut().and_then(|open| open.chapter(chapter));
+                let offset = laid.and_then(|c| c.anchors.iter().find(|a| a.id == name).map(|a| a.offset));
+                self.send(Answer::Leads((chapter, offset.unwrap_or(0))))
+            }
+            Ask::Save(place, progress) => {
+                self.save(place, progress);
+                true
+            }
+            Ask::Finish(done) => {
+                _ = done.send(());
+                true
+            }
+        }
+    }
+
+    fn open(&mut self, path: &Path) -> Result<Opened, String> {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let say = |error: &dyn std::fmt::Display| format!("“{name}” cannot be opened: {error}");
+        let mut file = File::open(path).map_err(|e| say(&e))?;
+        let print = fingerprint(&mut file).map_err(|e| say(&e))?;
+        let mut book = Book::open(file, &name).map_err(|e| say(&e))?;
+        if book.pages().is_some() {
+            return Err(format!("“{name}” has fixed pages. PDF files and comics come later."));
+        }
+        let identity = Identity::new(&print, book.format(), book.metadata());
+        let address = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        let record = |store: &mut Store| store.record_open(&identity, &address.to_string_lossy(), now()).ok();
+        let (id, position) = self.store.as_mut().and_then(record).unwrap_or_default();
+        let count = book.chapter_count();
+        let mut open = Open { id, book, chapters: VecDeque::new(), sizes: HashMap::new() };
+        let chapter = (position.chapter as usize).min(count.saturating_sub(1));
+        let mut place = (chapter, position.offset);
+        if position.normalizer != NORMALIZER_VERSION
+            && !position.quote.is_empty()
+            && let Some(chapter) = open.chapter(chapter)
+        {
+            place.1 = chapter.relocate(position.offset, &position.quote);
+        }
+        let metadata = open.book.metadata();
+        let opened = Opened {
+            title: metadata.title.clone(),
+            author: metadata.authors.join(", "),
+            language: metadata.language.clone().unwrap_or_else(|| "en".into()),
+            toc: open.book.toc().to_vec(),
+            weights: open.book.chapter_weights(),
+            place,
+        };
+        self.open = Some(open);
+        self.want = None;
+        Ok(opened)
+    }
+
+    fn lay_out_next(&mut self) -> bool {
+        let Some((format, chapters)) = &mut self.want else { return true };
+        let Some(index) = chapters.pop_front() else {
+            self.want = None;
+            return true;
+        };
+        let format = format.clone();
+        let Some(open) = &mut self.open else { return true };
+        // A damaged chapter is an empty page, so that reading can go on.
+        let chapter = open.chapter(index).unwrap_or_default();
+        let pages = self.typesetter.pages(&chapter, &format, |path| open.size(path));
+        self.send(Answer::Laid(Arc::new(Laid { chapter: index, format, pages, length: chapter.length })))
+    }
+
+    fn follow(&mut self, link: &str, label: &str, format: &Format) -> bool {
+        let Some(open) = &mut self.open else { return true };
+        let Some((index, anchor)) = open.book.resolve_link(link) else { return true };
+        let target = open.chapter(index);
+        let offset = |chapter: &Chapter| {
+            let anchor = anchor.as_ref()?;
+            chapter.anchors.iter().find(|a| a.id == *anchor).map(|a| a.offset)
+        };
+        let place = (index, target.as_deref().and_then(offset).unwrap_or(0));
+        if let Some((_, note)) = open.book.note(link, label)
+            && let Some(page) = self.typesetter.pages(&note, format, |_| None).into_iter().next()
+        {
+            return self.send(Answer::Note(page, place));
+        }
+        self.send(Answer::Leads(place))
+    }
+
+    fn save(&mut self, place: Place, progress: f32) {
+        let (Some(store), Some(open)) = (&self.store, &mut self.open) else { return };
+        let quote = open.chapter(place.0).map(|chapter| quote(&chapter, place.1)).unwrap_or_default();
+        let position = Position { chapter: place.0 as u32, offset: place.1, quote, normalizer: NORMALIZER_VERSION };
+        if let Err(error) = store.save_position(open.id, &position, progress, now()) {
+            eprintln!("recto: the place could not be saved: {error}");
+        }
+    }
+}

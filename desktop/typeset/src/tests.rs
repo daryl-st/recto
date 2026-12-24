@@ -1,0 +1,192 @@
+use super::*;
+use recto_core::Span;
+
+static FONTS: [&[u8]; 4] = [
+    include_bytes!("../../app/fonts/literata.ttf"),
+    include_bytes!("../../app/fonts/literata-bold.ttf"),
+    include_bytes!("../../app/fonts/literata-italic.ttf"),
+    include_bytes!("../../app/fonts/literata-italic-bold.ttf"),
+];
+
+const TEXT: &str = "Alice was beginning to get very tired of sitting by her sister on the bank, and of having nothing to do: \
+    once or twice she had peeped into the book her sister was reading, but it had no pictures or conversations in it, \
+    “and what is the use of a book,” thought Alice “without pictures or conversations?”";
+
+fn format() -> Format {
+    Format { width: 400.0, height: 600.0, size: 18.0, line: 1.5, justify: true, book_style: true, family: "Literata".into(), language: "en".into() }
+}
+
+/// Makes a chapter, giving every block its place in the text.
+fn chapter(blocks: Vec<Block>) -> Chapter {
+    let mut chapter = Chapter { blocks, ..Chapter::default() };
+    let mut at = 0;
+    for block in &mut chapter.blocks {
+        block.start = at;
+        at += block.text.encode_utf16().count() as u32 + 1;
+    }
+    chapter.length = at.saturating_sub(1);
+    chapter
+}
+
+fn heading(text: &str) -> Block {
+    Block { kind: BlockKind::Heading { level: 2 }, ..paragraph(text) }
+}
+
+fn image() -> Block {
+    Block { kind: BlockKind::Image { path: "a.png".into(), alt: String::new() }, ..paragraph("\u{fffc}") }
+}
+
+fn set(blocks: Vec<Block>, format: &Format) -> (Vec<Page>, Chapter) {
+    let chapter = chapter(blocks);
+    let pages = Typesetter::new(FONTS).pages(&chapter, format, |_| Some((300.0, 500.0)));
+    assert_eq!(pages[0].start, 0);
+    assert_eq!(pages.last().unwrap().end, chapter.length + 1);
+    assert!(pages.windows(2).all(|p| p[0].end == p[1].start && p[0].start < p[0].end), "pages do not join");
+    (pages, chapter)
+}
+
+fn lines(page: &Page) -> Vec<&[Run]> {
+    page.runs.chunk_by(|a, b| a.baseline == b.baseline).collect()
+}
+
+fn says(run: &Run, chapter: &Chapter) -> String {
+    let text: Vec<u16> = chapter.text().encode_utf16().collect();
+    String::from_utf16_lossy(&text[run.start as usize..run.end as usize])
+}
+
+#[test]
+fn justified_lines_end_together() {
+    let (pages, _) = set(vec![paragraph(TEXT)], &format());
+    let lines = lines(&pages[0]);
+    assert!(lines.len() > 5);
+    for line in &lines[..lines.len() - 1] {
+        let last = line.last().unwrap();
+        // Small marks may hang a little outside.
+        assert!((-1.0..7.0).contains(&(last.x + last.width - 400.0)), "{}", last.x + last.width);
+    }
+}
+
+#[test]
+fn runs_know_their_text() {
+    let (pages, chapter) = set(vec![paragraph("One two."), paragraph("Naïve 𝒳 café, done.")], &format());
+    let words: Vec<String> = pages[0].runs.iter().map(|run| says(run, &chapter)).collect();
+    assert!(words.starts_with(&["One".into(), "two.".into(), "Naïve".into()]), "{words:?}");
+    assert_eq!(words.concat(), "Onetwo.Naïve𝒳café,done.");
+}
+
+#[test]
+fn every_character_is_on_a_page() {
+    let blocks: Vec<Block> = (0..40).map(|_| paragraph(TEXT)).collect();
+    let (pages, chapter) = set(blocks, &format());
+    assert!(pages.len() > 5);
+    let shown: String = pages.iter().flat_map(|p| &p.runs).map(|run| says(run, &chapter)).collect();
+    let expected: String = chapter.text().chars().filter(|c| !c.is_whitespace()).collect();
+    assert_eq!(shown, expected);
+    for page in &pages {
+        assert!(page.runs.iter().all(|run| run.start >= page.start && run.end <= page.end && run.baseline <= 600.0));
+    }
+}
+
+#[test]
+fn a_heading_stays_with_its_text() {
+    // Whatever comes before it, a heading is never the last thing on a page.
+    for before in 1..14 {
+        let mut blocks: Vec<Block> = (0..before).map(|_| paragraph("A short line.")).collect();
+        blocks.extend([heading("A Chapter"), paragraph(TEXT), paragraph(TEXT), paragraph(TEXT)]);
+        let (pages, chapter) = set(blocks, &format());
+        let at = chapter.blocks[before].start;
+        let page = pages.iter().find(|p| p.runs.iter().any(|run| run.start == at)).unwrap();
+        assert!(page.runs.iter().any(|run| run.start >= chapter.blocks[before + 1].start), "stranded after {before}");
+    }
+}
+
+#[test]
+fn lines_keep_to_the_grid() {
+    let (pages, _) = set(vec![heading("A Chapter"), paragraph(TEXT), heading("Another"), paragraph(TEXT)], &format());
+    let body: Vec<f32> = pages[0].runs.iter().filter(|run| run.size == 18.0 && !run.bold).map(|run| run.baseline).collect();
+    let first = body[0].rem_euclid(27.0);
+    assert!(body.iter().all(|y| (y.rem_euclid(27.0) - first).abs() < 0.01), "{body:?}");
+}
+
+#[test]
+fn styles_and_links() {
+    let mut block = paragraph("plain bold italic link note1 end");
+    let span = |start, end, style, link: Option<&str>| Span { start, end, style, link: link.map(Into::into) };
+    block.spans = vec![
+        span(6, 10, Style::BOLD, None),
+        span(11, 17, Style::ITALIC, None),
+        span(18, 22, Style::UNDERLINE, Some("a.html#x")),
+        span(27, 28, Style::SUPERSCRIPT, None),
+    ];
+    let (pages, chapter) = set(vec![block], &format());
+    let find = |word: &str| pages[0].runs.iter().find(|run| says(run, &chapter) == word).unwrap_or_else(|| panic!("no {word}"));
+    assert!(find("bold").bold && !find("plain").bold);
+    assert!(find("italic").italic && find("italic").own);
+    assert!(find("bold").font != find("plain").font);
+    assert_eq!(find("link").link.as_deref(), Some("a.html#x"));
+    assert!(find("link").underline);
+    assert!(find("1").baseline < find("note").baseline && find("1").size < find("note").size);
+}
+
+#[test]
+fn lists_have_markers_beside_the_text() {
+    let item = |text: &str| Block { kind: BlockKind::ListItem { depth: 0, marker: Some("12.".into()) }, ..paragraph(text) };
+    let (pages, _) = set(vec![item(TEXT), item("Second")], &format());
+    let markers: Vec<&Run> = pages[0].runs.iter().filter(|run| run.marker).collect();
+    assert_eq!(markers.len(), 2);
+    let edge = pages[0].runs.iter().filter(|run| !run.marker).map(|run| run.x).fold(f32::INFINITY, f32::min);
+    assert!(markers.iter().all(|m| m.x >= -0.5 && m.x + m.width < edge), "{:?} {edge}", markers[0].x);
+}
+
+#[test]
+fn pictures_fit_and_do_not_overlap() {
+    let (pages, _) = set(vec![paragraph(TEXT), image(), paragraph(TEXT), image()], &format());
+    assert_eq!(pages.iter().map(|p| p.pictures.len()).sum::<usize>(), 2);
+    for page in &pages {
+        for picture in &page.pictures {
+            assert!(picture.x >= 0.0 && picture.y >= 0.0 && picture.y + picture.height <= 600.0);
+            assert!(page.runs.iter().all(|run| run.baseline <= picture.y + 1.0 || run.baseline - run.size > picture.y + picture.height - 6.0));
+        }
+    }
+    // A picture that cannot be read leaves no hole, and no endless loop.
+    let chapter = chapter(vec![image()]);
+    assert_eq!(Typesetter::new(FONTS).pages(&chapter, &format(), |_| None).len(), 1);
+}
+
+#[test]
+fn right_to_left() {
+    let text = "אבא הלך לבית הספר עם Alice Smith בבוקר ואז חזר הביתה לאכול ארוחת צהריים טובה מאוד עם כל המשפחה";
+    let (pages, chapter) = set(vec![paragraph(text)], &format());
+    let lines = lines(&pages[0]);
+    assert!(lines.len() > 1);
+    let first = lines[0].iter().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert_eq!(says(first, &chapter), "אבא");
+    assert!((first.x + first.width - 400.0).abs() < 1.5, "{}", first.x + first.width);
+    let x = |word: &str| pages[0].runs.iter().find(|run| says(run, &chapter) == word).unwrap().x;
+    assert!(x("Alice") < x("Smith"));
+}
+
+#[test]
+fn chinese_breaks_without_spaces() {
+    let text = "我能吞下玻璃而不伤身体。".repeat(12);
+    let (pages, chapter) = set(vec![paragraph(&text)], &format());
+    let lines = lines(&pages[0]);
+    assert!(lines.len() > 3);
+    for line in lines {
+        let end = line.last().unwrap();
+        assert!(end.x + end.width <= 410.0);
+        assert!(!says(&line[0], &chapter).starts_with('。'));
+    }
+}
+
+#[test]
+fn strange_sizes_never_panic() {
+    let all = || vec![heading("Heading"), paragraph(TEXT), image(), Block { kind: BlockKind::Separator, ..paragraph("\u{fffc}") }, paragraph("a\n\nb"), paragraph("\u{ad}\u{200b} ")];
+    for (width, height, size) in [(1.0, 1.0, 40.0), (30.0, 10.0, 18.0), (2000.0, 20.0, 12.0), (100.0, 5000.0, 72.0)] {
+        for justify in [true, false] {
+            set(all(), &Format { width, height, size, justify, ..format() });
+        }
+    }
+    set(Vec::new(), &format());
+    set(vec![paragraph(&"wordwithoutanyend".repeat(400))], &format());
+}

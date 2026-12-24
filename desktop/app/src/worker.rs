@@ -10,10 +10,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::RenderImage;
-use crate::librarian::Errand;
 use image::{Frame, ImageReader, Limits, RgbaImage};
-use recto_core::{Annotation, Book, Chapter, Identity, NORMALIZER_VERSION, Position, Store, TocEntry, fingerprint};
+use recto_core::{Annotation, Book, Chapter, Identity, NORMALIZER_VERSION, PageContent, Position, Store, TocEntry, fingerprint};
 use recto_typeset::{Format, Page, Typesetter};
+
+use crate::librarian::Errand;
+use crate::tiles::{self, Drawing, Drawn, Kept, Print, Tile};
 
 /// A picture larger than this is not worth the memory.
 const LARGEST: u32 = 12_000;
@@ -24,11 +26,14 @@ const KEPT: usize = 6;
 pub type Place = (usize, u32);
 
 pub enum Ask {
-    Open(PathBuf),
+    /// A book, and the password of a locked one if it was typed.
+    Open(PathBuf, Option<String>),
     /// Lay out these chapters, most wanted first. Replaces what was wanted before.
     Want(Format, Vec<usize>),
     /// A picture, how wide it is shown, and the paper it is shown on.
     Picture(Arc<str>, u32, u32),
+    /// Parts of fixed pages, most wanted first. Replaces what was wanted before.
+    Tiles(Vec<Tile>, Option<Print>),
     Follow { link: Arc<str>, label: String, format: Format },
     /// Where a named place in a chapter is.
     Anchor(usize, String),
@@ -50,7 +55,11 @@ pub enum Answer {
     Opened(Opened),
     /// The book that was asked for cannot be shown. The other one stays.
     Failed(String),
+    /// It needs a password, or another one than was typed.
+    Locked { path: PathBuf, wrong: bool },
     Laid(Arc<Laid>),
+    /// Nothing if that part cannot be drawn.
+    Tile(Tile, Option<Print>, Option<Arc<RenderImage>>),
     Picture(Arc<str>, u32, Option<Arc<RenderImage>>),
     /// A link leads here.
     Leads(Place),
@@ -71,6 +80,14 @@ pub struct Opened {
     pub place: Place,
     pub path: PathBuf,
     pub marks: Vec<Annotation>,
+    pub fixed: Option<Fixed>,
+}
+
+/// A book whose pages are what they are: a PDF or a comic. Each is a chapter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fixed {
+    pub is_comic: bool,
+    pub right_to_left: bool,
 }
 
 /// A chapter, ready to be drawn.
@@ -83,6 +100,26 @@ pub struct Laid {
     pub text: Vec<u16>,
     /// Named places, for telling which section is being read.
     pub anchors: HashMap<String, u32>,
+    /// Of a fixed page; nothing for others.
+    pub size: (f32, f32),
+    /// Left, top, right and bottom of the links on a fixed page.
+    pub links: Vec<([f32; 4], Arc<str>)>,
+}
+
+impl Laid {
+    /// A fixed page at another size.
+    pub fn scaled(&self, by: f32) -> Self {
+        Self {
+            chapter: self.chapter,
+            format: self.format.clone(),
+            pages: self.pages.iter().map(|page| page.scaled(by)).collect(),
+            length: self.length,
+            text: self.text.clone(),
+            anchors: HashMap::new(),
+            size: (self.size.0 * by, self.size.1 * by),
+            links: self.links.iter().map(|(area, target)| (area.map(|part| part * by), target.clone())).collect(),
+        }
+    }
 }
 
 struct Open {
@@ -90,6 +127,8 @@ struct Open {
     book: Book,
     chapters: VecDeque<(usize, Arc<Chapter>)>,
     sizes: HashMap<String, Option<(f32, f32)>>,
+    fixed: Option<Fixed>,
+    kept: Kept,
 }
 
 impl Open {
@@ -102,6 +141,23 @@ impl Open {
             self.chapters.truncate(KEPT);
         }
         self.chapters.front().map(|(_, chapter)| chapter.clone())
+    }
+
+    /// A fixed page with its letters and links, in the page's own units.
+    fn leaf(&mut self, index: usize, format: Format) -> Laid {
+        let text: Vec<u16> = self.chapter(index).map(|chapter| chapter.text().encode_utf16().collect()).unwrap_or_default();
+        let pages = self.book.pages();
+        // A damaged page still has its place in the book.
+        let (mut size, mut boxes, mut links) = ((600.0, 800.0), Vec::new(), Vec::new());
+        if let Some(pages) = pages
+            && let Ok(found) = pages.size(index)
+        {
+            size = (found.width, found.height);
+            boxes = pages.text(index).unwrap_or_default().boxes;
+            links = pages.links(index).unwrap_or_default().into_iter().map(|link| (link.area, link.target.into())).collect();
+        }
+        let page = Page::traced(&text, &boxes, size.1);
+        Laid { chapter: index, format, pages: vec![page], length: text.len() as u32, text, anchors: HashMap::new(), size, links }
     }
 
     fn size(&mut self, path: &str) -> Option<(f32, f32)> {
@@ -173,11 +229,28 @@ fn print_on(pixels: &mut RgbaImage, paper: u32) {
     }
 }
 
+/// Opens a book, with the password that was typed or the one that is known.
+pub fn open_book(file: File, path: &Path, typed: Option<&str>, known: impl FnOnce() -> Option<String>) -> recto_core::Result<Book> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if let Some(typed) = typed {
+        return Book::open_with_password(file, &name, Some(typed));
+    }
+    match Book::open(file, &name) {
+        Err(recto_core::Error::Password) => {
+            let known = known().ok_or(recto_core::Error::Password)?;
+            Book::open_with_password(File::open(path)?, &name, Some(&known))
+        }
+        result => result,
+    }
+}
+
 struct Worker {
     typesetter: Typesetter,
     store: Option<Store>,
     open: Option<Open>,
     want: Option<(Format, VecDeque<usize>)>,
+    tiles: (VecDeque<Tile>, Option<Print>),
+    drawing: Drawing,
     /// Marks may have to move because the file changed. That can wait until
     /// the page is there.
     unchecked: bool,
@@ -186,7 +259,7 @@ struct Worker {
 }
 
 /// Starts the worker. It ends when the sender is dropped.
-pub fn start(library: PathBuf, fonts: &'static [&'static [u8]], librarian: Sender<Errand>) -> (Sender<Ask>, async_channel::Receiver<Answer>) {
+pub fn start(library: PathBuf, fonts: &'static [&'static [u8]], librarian: Sender<Errand>, drawing: Drawing) -> (Sender<Ask>, async_channel::Receiver<Answer>) {
     let (asks, inbox) = channel();
     let (answers, outbox) = async_channel::unbounded();
     let work = move || {
@@ -195,22 +268,17 @@ pub fn start(library: PathBuf, fonts: &'static [&'static [u8]], librarian: Sende
             eprintln!("recto: places cannot be saved: {error}");
         }
         let mut worker =
-            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, unchecked: false, answers, librarian };
+            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, tiles: Default::default(), drawing, unchecked: false, answers, librarian };
         worker.run(&inbox);
     };
     std::thread::Builder::new().name("worker".into()).spawn(work).expect("cannot start a thread");
     (asks, outbox)
 }
 
-/// Whether a format has flowing text. The others come later.
-pub fn flows(format: &str) -> bool {
-    !matches!(format, "PDF" | "CBZ" | "CBR")
-}
-
 /// The book that was read last, if its file is still there.
 pub fn last_read(library: &Path) -> Option<PathBuf> {
     let books = Store::open(&library.to_string_lossy()).ok()?.books().ok()?;
-    let last = books.into_iter().filter(|b| b.opened_at > 0 && !b.finished && flows(&b.format)).max_by_key(|b| b.opened_at)?;
+    let last = books.into_iter().filter(|b| b.opened_at > 0 && !b.finished).max_by_key(|b| b.opened_at)?;
     Some(PathBuf::from(last.uri)).filter(|path| path.is_file())
 }
 
@@ -234,7 +302,7 @@ impl Worker {
     fn run(&mut self, inbox: &Receiver<Ask>) {
         loop {
             // Whatever was asked comes before chapters that might be needed.
-            let ask = if self.want.is_some() || self.unchecked {
+            let ask = if self.want.is_some() || self.unchecked || !self.tiles.0.is_empty() {
                 match inbox.try_recv() {
                     Ok(ask) => Some(ask),
                     Err(std::sync::mpsc::TryRecvError::Empty) => None,
@@ -248,6 +316,7 @@ impl Worker {
             };
             let alive = match ask {
                 Some(ask) => self.answer(ask),
+                None if !self.tiles.0.is_empty() => self.draw_next(),
                 None if self.want.is_some() => self.lay_out_next(),
                 None => self.check_marks(),
             };
@@ -263,12 +332,13 @@ impl Worker {
 
     fn answer(&mut self, ask: Ask) -> bool {
         match ask {
-            Ask::Open(path) => {
-                let answer = match self.open(&path) {
-                    Ok(opened) => Answer::Opened(opened),
-                    Err(error) => Answer::Failed(error),
-                };
-                self.send(answer)
+            Ask::Open(path, password) => {
+                let answer = self.open(&path, password.as_deref());
+                self.send(answer.unwrap_or_else(Answer::Failed))
+            }
+            Ask::Tiles(tiles, print) => {
+                self.tiles = (tiles.into(), print);
+                true
             }
             Ask::Want(format, chapters) => {
                 self.want = Some((format, chapters.into()));
@@ -314,24 +384,32 @@ impl Worker {
         }
     }
 
-    fn open(&mut self, path: &Path) -> Result<Opened, String> {
+    fn open(&mut self, path: &Path, password: Option<&str>) -> Result<Answer, String> {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let say = |error: &dyn std::fmt::Display| format!("“{name}” cannot be opened: {error}");
         let mut file = File::open(path).map_err(|e| say(&e))?;
         let print = fingerprint(&mut file).map_err(|e| say(&e))?;
-        let mut book = Book::open(file, &name).map_err(|error| match error {
-            recto_core::Error::Malformed(_) => format!("“{name}” is damaged and cannot be opened."),
-            error => say(&error),
-        })?;
-        if book.pages().is_some() {
-            return Err(format!("“{name}” has fixed pages. PDF files and comics come later."));
+        // One that opened it before is kept in the library.
+        let known = || self.store.as_ref()?.password(&print).ok()?;
+        let mut book = match open_book(file, path, password, known) {
+            Ok(book) => book,
+            Err(recto_core::Error::Password) => return Ok(Answer::Locked { path: path.to_owned(), wrong: password.is_some() }),
+            Err(recto_core::Error::Malformed(_)) => return Err(format!("“{name}” is damaged and cannot be opened.")),
+            Err(error) => return Err(say(&error)),
+        };
+        if let (Some(password), Some(store)) = (password, &self.store) {
+            _ = store.save_password(&print, password);
         }
+        let fixed = book.pages().map(|pages| Fixed {
+            is_comic: matches!(pages.content(0), PageContent::Image(_)),
+            right_to_left: pages.is_right_to_left(),
+        });
         let identity = Identity::new(&print, book.format(), book.metadata());
         let address = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
         let record = |store: &mut Store| store.record_open(&identity, &address.to_string_lossy(), now()).ok();
         let (id, position) = self.store.as_mut().and_then(record).unwrap_or_default();
         let count = book.chapter_count();
-        let mut open = Open { id, book, chapters: VecDeque::new(), sizes: HashMap::new() };
+        let mut open = Open { id, book, chapters: VecDeque::new(), sizes: HashMap::new(), fixed, kept: None };
         let chapter = (position.chapter as usize).min(count.saturating_sub(1));
         let mut place = (chapter, position.offset);
         if position.normalizer != NORMALIZER_VERSION
@@ -351,11 +429,13 @@ impl Worker {
             place,
             path: address,
             marks: self.marks(id),
+            fixed,
         };
         self.unchecked = !opened.marks.is_empty();
         self.open = Some(open);
         self.want = None;
-        Ok(opened)
+        self.tiles.0.clear();
+        Ok(Answer::Opened(opened))
     }
 
     fn marks(&self, book: i64) -> Vec<Annotation> {
@@ -407,6 +487,10 @@ impl Worker {
         };
         let format = format.clone();
         let Some(open) = &mut self.open else { return true };
+        if open.fixed.is_some() {
+            let leaf = open.leaf(index, format);
+            return self.send(Answer::Laid(Arc::new(leaf)));
+        }
         // A damaged chapter is an empty page, so that reading can go on.
         let chapter = open.chapter(index).unwrap_or_default();
         let pages = self.typesetter.pages(&chapter, &format, |path| open.size(path));
@@ -417,7 +501,18 @@ impl Worker {
             length: chapter.length,
             text: chapter.text().encode_utf16().collect(),
             anchors: chapter.anchors.iter().map(|anchor| (anchor.id.clone(), anchor.offset)).collect(),
+            size: (0.0, 0.0),
+            links: Vec::new(),
         })))
+    }
+
+    fn draw_next(&mut self) -> bool {
+        let (Some(tile), print) = (self.tiles.0.pop_front(), self.tiles.1) else { return true };
+        let Some(open) = &mut self.open else { return true };
+        match tiles::draw(&mut open.book, tile, print, &self.drawing, &mut open.kept) {
+            Drawn::Tile(picture) => self.send(Answer::Tile(tile, print, picture)),
+            Drawn::Stopped => true,
+        }
     }
 
     /// Sets the lines from a place on, without laying out the whole chapter.

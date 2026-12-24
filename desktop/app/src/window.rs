@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, div, prelude::*, px};
+use gpui::{Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, div, prelude::*, px, relative};
 
+use crate::field::{Field, Typed};
 use crate::finder::{Action, Finder};
 use crate::home::{Home, Wish};
 use crate::librarian::{Errand, News};
@@ -27,7 +28,15 @@ enum View {
     Study,
 }
 
+/// A book that waits for its password.
+struct Locked {
+    path: PathBuf,
+    wrong: bool,
+    field: Entity<Field>,
+}
+
 pub struct Recto {
+    locked: Option<Locked>,
     pub reader: Entity<Reader>,
     pub home: Entity<Home>,
     study: Entity<Study>,
@@ -75,6 +84,7 @@ impl Recto {
             home,
             study,
             finder: None,
+            locked: None,
             errands,
             questions,
             view: if enters { View::Book } else { View::Desk },
@@ -193,6 +203,7 @@ impl Recto {
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.message = None;
+        self.locked = None;
         if path.is_dir() {
             _ = self.errands.send(Errand::AddFolder(path));
         } else {
@@ -230,11 +241,18 @@ impl Recto {
                     }
                 }
             }
+            Answer::Locked { path, wrong } => {
+                // One that was only to be ready asks when it is wanted.
+                if self.enters {
+                    self.ask_password(path, wrong, window, cx);
+                }
+            }
             Answer::Passage(page) => self.home.update(cx, |home, cx| home.passage_came(page, cx)),
             answer => {
                 let opened = matches!(answer, Answer::Opened(_));
                 self.reader.update(cx, |reader, cx| reader.hear(answer, window, cx));
                 if opened {
+                    self.locked = None;
                     _ = self.errands.send(Errand::Refresh);
                     if std::mem::take(&mut self.enters) {
                         self.reader.read(cx).name_window(window);
@@ -243,6 +261,32 @@ impl Recto {
                 }
             }
         }
+        cx.notify();
+    }
+
+    fn ask_password(&mut self, path: PathBuf, wrong: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
+        let field = cx.new(|cx| Field::new("Password", colors, cx).secret());
+        window.focus(&field.read(cx).focus.clone(), cx);
+        cx.subscribe(&field, |this, field, typed: &Typed, cx| {
+            let text = field.read(cx).text.clone();
+            if matches!(typed, Typed::Done) && !text.is_empty()
+                && let Some(locked) = &this.locked
+            {
+                this.reader.read(cx).unlock(locked.path.clone(), Some(text));
+            }
+        })
+        .detach();
+        self.locked = Some(Locked { path, wrong, field });
+    }
+
+    /// Gives up on a locked book.
+    fn leave_locked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.locked, self.enters) = (None, false);
+        if self.view == View::Book && self.reader.read(cx).reading().is_none() {
+            return self.show_desk(window, cx);
+        }
+        self.focus(window, cx);
         cx.notify();
     }
 
@@ -325,10 +369,14 @@ impl Recto {
                 return cx.stop_propagation();
             }
         }
-        let is_typing = self.finder.is_some() && key != "k";
+        if self.locked.is_some() && key == "escape" {
+            self.leave_locked(window, cx);
+            return cx.stop_propagation();
+        }
+        let is_typing = (self.finder.is_some() || self.locked.is_some()) && key != "k";
         match key {
             _ if is_typing => return,
-            "k" if event.keystroke.modifiers.control => self.find(window, cx),
+            "k" if event.keystroke.modifiers.control && self.locked.is_none() => self.find(window, cx),
             "o" if event.keystroke.modifiers.control => self.pick(false, cx),
             "q" | "w" if event.keystroke.modifiers.control => window.remove_window(),
             "f11" => window.toggle_fullscreen(),
@@ -367,11 +415,25 @@ impl Render for Recto {
                         })),
                 )
             }))
+            .children(self.locked.as_ref().map(|locked| {
+                let name = locked.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let says = if locked.wrong { "That password did not open it. Try again." } else { "Recto keeps the password in your library, so it is asked for only once." };
+                div().id("locked").absolute().inset_0().flex().justify_center().occlude().bg(color(colors.paper).opacity(0.7))
+                    .on_click(cx.listener(|this, _, window, cx| this.leave_locked(window, cx)))
+                    .child(
+                        div().id("locked-card").mt(px(140.0)).h_auto().self_start().w(px(420.0)).max_w(relative(0.92)).p(px(24.0)).rounded(px(12.0))
+                            .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).truncate().child(name))
+                            .child(div().mt(px(6.0)).mb(px(18.0)).text_size(px(13.0)).text_color(color(if locked.wrong { colors.accent } else { colors.muted })).child(says))
+                            .child(div().pb(px(6.0)).border_b_1().border_color(color(colors.line)).text_size(px(17.0)).child(locked.field.clone())),
+                    )
+            }))
             .children(self.finder.clone())
     }
 }
 
 /// Asks for a book before the window is there, so that both are ready together.
 pub fn ask_early(asks: &Sender<Ask>, path: PathBuf) {
-    _ = asks.send(Ask::Open(path));
+    _ = asks.send(Ask::Open(path, None));
 }

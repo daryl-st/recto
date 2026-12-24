@@ -11,6 +11,8 @@ use gpui::{
 
 use crate::theme::{Palette, color};
 
+const DOT: &str = "•";
+
 pub enum Typed {
     Changed,
     Done,
@@ -27,6 +29,8 @@ pub struct Field {
     marked: Option<Range<usize>>,
     /// Wraps and may have line breaks. Shift and Enter make one.
     many: bool,
+    /// Shown as dots, and never copied.
+    secret: bool,
     set: Option<Set>,
     rows: usize,
 }
@@ -66,12 +70,28 @@ impl gpui::Focusable for Field {
 
 impl Field {
     pub fn new(hint: &'static str, colors: Palette, cx: &mut Context<Self>) -> Self {
-        Self { focus: cx.focus_handle(), text: String::new(), hint, colors, selected: 0..0, marked: None, many: false, set: None, rows: 1 }
+        Self { focus: cx.focus_handle(), text: String::new(), hint, colors, selected: 0..0, marked: None, many: false, secret: false, set: None, rows: 1 }
     }
 
     pub fn many(mut self) -> Self {
         self.many = true;
         self
+    }
+
+    pub fn secret(mut self) -> Self {
+        self.secret = true;
+        self
+    }
+
+    /// Where a byte of the text is in what is drawn.
+    fn drawn(&self, byte: usize) -> usize {
+        if self.secret { self.text[..byte].chars().count() * DOT.len() } else { byte }
+    }
+
+    /// The byte of the text at a place in what is drawn.
+    fn meant(&self, byte: usize) -> usize {
+        let byte = if self.secret { self.text.char_indices().nth(byte / DOT.len()).map_or(self.text.len(), |(at, _)| at) } else { byte };
+        byte.min(self.text.len())
     }
 
     /// Puts other text in place, with the caret at its end.
@@ -166,7 +186,7 @@ impl Field {
                 self.put(selected.start..to, "", cx);
             }
             "backspace" | "delete" => self.put(selected, "", cx),
-            "c" | "x" if keys.control && !selected.is_empty() => {
+            "c" | "x" if keys.control && !self.secret && !selected.is_empty() => {
                 cx.write_to_clipboard(ClipboardItem::new_string(self.text[selected.clone()].into()));
                 if event.keystroke.key == "x" {
                     self.put(selected, "", cx);
@@ -186,7 +206,7 @@ impl Field {
     fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if let Some(set) = &self.set {
-            let at = if self.text.is_empty() { 0 } else { set.byte_at(event.position).min(self.text.len()) };
+            let at = if self.text.is_empty() { 0 } else { self.meant(set.byte_at(event.position)) };
             self.selected = at..at;
         }
         cx.stop_propagation();
@@ -247,13 +267,13 @@ impl EntityInputHandler for Field {
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let range = self.bytes(&range);
         let set = self.set.as_ref()?;
-        let (from, to) = (set.place(range.start), set.place(range.end));
+        let (from, to) = (set.place(self.drawn(range.start)), set.place(self.drawn(range.end)));
         let width = if from.y == to.y { to.x - from.x } else { px(1.0) };
         Some(Bounds::new(from, size(width, set.pitch)))
     }
 
     fn character_index_for_point(&mut self, at: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        let byte = self.set.as_ref()?.byte_at(at).min(self.text.len());
+        let byte = self.meant(self.set.as_ref()?.byte_at(at));
         Some(self.units(&(byte..byte)).start)
     }
 }
@@ -262,8 +282,9 @@ impl Render for Field {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let colors = self.colors;
-        let (text, tone) = if self.text.is_empty() { (self.hint.to_owned(), colors.muted) } else { (self.text.clone(), colors.ink) };
-        let (selected, marked) = (self.selected.clone(), self.marked.clone().filter(|_| !self.text.is_empty()));
+        let (text, tone) = if self.text.is_empty() { (self.hint.to_owned(), colors.muted) } else { (if self.secret { DOT.repeat(self.text.chars().count()) } else { self.text.clone() }, colors.ink) };
+        let (selected, marked) = (self.drawn(self.selected.start)..self.drawn(self.selected.end), self.marked.clone().filter(|_| !self.text.is_empty()));
+        let marked = marked.map(|marked| self.drawn(marked.start)..self.drawn(marked.end));
         let is_hint = self.text.is_empty();
         let (many, pitch) = (self.many, if self.many { px(23.0) } else { px(26.0) });
         let shape = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut gpui::App| {

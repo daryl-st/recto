@@ -81,9 +81,9 @@ impl Reader {
     /// The place in the text nearest to a point on the sheet.
     fn spot(&self, x: f32, y: f32) -> Option<Place> {
         let shown = self.shown.as_ref()?;
-        let width = shown.desk.width;
         let away = |piece: &Piece| {
-            let tall = if shown.y.is_some() { piece.page().tall } else { shown.desk.height };
+            let width = piece.width(&shown.desk);
+            let tall = if shown.y.is_some() || !shown.plates.is_empty() { piece.page().tall } else { shown.desk.height };
             let aside = (piece.left - x).max(x - piece.left - width).max(0.0);
             aside + (piece.top - y).max(y - piece.top - tall).max(0.0)
         };
@@ -101,6 +101,9 @@ impl Reader {
 
     /// Whether a point is where the text is, rather than in a margin.
     pub(super) fn is_on_text(&self, x: f32, y: f32) -> bool {
+        if self.fixed.is_some() {
+            return self.letter(x, y).is_some();
+        }
         let Some(shown) = &self.shown else { return false };
         let desk = &shown.desk;
         let is_tall = shown.y.is_some() || (desk.top - 6.0..desk.top + desk.height + 6.0).contains(&y);
@@ -117,6 +120,8 @@ impl Reader {
         let (x, y) = (f32::from(event.position.x) - edge, f32::from(event.position.y) - edge);
         window.focus(&self.focus, cx);
         cx.notify();
+        self.grip(x, y);
+        self.stop();
         let was_selected = self.selection.clone();
         if self.close_all(cx) && event.click_count == 1 && !event.modifiers.shift {
             return;
@@ -150,7 +155,13 @@ impl Reader {
         let spot = self.spot(x, y);
         let Some(press) = &mut self.press else { return };
         press.moved |= (x - press.at.0).abs().max((y - press.at.1).abs()) > 4.0;
-        if !press.moved || press.chapter == usize::MAX {
+        if press.chapter == usize::MAX {
+            if press.moved {
+                self.pull(x, y, cx);
+            }
+            return;
+        }
+        if !press.moved {
             return;
         }
         let (chapter, clicks, anchor) = (press.chapter, press.clicks, press.anchor.clone());
@@ -195,8 +206,9 @@ impl Reader {
             return self.edit(mark.clone());
         }
         // Text is for selecting; the margins turn the page.
-        if !self.settings.scroll && !self.is_on_text(x, y) {
-            self.turn(x > width * 0.35, cx);
+        if !self.scrolls() && !self.is_on_text(x, y) {
+            let forward = if self.is_right_to_left() { x < width * 0.65 } else { x > width * 0.35 };
+            self.step(forward, cx);
         }
     }
 
@@ -304,6 +316,9 @@ impl Reader {
     /// The text on the sheet, for bookmarks. On a strip, that of its first chapter.
     fn visible(&self) -> Option<(usize, Range<u32>)> {
         let shown = self.shown.as_ref()?;
+        if !shown.plates.is_empty() {
+            return Some((self.place.0, 0..u32::MAX));
+        }
         let pages = &shown.laid.pages;
         let range = match shown.y {
             Some(y) => self.place.1..crate::strip::offset_at(pages, y + shown.desk.height).max(self.place.1 + 1),
@@ -313,6 +328,11 @@ impl Reader {
     }
 
     fn bookmarks(&self) -> Vec<i64> {
+        let plates = self.shown.as_ref().map_or(&[][..], |shown| &shown.plates);
+        if !plates.is_empty() {
+            let is_shown = |m: &&Annotation| m.is_bookmark() && plates.iter().any(|piece| piece.laid.chapter == m.chapter as usize);
+            return self.marks.iter().filter(is_shown).map(|m| m.id).collect();
+        }
         let Some((chapter, range)) = self.visible() else { return Vec::new() };
         self.marks.iter().filter(|m| m.is_bookmark() && m.chapter as usize == chapter && range.contains(&m.start)).map(|m| m.id).collect()
     }
@@ -376,11 +396,12 @@ impl Reader {
         let mut all = Vec::new();
         // Where the margin on each side is free again.
         let mut free = [0.0_f32; 2];
+        let middle = shown.plates.iter().map(|piece| piece.left).fold(0.0, f32::max);
         for piece in self.pieces(shown, false) {
             let page = piece.page();
             // The left page has its notes on the left.
-            let is_left = shown.desk.columns == 2 && piece.left == shown.desk.left[0];
-            let end = piece.left + shown.desk.width;
+            let is_left = shown.desk.columns == 2 && piece.left == shown.desk.left[0] || shown.plates.len() == 2 && piece.left < middle;
+            let end = piece.left + piece.width(&shown.desk);
             let room = (if is_left { piece.left } else { width - end }) - 44.0;
             let notes = self.marks.iter().filter(|m| m.chapter as usize == piece.laid.chapter && !m.note.is_empty() && (page.start..page.end).contains(&m.start));
             for mark in notes {

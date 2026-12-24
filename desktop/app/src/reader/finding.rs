@@ -148,6 +148,9 @@ impl Reader {
             );
         }
         let body = match self.part {
+            Part::Contents if self.toc().is_empty() => {
+                div().flex_1().px(px(24.0)).pt(px(6.0)).text_size(px(14.0)).text_color(color(colors.muted)).child("This book has no contents.").into_any_element()
+            }
             Part::Contents => self.contents_list(colors, cx)?.into_any_element(),
             Part::Marks => self.marks_list(colors, cx).into_any_element(),
             Part::Search => self.hits_list(colors, cx).into_any_element(),

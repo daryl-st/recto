@@ -7,6 +7,7 @@ mod finder;
 mod home;
 mod librarian;
 mod motion;
+mod plates;
 mod reader;
 mod scholar;
 mod settings;
@@ -14,6 +15,7 @@ mod shelf;
 mod strip;
 mod study;
 mod theme;
+mod tiles;
 mod window;
 mod worker;
 
@@ -131,6 +133,14 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
                             window.dispatch_event(gpui::PlatformInput::Scroll(event), cx);
                         });
                     }
+                    // Pinches with two fingers, by a share of the size.
+                    ["pinch", by, x, y] => {
+                        let (delta, position) = (by.parse().unwrap_or(0.0), gpui::point(number(x), number(y)));
+                        window.defer(cx, move |window, cx| {
+                            let event = gpui::PinchEvent { position, delta, phase: gpui::TouchPhase::Moved, ..Default::default() };
+                            window.dispatch_event(gpui::PlatformInput::Pinch(event), cx);
+                        });
+                    }
                     ["pad", by] => {
                         let by = number(by);
                         let position = window.viewport_size().center();
@@ -195,13 +205,15 @@ fn main() {
     let library = folder.join("library.db");
     let asked_for = std::env::args_os().nth(1).map(PathBuf::from);
     let enters = asked_for.is_some();
-    // Also brings the library up to date, before two threads use it.
-    let path = asked_for.or_else(|| worker::last_read(&library));
+    // Also brings the library up to date, before several threads use it.
+    let last = worker::last_read(&library);
+    let path = asked_for.or(last);
     let settings_path = folder.join("settings.json");
     let settings = Settings::load(&settings_path);
     let library_path = library.clone();
     let (errands, news) = librarian::start(library.clone(), folder.join("covers"));
-    let (asks, answers) = worker::start(library, &FONTS, errands.clone());
+    let drawing = tiles::Drawing::default();
+    let (asks, answers) = worker::start(library, &FONTS, errands.clone(), drawing.clone());
     let (questions, replies) = scholar::start(library_path, folder.join("search.db"));
     if let Some(path) = path {
         window::ask_early(&asks, path);
@@ -217,7 +229,7 @@ fn main() {
         let opening = cx.open_window(options, move |window, cx| {
             window.set_window_title("Recto");
             window.observe_window_appearance(|window, _| window.refresh()).detach();
-            let reader = cx.new(|cx| Reader::new(asks, questions.clone(), settings, settings_path, cx));
+            let reader = cx.new(|cx| Reader::new(asks, drawing, questions.clone(), settings, settings_path, cx));
             cx.new(|cx| {
                 let recto = Recto::new(reader, errands, questions, enters, window, cx);
                 cx.on_app_quit(|recto: &mut Recto, cx| {

@@ -112,8 +112,9 @@ pub fn start(library: PathBuf, index: PathBuf) -> (Sender<Question>, async_chann
     (questions, outbox)
 }
 
-fn open(path: &Path) -> Option<Book> {
-    Book::open(File::open(path).ok()?, &path.file_name()?.to_string_lossy()).ok()
+fn open(path: &Path, store: &Store) -> Option<Book> {
+    let known = || store.password(&recto_core::fingerprint(&mut File::open(path).ok()?).ok()?).ok()?;
+    crate::worker::open_book(File::open(path).ok()?, path, None, known).ok()
 }
 
 fn places(chapter: &Chapter) -> HashMap<String, u32> {
@@ -149,7 +150,7 @@ impl Scholar {
 
     fn book(&mut self, path: &Path) -> Option<&mut Book> {
         if self.open.as_ref().is_none_or(|(open, _)| open != path) {
-            self.open = Some((path.to_owned(), open(path)?));
+            self.open = Some((path.to_owned(), open(path, &self.store)?));
         }
         self.open.as_mut().map(|(_, book)| book)
     }
@@ -251,7 +252,7 @@ impl Scholar {
         let Some(mut job) = self.everywhere.take() else { return true };
         let Some((id, chapters)) = job.books.pop_front() else { return self.say(Reply::LookedEverywhere { number: job.number }) };
         let (mut hits, mut count) = (Vec::new(), 0);
-        if let Some(mut book) = self.file(id).and_then(|path| open(&path)) {
+        if let Some(mut book) = self.file(id).and_then(|path| open(&path, &self.store)) {
             for index in chapters.unwrap_or_else(|| (0..book.chapter_count() as u32).collect()) {
                 let Ok(chapter) = book.chapter(index as usize) else { continue };
                 count += SearchText::new(chapter.text()).find(&job.query, index, FEW - hits.len(), &mut hits);
@@ -285,7 +286,7 @@ impl Scholar {
     fn index_next(&mut self) {
         let Some((print, id)) = self.unknown.pop_front() else { return };
         // Nobody waits for this, so everything else may go first.
-        let read = self.file(id).and_then(|path| open(&path)).map(|mut book| index_words(&mut book));
+        let read = self.file(id).and_then(|path| open(&path, &self.store)).map(|mut book| index_words(&mut book));
         let added = read.zip(self.index.as_mut()).map(|(words, index)| index.add(&print, &words));
         if !matches!(added, Some(Ok(()))) {
             self.unreadable.insert(print);

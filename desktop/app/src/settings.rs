@@ -1,5 +1,6 @@
 //! How reading looks. Few choices, kept in one small file.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -24,13 +25,17 @@ pub struct Settings {
     pub spread: bool,
     /// One long strip instead of pages.
     pub scroll: bool,
+    /// Pages of a PDF look printed on the theme's paper.
+    pub print: bool,
+    /// Books whose direction was chosen by hand, and whether it is right to left.
+    pub right_to_left: BTreeMap<i64, bool>,
     /// Order of the shelf, one of [`crate::shelf::Sort::ALL`].
     pub sort: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, sort: 0 }
+        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), sort: 0 }
     }
 }
 
@@ -75,6 +80,8 @@ impl Settings {
             book_style: flag("bookStyle", default.book_style),
             spread: flag("spread", default.spread),
             scroll: flag("scroll", default.scroll),
+            print: flag("print", default.print),
+            right_to_left: value["rightToLeft"].as_object().into_iter().flatten().filter_map(|(id, is)| Some((id.parse().ok()?, is.as_bool()?))).collect(),
             sort: number("sort", 0).min(4),
         }
     }
@@ -83,7 +90,8 @@ impl Settings {
         json!({
             "theme": self.theme, "family": self.family, "size": self.size, "spacing": self.spacing,
             "measure": self.measure, "justify": self.justify, "bookStyle": self.book_style, "spread": self.spread,
-            "scroll": self.scroll, "sort": self.sort,
+            "scroll": self.scroll, "print": self.print,
+            "rightToLeft": self.right_to_left.iter().map(|(id, is)| (id.to_string(), json!(is))).collect::<serde_json::Map<_, _>>(), "sort": self.sort,
         })
     }
 
@@ -114,7 +122,7 @@ mod tests {
 
     #[test]
     fn survives_a_round_trip_and_nonsense() {
-        let settings = Settings { theme: "Forest".into(), size: 24, justify: false, spacing: 4, ..Settings::default() };
+        let settings = Settings { theme: "Forest".into(), size: 24, justify: false, spacing: 4, right_to_left: [(7, true)].into(), ..Settings::default() };
         assert_eq!(Settings::from_json(&settings.to_json()), settings);
         assert_eq!(Settings::from_json(&Value::Null), Settings::default());
         let strange = Settings::from_json(&json!({"size": 9000, "family": -3, "spacing": 77, "theme": 5}));

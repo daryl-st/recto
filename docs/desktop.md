@@ -1,0 +1,149 @@
+# Recto on the desktop
+
+Plan, December 24, 2026. Branch `desktop`. The toolkit is GPUI, chosen by the user after Stage 1 (D12 in `requirement.md`).
+
+Order of systems: Arch with niri first, then KDE and GNOME, then Windows. All three are kept in mind from the first line of code.
+
+## What we start with
+
+- `core/` has no Android code in it and no system-specific code. It builds on this PC and passes its 102 tests. Only `ffi/` is tied to Unix, and the desktop does not need it: it calls the core directly.
+- Done already in the core: all formats, the library database, search, notes, reading stats, backup, sync, the dictionary, import from other apps.
+- Missing: laying out text. On the phone Android does it (D3). The desktop needs its own typesetter in Rust, whatever toolkit is chosen.
+- Written in Kotlin and needed again: scanning folders, the reading clock, counting words, when to sync, sorting the shelf, settings, the 13 themes.
+
+## Toolkits compared
+
+What Recto needs, most important first: beautiful text that we control glyph by glyph, a fast start and little memory, a look of our own, native Wayland, Windows, typing in any language, screen readers, and a license that fits the AGPL.
+
+| | For Recto | Against Recto | License |
+|---|---|---|---|
+| **GPUI 0.3** (Dec 9, 2026) | Draws single glyphs where we say; made for a large text app (Zed) that ships on Linux and Windows; Wayland and X11; styling in code suits a look of our own | Before 1.0, changes often; the standalone release is two weeks old; few widgets included; screen reader support new and partial; always includes its own small HTTP interface, though none of the common network libraries turned up in its lock file (to check in Stage 1) | Apache-2.0 |
+| **iced 0.14** (Dec 2025) | Simple, clear structure; Wayland, X11 and Windows; a canvas and own widgets for the page; small set of dependencies | Before 1.0, about a year between releases; no screen reader support; keyboard focus is weak | MIT |
+| **Slint 1.19** | Stable since 1.0; screen readers; live preview of the interface | No drawing of single glyphs: the page would be a picture placed in the window; its own language to learn; the widgets have a stock look | GPL-3.0 option fits |
+| **Xilem / Masonry 0.5** | Same people as Parley, the text library we want; the best screen reader base | Calls itself alpha; hardly used yet | Apache-2.0 |
+| **GTK 4** | Mature; good text and screen readers on Linux | Looks like GNOME everywhere; foreign and heavy to ship on Windows | MIT bindings, LGPL library |
+| **egui 0.38** | Quickest to write; very active | Made for tools; weak at mixed-direction text and fine typography | MIT or Apache-2.0 |
+| **Tauri / web view** | HTML lays out text for us | A different browser engine on each system, so pages break differently; heavier in memory | MIT or Apache-2.0 |
+| **Compose Multiplatform** | Some Kotlin screens could be reused | Brings a Java runtime: slow start, more memory; the page still needs a new typesetter | Apache-2.0 |
+
+Versions and licenses come from crates.io. GPUI's glyph drawing was read in its source. Maturity and screen reader notes come from project pages and one third-party survey from summer 2026, so they may lag. The notes on GTK, Tauri and Compose are general knowledge, not tested here. No trustworthy numbers for memory or start-up on Linux were found, which is why Stage 1 measures them.
+
+**Outcome:** the same small reader was built in GPUI and in iced. GPUI was chosen; the measurements are under Stage 1.
+
+**Safety net:** the typesetter is a crate of its own that knows nothing about the toolkit. It hands over glyphs and positions. If the toolkit turns out wrong later, the typesetter, the core and the shared logic stay, and only the windows are written again.
+
+## Design
+
+A reading desk under one lamp. The book is the brightest, largest thing; everything else is at the edge of the light.
+
+- **Opens on your book, not on a grid.** The first screen shows the actual passage where you stopped, set as on the page, with the cover beside it. Enter goes on reading. The shelf is below.
+- **A real spread.** Two facing pages on a wide window, one on a narrow one. Lines stay at 60 to 70 characters; extra width becomes margin.
+- **Margins that work.** Highlights and notes sit in the margin next to their line. There is no permanent sidebar; contents and notes slide in from the edge and leave again.
+- **Fine typography.** Justified text with hyphenation and even spacing, hanging punctuation, real small capitals where the font has them. Literata and Atkinson come along from the phone.
+- **Keyboard first, mouse complete.** Space, arrows and `j`/`k` to read, `/` to find, `Ctrl+K` to jump to any book, chapter or command. Everything also works by mouse.
+- **The phone's themes**, so it is recognizably Recto. The accent marks state only.
+- **At home in tiling.** Under niri there is no title bar, and any width from a third of the screen up looks intended. GNOME expects an app to draw its own title bar, so ours is thin, in the paper's color, and hidden where the system does not need it.
+- **Calm like Zen Browser**, which the user likes; its layout is not copied. The window is a quiet frame in a shade of the paper, and the book lies in it as one softly rounded sheet. Nothing else shows while reading. Moving the pointer to an edge, or a key, slides a panel over the sheet without moving the text, and it leaves again by itself.
+- Motion as on the phone: one 180 ms crossfade, page turns that can be interrupted, and none if the system asks for less motion.
+
+## Budgets on this PC
+
+| | Target |
+|---|---|
+| Cold start to the first screen | under 300 ms |
+| Opening a book to its first page | under 150 ms |
+| Page turn | no dropped frames at 60 Hz, 3840x2400 |
+| Changing text size | under 100 ms |
+| Memory while reading | under 200 MB |
+| Network | the program never connects to anything; checked by its dependencies and by watching it run |
+
+## Stages
+
+Each stage ends with something to try, and the next one starts when you say so.
+
+### Stage 1: Choose the toolkit
+
+- [x] Typesetter spike (`typeset/`): Parley, one chapter to glyphs, justified and hyphenated
+- [x] The same small reader in GPUI: open an EPUB, show a spread, turn pages, change size
+- [x] The same in iced
+- [x] Measure both under niri: start, memory, page turns, program size, sharpness at scale 2
+- [x] Check both for network libraries
+- [x] Choose; record the decision in `requirement.md`; delete the loser
+
+#### Results, December 24, 2026
+
+The same reader in both toolkits (the iced one is deleted since), on this laptop (3840x2400 at 60 Hz, scale 2, niri), with *Alice in Wonderland*. Measured with `desktop/measure.sh`, one round.
+
+| | GPUI 0.3 | iced 0.14 |
+|---|---|---|
+| Start to first frame, 6 starts | 110 to 220 ms | 130 to 140 ms |
+| Memory while reading (PSS, without graphics memory) | 65 MB | 64 MB |
+| Processor while resting | none | none |
+| 400 page turns, one a frame: median, 95%, worst | 16.9, 29.1, 82.9 ms | 16.4, 21.2, 77.2 ms |
+| Of those, slower than 25 ms | 26 | 8 |
+| Program | 40 MB | 32 MB |
+| Crates | 465 | 383 |
+| Web client among them | none found, only HTTP types | none found |
+| Placing single glyphs | yes | no, words are shaped a second time |
+| Italics | exact | gaps after italic words |
+| Rust | 1.100 or later | 1.99 works |
+
+- The two start times are each toolkit's own idea of a first frame, so 20 ms between them means nothing.
+- Page turns here are far quicker than anyone reads. Laying out a chapter takes 12 to 17 ms and happens between two frames in both readers, which probably explains most slow ones. The real app does it ahead of time, elsewhere.
+- The typesetter sets all 1,902 pages of *War and Peace* in 3.1 seconds; its slowest chapter takes 24 ms. No line sticks out, and 14% end in a hyphen.
+- GPUI was built with Rust 1.99 through `desktop/rustc-for-gpui.sh`, which turns on two library features it needs. Rust 1.100, set for the `desktop` folder alone, makes that unnecessary.
+- Not tried yet: input methods, resizing in a tiled column, building for Windows.
+
+### Stage 2: A reader worth reading in
+
+- [ ] Carried over from Stage 1: resizing in a tiled column, typing with an input method, building the core for Windows (MuPDF above all)
+- [ ] Full typesetter: headings, lists, quotes, pictures, book styling, fallback fonts, right-to-left
+- [ ] Tests that compare laid out pages with saved ones
+- [ ] Spread and single page, page turns, scrolling mode
+- [ ] Keyboard, mouse, wheel and touchpad
+- [ ] The place is kept, using the same positions as the phone
+- [ ] Contents, links, footnotes, going back
+- [ ] Themes, fonts, size, spacing, margins
+
+### Stage 3: The library
+
+- [ ] First screen with the current passage, then the shelf
+- [ ] Watched folders, adding by drag and drop or file dialog, opening from the file manager
+- [ ] Sort, filter, collections, book details
+- [ ] `Ctrl+K`
+
+### Stage 4: Notes, search and lookup
+
+- [ ] Selecting text, highlights and notes in the margin, bookmarks
+- [ ] Search in the book and in the whole library
+- [ ] Notes page, copy, export to Markdown
+- [ ] Dictionary and "Who is this?"
+
+### Stage 5: PDF and comics
+
+- [ ] Pages, zoom, moving around, two pages side by side
+- [ ] Selecting, highlights and search in PDF; locked PDF files
+
+### Stage 6: One Recto on phone and PC
+
+- [ ] Sync through the shared folder, tried with the real phone
+- [ ] Backup and restore between both
+- [ ] Reading clock, goals and the Reading page
+
+### Stage 7: Every desktop
+
+- [ ] Arch package, then Flatpak for other systems
+- [ ] Tried on KDE and GNOME: title bar, scale, file dialogs, light and dark
+- [ ] Windows: build, installer, fonts, file types; needs a real Windows PC to test
+- [ ] Screen readers, keyboard-only use, contrast
+- [ ] Budgets measured again
+
+### Later, the bigger things
+
+Two books side by side, tabs, editing details and covers in bulk, reading aloud, look backs, importing from other apps, more dictionaries.
+
+## Rules for this branch
+
+- The phone app does not change here. Logic from Kotlin is written again in Rust with tests; the phone moves over to it only after the beta, if at all.
+- Changes to `core/` must keep the phone building and its tests passing.
+- Everything stays on this PC, as before.

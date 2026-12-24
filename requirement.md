@@ -108,7 +108,7 @@ The stack below reflects decisions D1 to D8. Entries without a decision number r
 |---|---|---|---|
 | Core language | Rust | Kotlin/C++ | Memory safety, speed, and one core reusable on other platforms |
 | Android UI | Kotlin with Jetpack Compose (D2) | Flutter | Reading page is a custom-drawn surface; Baseline Profiles and R8 from day one |
-| Desktop UI (later) | Separate shell, GPUI as candidate | Compose Multiplatform | Shares the Rust core, not UI code |
+| Desktop UI | Separate shell in Rust with GPUI (D12) | iced, Slint, Compose Multiplatform | Shares the Rust core, not UI code; own text layout in `desktop/typeset` |
 | Core/UI bridge | UniFFI | JNI | Coarse, handle-based API to keep boundary cost low |
 | Storage and search | SQLite with FTS5 (rusqlite) | tantivy for search | One file, simple backup, good enough for our scale |
 | ZIP and XML | zip, quick-xml or roxmltree | n/a | Streaming access to archive entries |
@@ -209,6 +209,8 @@ All decisions are made. Each item lists the question and the decision.
 
 **D11. Test device and minimum supported hardware. Decided: minimum Android 10 (API 29), benchmarked on an older low-end phone.** The benchmark phone has about 3 to 4 GB of RAM and a 60 Hz screen, where the frame budget is 16.7 ms, and every budget in Section 9 must hold on it. Newer features (blur, shaders, predictive back, better line breaking) are progressive enhancements. The exact device is chosen in Stage 0, and the floor is revisited if measurements demand it.
 
+**D12. Desktop toolkit. Decided: GPUI.** The same small reader was built in GPUI and iced and measured on the user's laptop. Start-up and memory were alike; GPUI places every glyph where our own typesetter puts it, while iced shapes words again and leaves gaps after italics. GPUI is young and changes often, so the typesetter is a crate that knows nothing about it, and D3's layout interface holds on the desktop too.
+
 ## 12. Risks
 
 Pagination and layout correctness across messy real-world EPUBs is the largest technical risk, mitigated by the test corpus and the layout seam in D3. Android file access policy could change what is distributable, mitigated by resolving D4 early. The incumbents may be better than assumed, mitigated by measuring them in Stage 0 rather than trusting impressions. Scope creep is the largest non-technical risk, mitigated by the guardrails in Section 10 and by treating the out-of-scope list as binding. Book files are untrusted input: the parsers enforce size and depth limits, are fuzzed, and native dependencies are kept current.
@@ -257,3 +259,5 @@ D1 to D8, D10, and D11 are decided. Stage 0 starts with the Compose spike and th
 **December 16, 2026.** The beta is 0.9.0-beta.1, handed out by the user as APK files rather than through Play or F-Droid: one for 64-bit ARM, one for x86_64 and a universal one, signed with a release key kept outside the repository (`~/.config/recto/`). Every later version must be signed with that key. Checked before it was built: core and app tests, lint, no internet permission, and the budgets on the S21 (148 ms cold start, 47 ms first page, 110 MB).
 
 **December 18, 2026.** At the user's request, Recto lends minutes read per day to Mettle, the same author's habit app, so its Reading habit fills itself. A read-only provider (`ReadingTimeProvider`, `content://<app id>.reading/days`) gives each day and its seconds, nothing else: no titles, places or notes. Only apps signed with a key listed in `reading_readers.xml` may ask (`signature|knownSigner` permission, Android 12 and later); today that is Mettle's debug key. Nothing goes online; the INTERNET permission is still stripped.
+
+**December 24, 2026.** The desktop app is started at the user's request, on the branch `desktop`, ahead of what D1 planned. It is made for Arch with niri first, then KDE and GNOME, then Windows. The toolkit is GPUI (D12), chosen by the user after comparing it with iced. Text is laid out by a typesetter of our own on top of Parley, which weighs a whole paragraph at once, hyphenates and lets small marks hang into the margin. Basic reading comes first and bigger features later. Stages, measurements and design are in `docs/desktop.md`.

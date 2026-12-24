@@ -184,7 +184,8 @@ The clock follows the phone's rules, except that two pages side by side may take
 
 Keys: `r` on the desk for the Reading page; there `g` for goals, left and right for the years.
 
-- [ ] To try by hand: choosing the sync folder and the backup in the file chooser, and a week with Syncthing
+- [x] Syncthing on the PC and BasicSync 3.35 on the S21, over the local network only: a place read on the PC arrived on the phone. The sync folder was chosen in the file chooser
+- [ ] To try by hand: restoring a backup in the file chooser, and a week with Syncthing
 
 Release build, on battery in the power-saving mode: first page 170 to 220 ms after start, and 170 to 210 for the build before this stage, timed in turn 12 times each. 103 MB while reading, nothing used at rest, 2 of 900 frames over 25 ms (worst 26.5). The program is 57 MB. Compare with earlier stages only on mains power.
 

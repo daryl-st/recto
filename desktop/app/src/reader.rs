@@ -451,9 +451,11 @@ impl Reader {
         self.note = None;
         // A card belongs to what is on the sheet; the selection stays, so that
         // Shift and a click can take it further.
-        if self.card.is_some_and(|card| card != Card::Writing) {
-            self.card = None;
+        if self.card == Some(Card::Writing) {
+            self.put_away(cx);
+            self.wants_focus = true;
         }
+        self.card = None;
         self.over_link = false;
         if self.place != place {
             self.place = place;
@@ -1285,6 +1287,12 @@ impl Render for Reader {
             window.focus(&self.focus, cx);
         }
         let margin = self.margin(colors, width, height, window, cx);
+        let card = self.card(colors, width, height, cx);
+        // Scrolled out of sight, a note is saved rather than written blindly.
+        if card.is_none() && self.card == Some(Card::Writing) && self.shown.is_some() {
+            self.put_away(cx);
+            window.focus(&self.focus, cx);
+        }
         let look = is_slid(&self.look).then(|| self.look(colors, cx));
 
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
@@ -1310,7 +1318,7 @@ impl Render for Reader {
                     .children(margin)
                     .children(self.ribbon(colors))
                     .children(self.footer(colors))
-                    .children(self.card(colors, width, height, cx))
+                    .children(card)
                     .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx))),
             )
             .children(contents.map(|inside| self.slid(Side::Contents, inside, colors, now)))

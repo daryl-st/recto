@@ -143,10 +143,13 @@ Release build, one round: the desk shows 120 to 160 ms after start with 4 books 
 
 ### Stage 4: Notes, search and lookup
 
-- [ ] Selecting text, highlights and notes in the margin, bookmarks
-- [ ] Search in the book and in the whole library
-- [ ] Notes page, copy, export to Markdown
-- [ ] Dictionary and "Who is this?"
+- [x] Selecting text, highlights and notes in the margin, bookmarks (`app/src/reader/marking.rs`). Where the margin is narrow, a dot stands for the note
+- [x] Search in the book and in the whole library, with the core's index filled in the background (`app/src/scholar.rs`)
+- [x] Notes page, copy, export to Markdown (`app/src/study.rs`)
+- [x] Dictionary and "Who is this?", with the phone's rules: only text before the place counts
+- [ ] To try by hand: selecting with a real mouse and touchpad, the file chooser of the export, typing with an input method
+
+Marks are kept as on the phone, with the same ids and colors, so that Stage 6 can sync them. A click on the text no longer turns the page, as text is for selecting now; a click in the margins still does. The dictionary is part of the program and adds 7.5 MB.
 
 ### Stage 5: PDF and comics
 

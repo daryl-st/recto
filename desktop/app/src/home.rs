@@ -439,7 +439,7 @@ impl Home {
                     .child(
                         div().relative().mt(px(if is_narrow { 14.0 } else { 26.0 })).w(px(width)).h(px(height)).child(passage.size_full())
                             // The text goes on, so its last line fades.
-                            .child(div().absolute().bottom_0().left_0().right_0().h(px(line * 1.6)).bg(linear_gradient(
+                            .child(div().absolute().bottom_0().left(px(-14.0)).right(px(-14.0)).h(px(line * 1.6)).bg(linear_gradient(
                                 0.0, linear_color_stop(paper, 0.05), linear_color_stop(paper.opacity(0.0), 1.0),
                             ))),
                     )

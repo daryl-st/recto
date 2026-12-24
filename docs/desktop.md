@@ -170,9 +170,21 @@ Release build, one round. PDF (65 pages of text): first page 110 to 130 ms after
 
 ### Stage 6: One Recto on phone and PC
 
-- [ ] Sync through the shared folder, tried with the real phone
-- [ ] Backup and restore between both
-- [ ] Reading clock, goals and the Reading page
+- [x] Sync through the shared folder (`app/src/sync.rs`), tried with Recto test on the S21 both ways: place, highlight and note
+- [x] Backup and restore, in the phone's format, tried both ways: reading time, theme and goals too
+- [x] Reading clock, goals and the Reading page (`app/src/clock.rs`, `app/src/diary.rs`, `app/src/reading.rs`)
+
+Recto syncs when it starts, when its window is come to or left, when a book is closed, when it ends, and once a minute while it is open. If reading went on elsewhere while a book is in view, the page stays and a notice offers to go there.
+
+A place is saved only after reading on. Before, closing Recto saved the open book's place again with a new time, which would have won over a later place from the phone. The book that is made ready at the start no longer counts as opened for the same reason.
+
+A backup carries the theme and the goals between phone and desktop. Sizes and spacings are measured differently, so the desktop's are kept apart in it.
+
+The clock follows the phone's rules, except that two pages side by side may take twice as long before it stops counting. Weeks begin on Monday.
+
+Keys: `r` on the desk for the Reading page; there `g` for goals, left and right for the years.
+
+- [ ] To try by hand: choosing the sync folder and the backup in the file chooser, and a week with Syncthing
 
 ### Stage 7: Every desktop
 

@@ -260,6 +260,13 @@ impl Recto {
         .detach();
     }
 
+    /// What a script cannot do in the file chooser.
+    #[cfg(feature = "drive")]
+    pub fn with_file(&self, path: PathBuf, restores: bool, cx: &gpui::App) {
+        let settings = self.reader.read(cx).settings.export();
+        _ = self.errands.send(if restores { Errand::Restore(path) } else { Errand::Backup(path, settings) });
+    }
+
     /// Saves everything before the app ends.
     pub fn finish(&mut self, cx: &mut gpui::App) {
         self.reader.update(cx, |reader, cx| reader.finish(cx));
@@ -564,7 +571,7 @@ impl Render for Recto {
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
                 let word = |id: &'static str| div().id(id).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
                     .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);
-                div().absolute().bottom(px(48.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
+                div().absolute().bottom(px(10.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
                     div().id("elsewhere").occlude().max_w(px(520.0)).pl(px(18.0)).pr(px(8.0)).py(px(6.0)).rounded(px(8.0)).bg(color(colors.surface)).border_1()
                         .border_color(color(colors.line)).shadow_md().text_size(px(14.0)).flex().items_center().gap(px(6.0))
                         .child(div().mr(px(8.0)).child(format!("On another device you are at {:.0}%.", progress * 100.0)))

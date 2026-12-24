@@ -160,6 +160,8 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
                     }
                     ["scrolls", count] => measure_desk(count.parse().unwrap_or(0), Vec::new(), window, cx),
                     ["turns", count] => measure(count.parse().unwrap_or(0), Vec::new(), window, cx),
+                    ["backup", path] => recto.with_file(path.into(), false, cx),
+                    ["restore", path] => recto.with_file(path.into(), true, cx),
                     ["open", path] => recto.open(path.into(), cx),
                     ["click", x, y] => {
                         let position = gpui::point(number(x), number(y));

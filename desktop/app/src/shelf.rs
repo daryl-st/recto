@@ -31,7 +31,7 @@ pub enum Show {
 
 impl Show {
     pub const FIXED: [(Self, &str); 4] =
-        [(Self::All, "All books"), (Self::Reading, "Reading"), (Self::Unread, "Not started"), (Self::Finished, "Finished")];
+        [(Self::All, "All books"), (Self::Reading, "Started"), (Self::Unread, "Not started"), (Self::Finished, "Finished")];
 
     pub fn has(self, book: &ShelfBook, collections: &[Collection]) -> bool {
         match self {

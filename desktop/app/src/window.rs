@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use gpui::{Role, FocusHandle, Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
+use gpui::{Role, FocusHandle, Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, WindowBackgroundAppearance, canvas, div, prelude::*, px, relative};
 
 use crate::field::{Field, Typed};
 use crate::finder::{Action, Finder};
@@ -657,6 +657,26 @@ impl Recto {
     }
 }
 
+/// A click presses a button but does not leave the keys with it, so that Space
+/// still turns the page. Panels keep clicks from the elements behind them, but
+/// not from the window.
+fn listen(this: gpui::WeakEntity<Recto>, window: &mut Window) {
+    window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, cx| {
+        if phase != gpui::DispatchPhase::Capture {
+            return;
+        }
+        let this = this.clone();
+        window.defer(cx, move |window, cx| {
+            _ = this.update(cx, |this, cx| {
+                if !this.is_typing(window, cx) {
+                    let ground = this.ground(cx);
+                    window.focus(&ground, cx);
+                }
+            });
+        });
+    });
+}
+
 impl Render for Recto {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
@@ -671,6 +691,7 @@ impl Render for Recto {
             View::Reading => self.reading.clone().into_any_element(),
             View::Shortcuts => self.shortcuts.clone().into_any_element(),
         };
+        let this = cx.weak_entity();
         let own = bar::needed(window);
         if self.is_round != own.is_some() {
             self.is_round = own.is_some();
@@ -681,19 +702,10 @@ impl Render for Recto {
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .when(is_free, |all| all.rounded(px(bar::ROUND)))
             .capture_key_down(cx.listener(Self::key))
-            // A click presses a button but does not leave the keys with it, so
-            // that Space still turns the page.
-            .capture_any_mouse_down(cx.listener(|_, _, window, cx| {
-                cx.defer_in(window, |this, window, cx| {
-                    if !this.is_typing(window, cx) {
-                        let ground = this.ground(cx);
-                        window.focus(&ground, cx);
-                    }
-                });
-            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 paths.paths().first().cloned().into_iter().for_each(|path| this.open(path, cx));
             }))
+            .child(canvas(|_, _, _| (), move |_, _, window, _| listen(this, window)).absolute().size_0())
             .child(div().size_full().opacity(self.coming.at(now)).child(view))
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
                 let word = |id: &'static str| div().id(id).press(id, colors).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)

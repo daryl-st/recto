@@ -34,13 +34,11 @@ mod review;
 mod settings;
 mod shelf;
 mod shortcuts;
-mod speech;
 mod strip;
 mod study;
 mod sync;
 mod theme;
 mod tiles;
-mod voice;
 mod window;
 mod worker;
 

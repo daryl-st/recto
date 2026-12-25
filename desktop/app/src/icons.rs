@@ -22,6 +22,7 @@ impl AssetSource for Icons {
             "key" => include_bytes!("../icons/key.svg"),
             "note" => include_bytes!("../icons/note.svg"),
             "pages" => include_bytes!("../icons/pages.svg"),
+            "play" => include_bytes!("../icons/play.svg"),
             "plus" => include_bytes!("../icons/plus.svg"),
             "down" => include_bytes!("../icons/down.svg"),
             "right" => include_bytes!("../icons/right.svg"),

@@ -18,7 +18,6 @@ use crate::clock::Read;
 use crate::diary::Speed;
 use crate::librarian::Errand;
 use crate::reader::pages;
-use crate::speech::{Sentence, body_of, sentences};
 use crate::tiles::{self, Area, Drawing, Drawn, Finish, Kept, Tile, WHOLE};
 
 /// A picture larger than this is not worth the memory.
@@ -51,8 +50,6 @@ pub enum Ask {
     Enlarge(Arc<str>, u32, Tone),
     /// Where a share of a chapter is.
     Within(usize, f32),
-    /// What there is to read aloud in a chapter.
-    Prose(usize),
     Follow { link: Arc<str>, label: String, format: Format },
     /// Where a named place in a chapter is.
     Anchor(usize, String),
@@ -90,7 +87,6 @@ pub enum Answer {
     Tile(Tile, Finish, Option<Arc<RenderImage>>),
     Picture(Arc<str>, Tone, Option<Arc<RenderImage>>),
     Large(Arc<str>, Option<Arc<RenderImage>>),
-    Prose(usize, Vec<Sentence>),
     /// How fast the reader has read lately.
     Speed(Option<Speed>),
     /// A link leads here.
@@ -193,25 +189,6 @@ impl Open {
             self.chapters.truncate(KEPT);
         }
         self.chapters.front().map(|(_, chapter)| chapter.clone())
-    }
-
-    /// The sentences of a chapter. Printed pages lose their running heads.
-    fn prose(&mut self, index: usize) -> Vec<Sentence> {
-        let Some(chapter) = self.chapter(index) else { return Vec::new() };
-        if self.fixed.is_none() {
-            let has_words = |block: &&recto_core::Block| !matches!(block.kind, recto_core::BlockKind::Image { .. } | recto_core::BlockKind::Separator);
-            return chapter.blocks.iter().filter(has_words).flat_map(|block| sentences(block.start, &block.text)).collect();
-        }
-        let text = chapter.text();
-        let mut nearby = Vec::new();
-        for away in [-2, -1, 1, 2] {
-            // Not kept, as only their edges are looked at.
-            if let Some(page) = usize::try_from(index as i64 + away).ok().and_then(|page| self.book.chapter(page).ok()) {
-                nearby.push((away, page.text()));
-            }
-        }
-        let body = body_of(&text, &nearby);
-        sentences(text[..body.start].encode_utf16().count() as u32, &text[body])
     }
 
     fn area(&mut self, page: usize) -> Area {
@@ -461,10 +438,6 @@ impl Worker {
             Ask::Enlarge(path, width, tone) => {
                 let picture = self.open.as_mut().and_then(|open| open.picture(&path, width, tone));
                 self.send(Answer::Large(path, picture))
-            }
-            Ask::Prose(chapter) => {
-                let sentences = self.open.as_mut().map(|open| open.prose(chapter)).unwrap_or_default();
-                self.send(Answer::Prose(chapter, sentences))
             }
             Ask::Within(chapter, share) => {
                 let length = self.open.as_mut().and_then(|open| open.chapter(chapter)).map_or(0, |chapter| chapter.length);

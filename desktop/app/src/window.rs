@@ -18,7 +18,7 @@ use crate::keys::{Command, Group};
 use crate::migration::App;
 use crate::page;
 use crate::preferences::{Choice, Preferences, Tab};
-use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, PickFonts, Reader, Share, Tell, Room, SECOND, ShowSettings};
+use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, PickFonts, Reader, Share, Room, SECOND, ShowSettings};
 use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
 use crate::fonts;
@@ -79,7 +79,7 @@ struct Beside {
     reader: Entity<Reader>,
     /// How far it has come into view.
     joins: Glide,
-    _known: [Subscription; 7],
+    _known: [Subscription; 6],
     _hears: Task<()>,
 }
 
@@ -213,7 +213,6 @@ impl Recto {
         cx.subscribe_in(&reader, window, |this, _, _: &ShowSettings, window, cx| this.look_settings(window, cx)).detach();
         cx.subscribe_in(&reader, window, |this, _, _: &Dock, window, cx| this.dock(true, window, cx)).detach();
         cx.subscribe(&reader, |this, _, _: &PickFonts, cx| this.pick(Pick::Fonts, cx)).detach();
-        cx.subscribe(&reader, |this, _, tell: &Tell, cx| this.tell(tell, cx)).detach();
         cx.subscribe_in(&reader, window, |this, _, share: &Share, window, cx| this.show_card(share.0.clone(), window, cx)).detach();
         cx.subscribe(&reader, |this, first, _: &Changed, cx| {
             let settings = first.read(cx).settings.clone();
@@ -647,11 +646,6 @@ impl Recto {
         }
     }
 
-    fn tell(&mut self, tell: &Tell, cx: &mut Context<Self>) {
-        self.message = Some(tell.0.clone());
-        cx.notify();
-    }
-
     /// A passage as a picture, over everything else.
     fn show_card(&mut self, quote: Quote, window: &mut Window, cx: &mut Context<Self>) {
         let colors = theme::settled(&self.reader.read(cx).settings.theme, window.appearance());
@@ -765,7 +759,6 @@ impl Recto {
                     let settings = second.read(cx).settings.clone();
                     this.reader.update(cx, |reader, cx| reader.adopt(&settings, cx));
                 }),
-                cx.subscribe(&reader, |this, _, tell: &Tell, cx| this.tell(tell, cx)),
                 cx.subscribe(&reader, |this, _, _: &PickFonts, cx| this.pick(Pick::Fonts, cx)),
                 cx.subscribe_in(&reader, window, |this, _, share: &Share, window, cx| this.show_card(share.0.clone(), window, cx)),
             ];

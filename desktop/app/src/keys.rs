@@ -64,9 +64,8 @@ commands! {
     Bookmark Book "bookmark" "Bookmark" ["b"];
     Look Book "look" "Theme, font and text size" ["a"];
     Scroll Book "scroll" "Scroll or turn pages" ["s"];
-    Auto Book "auto" "Let the text move by itself" ["p"];
-    Aloud Book "aloud" "Read aloud" ["r"];
-    Sleep Book "sleep" "Sleep timer" ["t"];
+    Auto Book "auto" "Auto-scroll" ["p"];
+    Sleep Book "sleep" "Sleep timer for auto-scroll" ["t"];
     Focus Book "focus" "One paragraph at a time" ["z"];
     Larger Book "larger" "Larger" ["+", "=", "ctrl-+", "ctrl-="];
     Smaller Book "smaller" "Smaller" ["-", "ctrl--"];

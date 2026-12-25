@@ -66,9 +66,6 @@ pub struct Style {
 /// Steps of the warm light, and of how fast the text moves by itself.
 pub const WARMEST: usize = 5;
 pub const PACES: usize = 12;
-/// How fast books are read aloud, as on the phone.
-pub const SPEEDS: [f32; 6] = [0.8, 1.0, 1.2, 1.4, 1.6, 2.0];
-pub const SPEED_NAMES: [&str; 6] = ["0.8×", "1×", "1.2×", "1.4×", "1.6×", "2×"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -101,8 +98,6 @@ pub struct Settings {
     pub awake: bool,
     /// How fast the text moves by itself, by step.
     pub pace: usize,
-    /// One of [`SPEEDS`].
-    pub voice: usize,
     pub goals: Goals,
     pub keys: Keys,
     /// Order of the shelf, one of [`crate::shelf::Sort::ALL`].
@@ -127,7 +122,7 @@ impl Style {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), accent: 0, glow: 2, family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), styles: BTreeMap::new(), warmth: 0, crop: false, awake: false, pace: 3, voice: 1, goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false, look_in_book: false }
+        Self { theme: "Auto".into(), accent: 0, glow: 2, family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), styles: BTreeMap::new(), warmth: 0, crop: false, awake: false, pace: 3, goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false, look_in_book: false }
     }
 }
 
@@ -223,7 +218,6 @@ impl Settings {
             crop: flag("crop", default.crop),
             awake: flag("awake", default.awake),
             pace: number("pace", default.pace).min(PACES - 1),
-            voice: number("voice", default.voice).min(SPEEDS.len() - 1),
             goals: Goals::from_json(value),
             keys: Keys::from_json(&value["keys"]),
             sort: number("sort", 0).min(4),
@@ -270,7 +264,7 @@ impl Settings {
         let rest = json!({
             "theme": self.theme, "accent": self.accent, "glow": self.glow, "spread": self.spread, "print": self.print,
             "styles": self.styles.iter().map(|(id, style)| (id.to_string(), style.to_json())).collect::<serde_json::Map<_, _>>(),
-            "warmth": self.warmth, "crop": self.crop, "awake": self.awake, "pace": self.pace, "voice": self.voice,
+            "warmth": self.warmth, "crop": self.crop, "awake": self.awake, "pace": self.pace,
             "rightToLeft": self.right_to_left.iter().map(|(id, is)| (id.to_string(), json!(is))).collect::<serde_json::Map<_, _>>(), "sort": self.sort,
             "rail": self.rail, "railInBook": self.rail_in_book, "lookInBook": self.look_in_book,
         });

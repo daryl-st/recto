@@ -154,7 +154,9 @@ impl Reader {
             words = words.child(tab.on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))));
         }
         // This one opens at the other side of the page.
-        words = words.child(div().flex_1()).child(page::icon("open look", "type", "Look", false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))));
+        words = words.child(div().flex_1())
+            .child(page::icon("auto", "play", if self.auto.is_some() { "Stop auto-scroll" } else { "Auto-scroll" }, self.auto.is_some(), colors).on_click(cx.listener(|this, _, _, cx| this.toggle_auto(cx))))
+            .child(page::icon("open look", "type", "Look", false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))));
         let body = match self.part {
             Part::Contents if self.toc().is_empty() => {
                 div().flex_1().px(px(24.0)).pt(px(6.0)).text_size(px(14.0)).text_color(color(colors.muted)).child("This book has no contents.").into_any_element()

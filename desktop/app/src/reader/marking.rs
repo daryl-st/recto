@@ -223,10 +223,6 @@ impl Reader {
         if self.auto.is_some() {
             return self.pause_auto(cx);
         }
-        // A click in the text has it read from there.
-        if let Some(place) = self.spot(x, y).filter(|_| self.aloud.is_some() && self.is_on_text(x, y)) {
-            return self.read_from(place, cx);
-        }
         // Text is for selecting; the margins turn the page.
         if !self.scrolls() && !self.is_on_text(x, y) {
             let forward = if self.is_right_to_left() { x < width * 0.65 } else { x > width * 0.35 };
@@ -411,9 +407,6 @@ impl Reader {
         for (index, hit) in self.search.hits.iter().enumerate().filter(|(_, hit)| hit.chapter as usize == chapter) {
             let strength = if self.search.at == Some(index) { 0.45 } else { 0.18 };
             add(hit.start, hit.end, color(colors.accent).opacity(strength), None);
-        }
-        if let Some((_, said)) = self.said_now().filter(|(said, _)| *said == chapter) {
-            add(said.start, said.end, color(colors.accent).opacity(if colors.dark { 0.2 } else { 0.15 }), None);
         }
         if let Some(selection) = self.selection.as_ref().filter(|s| s.chapter == chapter && s.editing == 0) {
             add(selection.range.start, selection.range.end, color(colors.accent).opacity(0.26), None);

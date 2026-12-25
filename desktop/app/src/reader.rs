@@ -1,13 +1,13 @@
 //! The reader: one sheet with the book on it. Everything else waits at the
 //! edges of the window until it is asked for.
 
-mod aloud;
 mod finding;
 mod focusing;
 mod looking;
 mod marking;
 mod moving;
 pub mod pages;
+mod sleep;
 mod words;
 
 use std::collections::HashMap;
@@ -44,14 +44,13 @@ use crate::press::{Button, LEFT, Pace, scroller};
 use crate::theme::{Palette, color, palette, settled, warm_white};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, Tone, WHITE};
 
-pub use aloud::Tell;
 pub use marking::marker;
 pub use finding::{Part, snippet};
-use aloud::{Aloud, Sleep};
 use finding::Search;
 use focusing::Focus;
 use looking::Large;
 use moving::Auto;
+use sleep::Sleep;
 use pages::Fixtures;
 use marking::{Card, Known, Press, Selection, Tint};
 
@@ -313,7 +312,6 @@ pub struct Reader {
     speed: Option<Speed>,
     counted_words: Option<((usize, u32, u32), Words)>,
     auto: Option<Auto>,
-    aloud: Option<Aloud>,
     sleep: Option<Sleep>,
     /// The timer ran out, and nobody touched anything since.
     is_asleep: bool,
@@ -421,7 +419,6 @@ impl Reader {
             speed: None,
             counted_words: None,
             auto: None,
-            aloud: None,
             sleep: None,
             is_asleep: false,
             lit: None,
@@ -639,7 +636,6 @@ impl Reader {
         self.save();
         self.is_in_view = false;
         self.stop_auto(cx);
-        self.stop_aloud(cx);
         let read = self.clock.stop(self.sides(), Instant::now());
         self.tell_read(read);
         _ = self.asks.send(Ask::Settle);
@@ -673,7 +669,6 @@ impl Reader {
                 }
             }
             Answer::Leads(place) => self.jump(place, cx),
-            Answer::Prose(chapter, sentences) => self.prose_came(chapter, sentences, cx),
             Answer::Speed(speed) => self.speed = speed,
             Answer::Large(path, picture) => self.large_came(&path, picture, window),
             Answer::Note(page, place) => self.note = Some(Note { page, place, at: self.clicked }),
@@ -705,7 +700,6 @@ impl Reader {
         }
         (self.selection, self.card, self.press) = (None, None, None);
         (self.auto, self.counted_words, self.pulled) = (None, None, None);
-        self.stop_aloud(cx);
         if self.lit.take().is_some() {
             // It goes on in the next book, from its first page.
             self.toggle_focus(cx);
@@ -1060,9 +1054,6 @@ impl Reader {
     }
 
     fn go(&mut self, place: Place, cx: &mut Context<Self>) {
-        if let Some(aloud) = &mut self.aloud {
-            aloud.leapt = true;
-        }
         self.forward = place >= self.place;
         self.going = Some(Going::To(place));
         self.prepare();
@@ -1192,9 +1183,6 @@ impl Reader {
             if self.auto.is_some() && self.card.is_none() {
                 return self.stop_auto(cx);
             }
-            if self.aloud.is_some() && self.card.is_none() {
-                return self.stop_aloud(cx);
-            }
             if !self.close_all(cx) && !self.end_search() {
                 cx.emit(Leave);
             }
@@ -1207,7 +1195,7 @@ impl Reader {
 
     pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         let (is_fixed, has_plates) = (self.fixed.is_some(), self.has_plates());
-        let (is_large, is_auto, is_aloud) = (self.large.is_some(), self.auto.is_some(), self.aloud.is_some());
+        let (is_large, is_auto) = (self.large.is_some(), self.auto.is_some());
         match command {
             Command::Larger if is_large => self.zoom_large(1.3, None, cx),
             Command::Smaller if is_large => self.zoom_large(1.0 / 1.3, None, cx),
@@ -1217,11 +1205,7 @@ impl Reader {
             Command::Onward if is_auto => self.pause_auto(cx),
             Command::Larger if is_auto => self.hurry(1, cx),
             Command::Smaller if is_auto => self.hurry(-1, cx),
-            Command::Aloud => self.toggle_aloud(cx),
-            Command::Onward if is_aloud => self.pause_aloud(cx),
-            Command::Larger if is_aloud => self.speak_faster(1, cx),
-            Command::Smaller if is_aloud => self.speak_faster(-1, cx),
-            Command::Sleep if is_auto || is_aloud => self.next_sleep(cx),
+            Command::Sleep if is_auto => self.next_sleep(cx),
             Command::Focus => self.toggle_focus(cx),
             Command::Down | Command::Up if self.step_focus(command == Command::Down, cx) => {}
             Command::Marker1 => self.highlight(0, cx),
@@ -1625,11 +1609,12 @@ impl Reader {
             .when(has_room, |crown| crown.child(page::icon("dock look", "sidebar-right", if is_docked { "Let this hide" } else { "Keep this here" }, false, colors).on_click(cx.listener(|this, _, _, cx| this.dock_look(cx)))))
             .child(page::icon("close look", "close", "Close", false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))));
         let inside = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(28.0)).pt(px(20.0)).pb(px(28.0)).child(controls.papers(self.shows_dark)).child(controls.warmth());
+        let auto = self.auto_word(colors, cx);
         let inside = if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
             let step = |id: &'static str, sign: &'static str| div().id(id).press(id, colors).size(px(32.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(17.0)).text_color(color(colors.muted))
                 .cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.line).opacity(0.5)).text_color(color(colors.ink))).child(sign);
-            inside.child(heading("Page", colors).mt(px(34.0))).when(!fixed.is_long, |look| look.child(controls.turns()))
+            inside.child(heading("Page", colors).mt(px(34.0))).when(!fixed.is_long, |look| look.child(controls.turns()).child(auto))
                 .child(div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child("Size")).child(step("Smaller", "−").on_click(resize(1.0 / 1.2)))
                     .child(div().w(px(48.0)).text_center().text_size(px(13.0)).child(format!("{:.0}%", self.zoom() * 100.0))).child(step("Larger", "+").on_click(resize(1.2))))
                 .when(!fixed.kind.is_comic, |look| look.child(controls.print()).when(!self.scrolls(), |look| look.child(controls.crop())))
@@ -1641,7 +1626,7 @@ impl Reader {
         } else {
             inside.child(heading("Text", colors).mt(px(38.0)).mb(px(-4.0))).child(controls.sizes())
                 .child(heading("Font", colors).mt(px(34.0))).child(controls.fonts())
-                .child(heading("Page", colors).mt(px(34.0))).child(controls.turns())
+                .child(heading("Page", colors).mt(px(34.0))).child(controls.turns()).child(auto)
                 .children(self.book.as_ref().map(|book| book.id).map(|book| {
                     let is_own = self.settings.styles.contains_key(&book);
                     controls.switch("Only for this book", is_own, move |s| {
@@ -1722,7 +1707,6 @@ impl Render for Reader {
         self.fit(width, height, now, cx);
         self.roll_on(now, cx);
         self.flow(now, window, cx);
-        self.mind_voice(cx);
         self.keep_lit(now, window, cx);
         if self.fixed.is_some() {
             // What rolled or was pulled is put where it belongs.
@@ -1747,7 +1731,7 @@ impl Render for Reader {
         let foot = 1.0 - line.as_ref().map_or(0.0, |(seen, _)| *seen);
         let footer = self.footer(colors).map(|footer| footer.text_color(color(colors.muted).opacity(foot)));
         let line = line.map(|(_, line)| line);
-        let auto = self.auto_bar(colors, now, window, cx).or_else(|| self.aloud_bar(colors, now, window, cx));
+        let auto = self.auto_bar(colors, now, window, cx);
         let large = self.large(colors, now, window, cx);
         let margin = self.margin(colors, width, height, window, cx);
         let card = self.card(colors, width, height, window, cx);

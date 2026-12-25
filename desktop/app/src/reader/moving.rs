@@ -8,7 +8,6 @@ use crate::diary::Speed;
 use crate::motion::{MEDIUM, SHORT, follow};
 use crate::settings::PACES;
 
-use super::aloud::{bar_line, bar_of, bar_over, bar_word};
 use super::*;
 
 /// The controls are gone this long after the pointer moved.
@@ -61,7 +60,6 @@ impl Reader {
         if self.auto.is_some() {
             return self.stop_auto(cx);
         }
-        self.stop_aloud(cx);
         self.close_all(cx);
         let was_paged = !self.scrolls();
         if was_paged {
@@ -73,9 +71,17 @@ impl Reader {
         cx.notify();
     }
 
+    /// Starts it, where pages or scrolling are chosen.
+    pub(super) fn auto_word(&self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let (key, is_on) = (self.worn.keys.get(Command::Auto).first().map(|key| crate::keys::shown(key)), self.auto.is_some());
+        div().mt(px(10.0)).ml(px(-10.0)).flex().items_center()
+            .child(page::choice("auto-scroll", if is_on { "Stop auto-scroll" } else { "Start auto-scroll" }, Some("play"), false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_auto(cx))))
+            .children(key.map(|key| div().ml(px(8.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(key)))
+    }
+
     pub(super) fn stop_auto(&mut self, cx: &mut Context<Self>) {
         let auto = self.auto.take();
-        if auto.is_some() && self.aloud.is_none() {
+        if auto.is_some() {
             self.sleep = None;
         }
         if auto.is_some_and(|auto| auto.was_paged) {
@@ -109,7 +115,7 @@ impl Reader {
             self.auto = None;
         }
         let is_covered = self.card.is_some() || self.note.is_some() || self.large.is_some() || self.press.is_some() || self.pulled.is_some()
-            || self.contents.is_open() || self.looks.is_open() || !self.is_in_view || !window.is_window_active();
+            || self.contents.is_open() || self.looks.is_open() || !self.is_in_view;
         let speed = pace(self.worn.pace);
         let Some(auto) = self.auto.as_mut().filter(|auto| !auto.is_paused) else { return };
         if is_covered {
@@ -244,6 +250,25 @@ impl Reader {
             _ => format!("{} h {} min left in chapter", minutes / 60, minutes % 60),
         })
     }
+}
+
+/// Where the controls of the moving text are.
+fn bar_over(bottom: f32) -> gpui::Div {
+    div().absolute().bottom(px(bottom)).left_0().right_0().flex().justify_center()
+}
+
+fn bar_of(id: &'static str, colors: Palette) -> Stateful<gpui::Div> {
+    div().id(id).occlude().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .p(px(5.0)).flex().items_center().rounded(px(12.0)).text_size(px(13.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_md()
+}
+
+fn bar_word(id: &'static str, name: &'static str, colors: Palette) -> Stateful<gpui::Div> {
+    div().id(id).press(name, colors).h(px(34.0)).min_w(px(34.0)).px(px(10.0)).flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+        .text_color(color(colors.muted)).hover(|word| word.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45)))
+}
+
+fn bar_line(colors: Palette) -> gpui::Div {
+    div().w(px(1.0)).h(px(18.0)).mx(px(5.0)).bg(color(colors.line))
 }
 
 #[cfg(test)]

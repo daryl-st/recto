@@ -243,9 +243,9 @@ Two books side by side, tabs, editing details and covers in bulk, reading aloud,
 
 ### What the phone had and the desktop did not (December 25)
 
-- [x] Auto-scroll, a look for one book, large pictures, cutting off white edges, warm light, a line through the book, time left, focus mode. Keeping the screen on is a setting, off by default.
+- [x] Auto-scroll (`P`, the sidebar, Look or `Ctrl+K`), a look for one book, large pictures, cutting off white edges, warm light, a line through the book, time left, focus mode. Keeping the screen on is a setting, off by default.
 - [x] Your own fonts; notes and places from KOReader, ReadEra and Moon+ Reader.
 - [x] Quote cards, saved as a picture. Copying the picture is not possible, as GPUI only puts text on the clipboard on Linux.
-- [x] Reading aloud through speech-dispatcher, with speed and a sleep timer. It needs a voice, such as `espeak-ng`; so far tried only with a silent stand-in.
+- Reading aloud was built and taken out again, as the user does not need it now (December 25). It is in commit e7eb18f. The sleep timer stays, for auto-scroll.
 - [x] A month and a year to look back on, from Reading time, with a picture to save.
 - Left out on purpose: volume keys, one-handed taps, brightness edge, turn lock.

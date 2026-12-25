@@ -32,6 +32,7 @@ use crate::scholar::{Anchors, Question, Reply};
 use crate::settings::{FAMILIES, Settings};
 use crate::strip;
 use crate::tiles::Drawing;
+use crate::page;
 use crate::press::{Button, scroller};
 use crate::theme::{PALETTES, Palette, color, palette};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
@@ -1332,11 +1333,12 @@ impl Reader {
             let is_current = index == current;
             let (chapter, anchor) = (entry.chapter, entry.anchor.clone());
             list = list.child(
-                div().id(("entry", index)).press(entry.title.clone(), colors).aria_selected(is_current).flex().items_center().min_h(px(36.0)).py(px(7.0)).pr(px(10.0))
+                div().id(("entry", index)).press(entry.title.clone(), colors).aria_selected(is_current).relative().flex().items_center().min_h(px(34.0)).py(px(7.0)).pr(px(10.0))
                     .pl(px(12.0 + 14.0 * entry.depth.min(4) as f32)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .text_size(px(14.0)).line_height(relative(1.35))
-                    .text_color(color(if is_current { colors.accent } else { colors.ink }))
-                    .hover(|row| row.bg(color(colors.line).opacity(0.55)))
+                    .text_color(color(if is_current { colors.ink } else { colors.muted }))
+                    .when(is_current, |row| row.bg(color(colors.paper)).shadow_sm())
+                    .when(!is_current, |row| row.hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45))))
                     .child(div().flex_1().min_w_0().child(entry.title.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // A place within a chapter is found by the worker.
@@ -1351,12 +1353,12 @@ impl Reader {
     /// The panel on the left, around the part of it that is open.
     fn around_parts(&self, words: gpui::Div, body: gpui::AnyElement, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let book = self.book.as_ref()?;
-        let head = div().px(px(24.0)).pt(px(26.0)).pb(px(12.0))
-            .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).line_height(relative(1.25)).child(book.title.clone()))
+        let head = div().flex_none().px(px(24.0)).pt(px(26.0)).pb(px(16.0))
+            .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).line_height(relative(1.25)).line_clamp(3).child(book.title.clone()))
             .child(div().mt(px(6.0)).text_size(px(13.0)).text_color(color(colors.muted)).child(book.author.clone()));
-        let open = div().id("open").press("All books", colors).mx(px(12.0)).mb(px(12.0)).px(px(12.0)).h(px(40.0)).flex().items_center().justify_between()
+        let open = div().id("open").press("All books", colors).flex_none().mx(px(12.0)).mt(px(6.0)).mb(px(10.0)).px(px(12.0)).h(px(34.0)).flex().items_center().justify_between()
             .rounded(px(8.0)).cursor(CursorStyle::PointingHand).text_size(px(14.0)).text_color(color(colors.muted))
-            .hover(|row| row.bg(color(colors.line).opacity(0.55)))
+            .hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45)))
             .child("All books")
             .child(div().text_size(px(12.0)).child("Esc"))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -1375,66 +1377,73 @@ impl Reader {
 
     fn look(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let settings = &self.settings;
-        let heading = |text: &'static str| div().mt(px(22.0)).mb(px(8.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(text);
-        let mut themes = div().flex().flex_wrap().gap(px(8.0));
-        let auto = palette("Auto", gpui::WindowAppearance::Light);
-        for theme in std::iter::once(Palette { name: "Auto", ..auto }).chain(PALETTES) {
-            let is_chosen = settings.theme == theme.name;
-            themes = themes.child(
-                div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).w(px(62.0)).h(px(48.0)).rounded(px(8.0)).border_1().cursor(CursorStyle::PointingHand)
-                    .border_color(color(if is_chosen { colors.accent } else { colors.line }))
-                    .when(is_chosen, |swatch| swatch.border_2())
-                    .bg(color(theme.paper)).text_color(color(theme.ink)).text_size(px(12.0))
-                    .flex().items_center().justify_center().child(theme.name)
-                    .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.theme = theme.name.into()))),
-            );
-        }
-        let mut fonts = div().flex().gap(px(8.0));
-        for (index, (name, family)) in FAMILIES.into_iter().enumerate() {
-            let is_chosen = settings.family == index;
-            fonts = fonts.child(
-                div().id(name).press(name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).flex_1().h(px(44.0)).rounded(px(8.0)).border_1().cursor(CursorStyle::PointingHand)
-                    .border_color(color(if is_chosen { colors.accent } else { colors.line }))
-                    .flex().items_center().justify_center().font_family(family).text_size(px(15.0)).child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.family = index))),
-            );
-        }
-        let button = |id: (&'static str, usize), sign: &'static str| {
-            div().id(id).press(format!("{}, {}", id.0, if id.1 == 0 { "less" } else { "more" }), colors).size(px(40.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(18.0))
-                .cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.line).opacity(0.55))).child(sign)
+        let heading = |text: &'static str| div().mt(px(24.0)).mb(px(10.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(text);
+        let disc = |name: &'static str, inside: gpui::Div| {
+            let is_chosen = settings.theme == name;
+            div().id(name).press(name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).size(px(36.0)).p(px(2.0)).rounded_full().border_2().cursor(CursorStyle::PointingHand)
+                .border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() })
+                .when(!is_chosen, |disc| disc.hover(|disc| disc.border_color(color(colors.muted).opacity(0.4))))
+                .child(inside.size_full().rounded_full().border_1().border_color(color(colors.muted).opacity(0.35)))
+                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.theme = name.into())))
         };
-        let row = |label: &'static str| div().h(px(44.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child(label));
+        // Light ones, dark ones, and the one that is whichever the desktop is.
+        let [light, dark] = [true, false].map(|is_light| {
+            PALETTES.into_iter().filter(|theme| theme.dark != is_light).fold(div().flex().flex_wrap().gap(px(2.0)).ml(px(-5.0)), |row, theme| {
+                row.child(disc(theme.name, div().bg(color(theme.paper)).flex().items_center().justify_center().text_size(px(12.0)).text_color(color(theme.ink)).font_family(FAMILIES[0].1).child("a")))
+            })
+        });
+        let half = |window| color(palette("Auto", window).paper);
+        let auto = div().overflow_hidden().flex()
+            .child(div().w(px(15.0)).h_full().rounded_l_full().bg(half(gpui::WindowAppearance::Light)))
+            .child(div().w(px(15.0)).h_full().rounded_r_full().bg(half(gpui::WindowAppearance::Dark)));
+        let dark = dark.child(disc("Auto", auto));
+        let button = |id: (&'static str, usize), sign: &'static str| {
+            div().id(id).press(format!("{}, {}", id.0, if id.1 == 0 { "less" } else { "more" }), colors).size(px(30.0)).rounded(px(6.0)).flex().items_center().justify_center().text_size(px(16.0))
+                .text_color(color(colors.muted)).cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.paper)).text_color(color(colors.ink))).child(sign)
+        };
+        let row = |label: &'static str| div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child(label));
+        let steps = |value: String, wide: f32, less: Stateful<gpui::Div>, more: Stateful<gpui::Div>| {
+            page::track(colors).items_center().child(less).child(div().w(px(wide)).text_center().text_size(px(13.0)).child(value)).child(more)
+        };
         let stepper = |label: &'static str, value: String, step: fn(&mut Settings, i32)| {
-            row(label)
-                .child(button((label, 0), "−").on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| step(s, -1)))))
-                .child(div().w(px(30.0)).text_center().text_color(color(colors.muted)).child(value))
-                .child(button((label, 1), "+").on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| step(s, 1)))))
+            row(label).child(steps(
+                value,
+                28.0,
+                button((label, 0), "−").on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| step(s, -1)))),
+                button((label, 1), "+").on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| step(s, 1)))),
+            ))
         };
         let switch = |label: &'static str, on: bool, flip: fn(&mut Settings)| {
             row(label).id(label).press(label, colors).role(Role::Switch).aria_toggled(on.into()).cursor(CursorStyle::PointingHand)
                 .child(
-                    div().w(px(38.0)).h(px(22.0)).rounded_full().p(px(3.0)).flex()
+                    div().w(px(34.0)).h(px(20.0)).rounded_full().p(px(3.0)).flex()
                         .bg(color(if on { colors.accent } else { colors.line })).when(on, |s| s.justify_end())
-                        .child(div().size(px(16.0)).rounded_full().bg(color(if on { colors.on_accent } else { colors.paper }))),
+                        .child(div().size(px(14.0)).rounded_full().bg(color(if on { colors.on_accent } else { colors.paper }))),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.change(cx, flip)))
         };
-        let panel = scroller("look", &self.look_scroll).px(px(22.0)).pb(px(20.0)).child(heading("Theme")).child(themes);
+        let turning = || {
+            [("Pages", false), ("Scroll", true)].into_iter().fold(page::track(colors).mb(px(8.0)), |track, (name, scrolls)| {
+                track.child(page::choice(name, name, settings.scroll == scrolls, colors).on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.scroll = scrolls))))
+            })
+        };
+        let panel = scroller("look", &self.look_scroll).px(px(24.0)).pt(px(4.0)).pb(px(20.0))
+            .child(heading("Theme").flex().child(div().flex_1().child(settings.theme.clone()).text_color(color(colors.ink)).text_right()))
+            .child(light).child(dark);
         let hint = settings.keys.get(Command::Shortcuts).first().map(|key| shown(key));
-        let shortcuts = row("Keyboard shortcuts").id("shortcuts").press("Keyboard shortcuts", colors).mt(px(14.0)).border_t_1().border_color(color(colors.line)).cursor(CursorStyle::PointingHand)
+        let shortcuts = row("Keyboard shortcuts").id("shortcuts").press("Keyboard shortcuts", colors).mt(px(18.0)).text_color(color(colors.muted)).hover(|row| row.text_color(color(colors.ink))).cursor(CursorStyle::PointingHand)
             .children(hint.map(|key| div().text_color(color(colors.muted)).child(key))).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowKeys)));
+        let fonts = FAMILIES.into_iter().enumerate().fold(page::track(colors).h(px(40.0)), |track, (index, (name, family))| {
+            track.child(page::choice(name, name, settings.family == index, colors).font_family(family).text_size(px(15.0)).on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.family = index))))
+        });
         if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
             let is_long = fixed.is_long;
-            return panel.child(heading("Page"))
+            return panel.child(heading("Page")).when(!is_long, |look| look.child(turning()))
                 .child(
-                    row("Size")
-                        .child(button(("size", 0), "−").on_click(resize(1.0 / 1.2)))
-                        .child(div().w(px(46.0)).text_center().text_color(color(colors.muted)).child(format!("{:.0}%", self.zoom() * 100.0)))
-                        .child(button(("size", 1), "+").on_click(resize(1.2))),
+                    row("Size").child(steps(format!("{:.0}%", self.zoom() * 100.0), 46.0, button(("size", 0), "−").on_click(resize(1.0 / 1.2)), button(("size", 1), "+").on_click(resize(1.2)))),
                 )
                 .when(!fixed.kind.is_comic, |look| look.child(switch("On the theme’s paper", settings.print, |s| s.print = !s.print)))
-                .when(!is_long, |look| look.child(switch("Scroll instead of pages", settings.scroll, |s| s.scroll = !s.scroll)))
                 .when(!self.scrolls(), |look| {
                     let (is, book) = (self.is_right_to_left(), self.book.as_ref().map_or(0, |book| book.id));
                     look.child(switch("Two pages if there is room", settings.spread, |s| s.spread = !s.spread)).child(
@@ -1446,13 +1455,12 @@ impl Reader {
         }
         panel
             .child(heading("Font")).child(fonts)
-            .child(heading("Page"))
+            .child(heading("Page")).child(turning())
             .child(stepper("Text size", settings.size.to_string(), |s, by| s.step_size(by)))
             .child(stepper("Line spacing", (settings.spacing + 1).to_string(), |s, by| s.step_spacing(by as isize)))
             .child(stepper("Line length", (settings.measure + 1).to_string(), |s, by| s.step_measure(by as isize)))
             .child(switch("Even right edge", settings.justify, |s| s.justify = !s.justify))
             .child(switch("The book’s own styling", settings.book_style, |s| s.book_style = !s.book_style))
-            .child(switch("Scroll instead of pages", settings.scroll, |s| s.scroll = !s.scroll))
             .when(!settings.scroll, |look| look.child(switch("Two pages if there is room", settings.spread, |s| s.spread = !s.spread)))
             .child(shortcuts)
     }

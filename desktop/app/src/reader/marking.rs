@@ -515,45 +515,43 @@ impl Reader {
     fn menu(&self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let old = self.edited();
         let word = |id: &'static str, text: &'static str| {
-            div().id(id).press(text, colors).h(px(38.0)).px(px(12.0)).flex().items_center().rounded(px(8.0)).text_size(px(14.0)).cursor(CursorStyle::PointingHand)
-                .hover(|word| word.bg(color(colors.line).opacity(0.55))).child(text)
+            div().id(id).press(text, colors).h(px(34.0)).px(px(9.0)).flex().items_center().rounded(px(8.0)).text_size(px(13.0)).text_color(color(colors.muted)).cursor(CursorStyle::PointingHand)
+                .hover(|word| word.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45))).child(text)
         };
         let known = self.about(colors, cx);
         let note = old.filter(|mark| !mark.note.is_empty()).map(|mark| {
             div().id("note").press(format!("Edit note: {}", mark.note), colors).px(px(18.0)).pt(px(14.0)).pb(px(4.0)).text_size(px(14.0)).line_height(relative(1.45)).cursor(CursorStyle::PointingHand)
                 .child(mark.note.clone()).on_click(cx.listener(|this, _, window, cx| this.write(window, cx)))
         });
-        let mut dots = div().px(px(10.0)).pt(px(8.0)).flex().items_center();
+        let mut dots = div().p(px(6.0)).flex().items_center();
         for (index, tone) in MARKERS.into_iter().enumerate() {
             let is_chosen = old.is_some_and(|mark| mark.color as usize == index);
             dots = dots.child(
-                div().id(("marker", index)).press(format!("Highlight, color {}", index + 1), colors).aria_selected(is_chosen).size(px(40.0)).flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
-                    .hover(|dot| dot.bg(color(colors.line).opacity(0.55)))
-                    .child(div().size(px(22.0)).rounded_full().bg(color(tone)).when(is_chosen, |dot| dot.border_2().border_color(color(colors.ink))))
+                div().id(("marker", index)).press(format!("Highlight, color {}", index + 1), colors).aria_selected(is_chosen).size(px(32.0)).flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                    .hover(|dot| dot.bg(color(colors.line).opacity(0.45)))
+                    .child(div().size(px(18.0)).rounded_full().bg(color(tone)).when(is_chosen, |dot| dot.border_2().border_color(color(colors.ink))))
                     .on_click(cx.listener(move |this, _, _, cx| this.highlight(index as u32, cx))),
             );
         }
-        let dots = dots.child(div().flex_1()).when_some(old.map(|mark| mark.id), |dots, id| {
-            dots.child(word("remove", "Remove").text_color(color(colors.muted)).on_click(cx.listener(move |this, _, _, cx| {
-                _ = this.asks.send(Ask::Unmark(id));
-                this.put_away(cx);
+        let dots = dots.child(div().flex_1().min_w(px(4.0)))
+            .child(word("write", "Note").on_click(cx.listener(|this, _, window, cx| this.write(window, cx))))
+            .child(word("copy", "Copy").on_click(cx.listener(|this, _, _, cx| {
+                this.copy(cx);
                 cx.notify();
             })))
-        });
-        let has_note = old.is_some_and(|mark| !mark.note.is_empty());
-        div().children(known).children(note).child(dots).child(
-            div().px(px(8.0)).pt(px(2.0)).pb(px(8.0)).flex()
-                .child(word("write", if has_note { "Edit note" } else { "Note" }).on_click(cx.listener(|this, _, window, cx| this.write(window, cx))))
-                .child(word("copy", "Copy").on_click(cx.listener(|this, _, _, cx| {
-                    this.copy(cx);
+            .map(|dots| match old.map(|mark| mark.id) {
+                Some(id) => dots.child(word("remove", "Remove").on_click(cx.listener(move |this, _, _, cx| {
+                    _ = this.asks.send(Ask::Unmark(id));
+                    this.put_away(cx);
                     cx.notify();
-                })))
-                .child(word("search", "Search").on_click(cx.listener(|this, _, window, cx| {
+                }))),
+                None => dots.child(word("search", "Search").on_click(cx.listener(|this, _, window, cx| {
                     let text = this.selected_text();
                     this.put_away(cx);
                     this.look_for(&text, window, cx);
                 }))),
-        )
+            });
+        div().children(known).children(note).child(dots)
     }
 
     /// Who is named, or what the word means. Touching it tells more.

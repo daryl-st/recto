@@ -38,3 +38,20 @@ pub fn word(id: impl Into<SharedString>, name: &'static str, is_chosen: bool, co
         .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
         .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
 }
+
+/// What several choices lie on, of which one is made.
+pub fn track(colors: Palette) -> Div {
+    div().h(px(36.0)).p(px(3.0)).flex().rounded(px(8.0)).bg(color(colors.line).opacity(0.5))
+}
+
+/// One of them. The chosen one is a piece of paper, as in the rail.
+pub fn choice(id: impl Into<SharedString>, name: &'static str, is_chosen: bool, colors: Palette) -> Stateful<Div> {
+    div().id(id.into()).press(name, colors).aria_selected(is_chosen).flex_1().h_full().px(px(8.0)).flex().items_center().justify_center().rounded(px(6.0)).text_size(px(13.0))
+        .cursor(CursorStyle::PointingHand).text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|choice| choice.text_color(color(colors.ink)))
+        .when(is_chosen, |choice| choice.bg(color(colors.paper)).shadow_sm()).child(name)
+}
+
+/// Where something can be typed.
+pub fn field(colors: Palette, inside: impl IntoElement) -> Div {
+    div().h(px(36.0)).px(px(12.0)).flex().items_center().rounded(px(8.0)).bg(color(colors.paper)).text_size(px(14.0)).child(div().flex_1().min_w_0().child(inside))
+}

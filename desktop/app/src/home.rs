@@ -42,6 +42,8 @@ const THREAD: u32 = 0xFFF6E9;
 
 pub enum Wish {
     Open(ShelfBook),
+    /// Next to the book that is being read.
+    Beside(ShelfBook),
     /// Go on in the book that is open.
     GoOn,
     PickFile,
@@ -619,7 +621,7 @@ impl Home {
             let is_sure = self.sure == Some(what);
             let key = match what { Remove::Folder(id) => format!("folder {id}"), Remove::Collection(id) => format!("collection {id}"), Remove::Sync => "sync".into() };
             let label = if is_sure { format!("Remove {name}, press again to do it") } else { format!("Remove {name}") };
-            line(SharedString::from(key.clone()), colors).cursor(CursorStyle::Arrow)
+            line(SharedString::from(key.clone()), colors).cursor(CursorStyle::Arrow).text_color(color(colors.ink))
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(div().flex_none().text_size(px(12.0)).text_color(color(colors.muted)).child(note))
                 .child(
@@ -641,7 +643,7 @@ impl Home {
             inside = inside.child(removal(Remove::Folder(folder.id), folder.name.clone(), note, cx));
         }
         inside = inside
-            .child(line("add folder", colors).press("Add a folder", colors).text_color(color(colors.accent)).child("Add a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFolder))))
+            .child(line("add folder", colors).press("Add a folder", colors).child("Add a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFolder))))
             .when(!self.library.folders.is_empty(), |inside| {
                 inside.child(line("look", colors).press("Look for new books", colors).child("Look for new books").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Scan))))
             })
@@ -663,19 +665,21 @@ impl Home {
                     .child(line("sync now", colors).press("Sync now", colors).child("Sync now").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Sync))))
             }
             None => inside
-                .child(line("sync folder", colors).press("Sync through a folder", colors).text_color(color(colors.accent)).child("Sync through a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::SyncFolder))))
+                .child(line("sync folder", colors).press("Sync through a folder", colors).child("Sync through a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::SyncFolder))))
                 .child(said("Places and notes go to your phone and back through a folder that Syncthing or a similar app keeps the same on both.".into())),
         };
         inside.child(div().h(px(18.0))).child(heading("Backup", colors))
             .child(line("backup", colors).press("Back up everything", colors).child("Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
             .child(line("restore", colors).press("Restore a backup", colors).child("Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))))
-            .child(div().h(px(18.0)))
-            .child(line("shortcuts", colors).press("Keyboard shortcuts", colors).child(div().flex_1().child("Keyboard shortcuts")).child(hint(Command::Shortcuts)).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Shortcuts))))
+            // Where there is a rail, it has these.
+            .when(!is_docked(), |inside| {
+                inside.child(div().h(px(18.0))).child(line("shortcuts", colors).press("Keyboard shortcuts", colors).child(div().flex_1().child("Keyboard shortcuts")).child(hint(Command::Shortcuts)).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Shortcuts))))
+            })
     }
 
     fn details_panel(&mut self, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let index = self.library.books.iter().position(|book| Some(book.id) == self.detail)?;
-        let cover = self.cover(index, 96.0, colors, window.scale_factor());
+        let cover = self.standing(index, 104.0, colors, window.scale_factor());
         let book = self.library.books[index].clone();
         let id = book.id;
         let series = match book.series_index {
@@ -686,6 +690,12 @@ impl Home {
             (true, _) => "Finished".to_owned(),
             (_, true) => format!("{:.0}% read", book.progress * 100.0),
             _ => "Not started".to_owned(),
+        };
+        // Next to the one that is being read.
+        let can_stand_beside = self.reader.read(cx).reading().is_some_and(|(open, _)| open != id);
+        let big = |id: &'static str, name: &'static str, is_first: bool| {
+            div().id(id).press(name, colors).flex_1().h(px(38.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
+                .map(|button| if is_first { button.bg(color(colors.accent)).text_color(color(colors.on_accent)) } else { button.bg(color(colors.line).opacity(0.5)).hover(|button| button.bg(color(colors.line))) }).child(name)
         };
         let small = |text: String| div().mt(px(5.0)).text_size(px(13.0)).text_color(color(colors.muted)).child(text);
         let mut inside = scroller("details", &self.details_scroll).px(px(12.0)).pt(px(24.0)).pb(px(16.0))
@@ -699,13 +709,21 @@ impl Home {
                 ),
             )
             .children(self.stats.as_ref().filter(|(of, stats)| *of == id && stats.totals.seconds >= 60).map(|(_, stats)| about(stats, colors)))
-            .child(line("read", colors).press("Read", colors).text_color(color(colors.accent)).child("Read").on_click(cx.listener({
-                let book = book.clone();
-                move |this, _, _, cx| {
-                    this.close_all(cx);
-                    cx.emit(Wish::Open(book.clone()));
-                }
-            })))
+            .child(div().px(px(12.0)).pb(px(14.0)).flex().gap(px(8.0))
+                .child(big("read", "Read", true).on_click(cx.listener({
+                    let book = book.clone();
+                    move |this, _, _, cx| {
+                        this.close_all(cx);
+                        cx.emit(Wish::Open(book.clone()));
+                    }
+                })))
+                .when(can_stand_beside, |both| both.child(big("read beside", "Read beside", false).on_click(cx.listener({
+                    let book = book.clone();
+                    move |this, _, _, cx| {
+                        this.close_all(cx);
+                        cx.emit(Wish::Beside(book.clone()));
+                    }
+                })))))
             .child(line("finished", colors).press(if book.finished { "Mark as not finished" } else { "Mark as finished" }, colors).child(if book.finished { "Mark as not finished" } else { "Mark as finished" })
                 .on_click(cx.listener(move |this, _, _, _| this.ask(Errand::Finished(id, !book.finished)))))
             .child(line("reveal", colors).press("Show in its folder", colors).child("Show in its folder").on_click(cx.listener({
@@ -730,7 +748,7 @@ impl Home {
             );
         }
         self.field.update(cx, |field, _| field.colors = colors);
-        Some(inside.child(div().mx(px(12.0)).mt(px(6.0)).pb(px(4.0)).border_b_1().border_color(color(colors.line)).text_size(px(14.0)).child(self.field.clone())))
+        Some(inside.child(crate::page::field(colors, self.field.clone()).mt(px(6.0))))
     }
 
     fn colors(&self, window: &Window, cx: &Context<Self>) -> Palette {
@@ -763,8 +781,8 @@ const GAP: f32 = 28.0;
 
 /// A row of a panel that does something.
 fn line(id: impl Into<gpui::ElementId>, colors: Palette) -> Stateful<gpui::Div> {
-    div().id(id).min_h(px(38.0)).px(px(12.0)).flex().items_center().gap(px(8.0)).rounded(px(8.0)).text_size(px(14.0))
-        .cursor(CursorStyle::PointingHand).hover(|row| row.bg(color(colors.line).opacity(0.55)))
+    div().id(id).min_h(px(34.0)).px(px(12.0)).flex().items_center().gap(px(8.0)).rounded(px(8.0)).text_size(px(14.0)).text_color(color(colors.muted))
+        .cursor(CursorStyle::PointingHand).hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45)))
 }
 
 fn heading(text: &'static str, colors: Palette) -> gpui::Div {

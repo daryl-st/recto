@@ -127,27 +127,27 @@ impl Finder {
 impl Render for Finder {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors;
-        let mut rows = div().px(px(8.0)).pb(px(8.0));
+        let mut rows = div().px(px(10.0)).pb(px(10.0));
         for (row, &index) in self.found.iter().enumerate() {
             let entry = &self.entries[index];
             let action = entry.action.clone();
             rows = rows.child(
-                div().id(("found", row)).role(Role::Button).aria_label(format!("{}, {}", entry.name, entry.note)).aria_selected(row == self.at).h(px(42.0)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
-                    .when(row == self.at, |row| row.bg(color(colors.line).opacity(0.7)))
-                    .hover(|row| row.bg(color(colors.line).opacity(0.45)))
+                div().id(("found", row)).role(Role::Button).aria_label(format!("{}, {}", entry.name, entry.note)).aria_selected(row == self.at).h(px(38.0)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                    .text_color(color(if row == self.at { colors.ink } else { colors.muted }))
+                    .map(|line| if row == self.at { line.bg(color(colors.paper)).shadow_sm() } else { line.hover(|line| line.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45))) })
                     .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).when(matches!(entry.action, Action::Book(..)), |name| name.font_family(FAMILIES[0].1)).child(entry.name.clone()))
                     .child(div().flex_none().max_w(relative(0.4)).truncate().text_size(px(12.0)).text_color(color(colors.muted)).child(entry.note.clone()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(action.clone()))),
             );
         }
         let nothing = self.found.is_empty().then(|| div().px(px(12.0)).py(px(10.0)).text_size(px(14.0)).text_color(color(colors.muted)).child("Nothing by that name."));
-        div().absolute().inset_0().occlude().flex().justify_center().items_start().pt(relative(0.14)).px(px(16.0))
+        div().absolute().inset_0().occlude().bg(color(colors.surface).opacity(0.45)).flex().justify_center().items_start().pt(relative(0.14)).px(px(16.0))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Action::Close)))
             .child(
-                div().id("finder").w(px(560.0)).max_w_full().rounded(px(12.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
+                div().id("finder").w(px(560.0)).max_w_full().rounded(px(14.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().px(px(20.0)).pt(px(18.0)).pb(px(14.0)).text_size(px(18.0)).child(self.field.clone()))
+                    .child(div().px(px(22.0)).pt(px(20.0)).pb(px(16.0)).text_size(px(18.0)).child(self.field.clone()))
                     .child(rows.children(nothing)),
             )
     }

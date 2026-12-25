@@ -99,6 +99,7 @@ impl Recto {
         cx.subscribe_in(&reader, window, |this, _, _: &Leave, window, cx| this.leave_book(window, cx)).detach();
         cx.subscribe_in(&home, window, |this, _, wish: &Wish, window, cx| match wish {
             Wish::Open(book) => this.open_known(book.id, book.uri.clone().into(), window, cx),
+            Wish::Beside(book) => this.open_beside(book.id, book.uri.clone().into(), window, cx),
             Wish::GoOn => this.go_on(window, cx),
             Wish::Study(subject) => this.go_study(*subject, None, window, cx),
             Wish::Shortcuts => this.go_shortcuts(window, cx),
@@ -430,6 +431,8 @@ impl Recto {
             self.open_known(book.id, book.uri.into(), window, cx);
         }
     }
+
+    fn open_beside(&mut self, _id: i64, _path: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     fn open_known(&mut self, id: i64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         if self.reader.read(cx).reading().is_some_and(|(open, _)| open == id) {
@@ -817,7 +820,7 @@ impl Render for Recto {
                             .on_click(|_, _, cx| cx.stop_propagation())
                             .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).truncate().child(name))
                             .child(div().mt(px(6.0)).mb(px(18.0)).text_size(px(13.0)).text_color(color(if locked.wrong { colors.accent } else { colors.muted })).child(says))
-                            .child(div().pb(px(6.0)).border_b_1().border_color(color(colors.line)).text_size(px(17.0)).child(locked.field.clone())),
+                            .child(crate::page::field(colors, locked.field.clone()).h(px(44.0))),
                     )
             }))
             .children(self.finder.clone())

@@ -8,6 +8,7 @@ use super::{Reader, Side};
 use crate::bar::is_docked;
 use crate::scholar::{LIMIT, Question};
 use crate::settings::FAMILIES;
+use crate::page;
 use crate::press::{Button, scroller};
 use crate::theme::{Palette, color};
 
@@ -140,15 +141,9 @@ impl Reader {
 
     /// Opened again, the list is where reading is.
     pub(super) fn parts(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
-        let mut words = div().px(px(24.0)).pb(px(12.0)).flex().gap(px(20.0));
+        let mut words = page::track(colors).flex_none().mx(px(12.0)).mb(px(12.0));
         for (part, name) in [(Part::Contents, "Contents"), (Part::Marks, "Notes"), (Part::Search, "Search")] {
-            let is_chosen = part == self.part;
-            words = words.child(
-                div().id(name).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).h(px(34.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
-                    .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
-                    .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))),
-            );
+            words = words.child(page::choice(name, name, part == self.part, colors).on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))));
         }
         let body = match self.part {
             Part::Contents if self.toc().is_empty() => {
@@ -182,7 +177,7 @@ impl Reader {
                 div().id(("mark", mark.id as u64)).press(name, colors).px(px(12.0)).py(px(8.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .hover(|row| row.bg(color(colors.line).opacity(0.55)))
                     .child(
-                        div().pl(px(11.0)).border_l_2().border_color(tone)
+                        div().relative().pl(px(13.0)).child(div().absolute().left_0().top(px(3.0)).bottom(px(3.0)).w(px(3.0)).rounded(px(1.5)).bg(tone))
                             .child(div().font_family(FAMILIES[0].1).text_size(px(14.0)).line_height(relative(1.4)).line_clamp(if is_bookmark { 1 } else { 3 })
                                 .when(is_bookmark, |quote| quote.text_color(color(colors.muted))).child(if is_bookmark { format!("{quote}…") } else { quote }))
                             .when(!mark.note.is_empty(), |row| {
@@ -221,15 +216,15 @@ impl Reader {
                 })
                 .child(
                     div().id(("hit", index)).press(format!("{}{}{}", hit.before, hit.found, hit.after), colors).px(px(12.0)).py(px(7.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
-                        .when(is_current, |row| row.bg(color(colors.line).opacity(0.7)))
-                        .hover(|row| row.bg(color(colors.line).opacity(0.55)))
+                        .when(is_current, |row| row.bg(color(colors.paper)).shadow_sm())
+                        .when(!is_current, |row| row.hover(|row| row.bg(color(colors.line).opacity(0.45))))
                         .child(snippet(hit, colors))
                         .on_click(cx.listener(move |this, _, _, cx| this.go_to_hit(index, true, cx))),
                 )
                 .into_any_element()
         });
         div().flex_1().min_h_0().flex().flex_col()
-            .child(div().mx(px(24.0)).pb(px(6.0)).border_b_1().border_color(color(colors.line)).text_size(px(16.0)).child(self.typing.clone()))
+            .child(page::field(colors, self.typing.clone()).flex_none().mx(px(12.0)))
             .child(div().px(px(24.0)).py(px(9.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(said))
             .child(list(search.list.clone(), row).flex_1().min_h_0())
     }

@@ -38,7 +38,7 @@ const KEPT: usize = 72;
 const LINES: usize = 6;
 /// Book cloth for books without a cover, and the thread of their titles.
 const CLOTH: [u32; 6] = [0x7C3B26, 0x5B5A34, 0x2F5350, 0x6B4A2B, 0x5E3347, 0x3D4A63];
-pub const THREAD: u32 = 0xFFF6E9;
+const THREAD: u32 = 0xFFF6E9;
 
 pub enum Wish {
     Open(ShelfBook),
@@ -95,6 +95,8 @@ pub struct Home {
     frames: u64,
     /// The color of each cover that was seen, if it has one.
     lights: HashMap<i64, Option<Light>>,
+    /// Where the mark in the rail is, from its top.
+    pub mark: Option<Glide>,
     passage: Option<Page>,
     passage_of: Option<(i64, Place, Format)>,
     selected: Option<i64>,
@@ -142,7 +144,7 @@ impl Home {
             cell: 0.0,
             covers: HashMap::new(),
             frames: 0,
-            lights: HashMap::new(),
+            lights: HashMap::new(), mark: None,
             passage: None,
             passage_of: None,
             selected: None,
@@ -246,10 +248,6 @@ impl Home {
         let books = &self.library.books;
         let open = self.reader.read(cx).reading().and_then(|(id, _)| books.iter().position(|book| book.id == id));
         open.or_else(|| books.iter().position(|book| book.opened_at > 0 && !book.finished))
-    }
-
-    pub fn current_id(&self, cx: &gpui::App) -> Option<i64> {
-        self.current(cx).map(|index| self.library.books[index].id)
     }
 
     /// Fills the rows anew, as after a change of the library, order or width.
@@ -806,7 +804,7 @@ fn about(stats: &BookStats, colors: Palette) -> gpui::Div {
 }
 
 /// The cloth of a book without a cover.
-pub fn cloth(title: &str) -> u32 {
+fn cloth(title: &str) -> u32 {
     CLOTH[title.bytes().fold(7usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into())) % CLOTH.len()]
 }
 

@@ -42,6 +42,7 @@ pub fn frame(window: &Window) -> f32 {
 
 thread_local! {
     static DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static OUT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
 
 /// Whether the rail stands beside the sheet, rather than over it.
@@ -49,8 +50,21 @@ pub fn is_docked() -> bool {
     DOCKED.get()
 }
 
-pub fn dock(is_docked: bool) {
+/// `out` is how much of the rail is to be seen, from 0 to 1. While it slides,
+/// the sheet keeps its full width and is only pushed aside, so that nothing in
+/// it is laid out again for every frame.
+pub fn dock(is_docked: bool, out: f32) {
     DOCKED.set(is_docked);
+    OUT.set(out);
+}
+
+pub fn out() -> f32 {
+    OUT.get()
+}
+
+/// How far the sheet is pushed aside.
+pub fn pushed(window: &Window) -> f32 {
+    if is_docked() { 0.0 } else { out() * (RAIL - frame(window)) }
 }
 
 /// Where the sheet begins.

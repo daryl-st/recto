@@ -139,7 +139,7 @@ impl Reader {
     }
 
     /// Opened again, the list is where reading is.
-    pub(super) fn parts(&mut self, colors: Palette, scale: f32, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+    pub(super) fn parts(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let mut words = div().px(px(24.0)).pb(px(12.0)).flex().gap(px(20.0));
         for (part, name) in [(Part::Contents, "Contents"), (Part::Marks, "Notes"), (Part::Search, "Search")] {
             let is_chosen = part == self.part;
@@ -158,7 +158,7 @@ impl Reader {
             Part::Marks => self.marks_list(colors, cx).into_any_element(),
             Part::Search => self.hits_list(colors, cx).into_any_element(),
         };
-        self.around_parts(words, body, colors, scale, cx)
+        self.around_parts(words, body, colors, cx)
     }
 
     fn marks_list(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {

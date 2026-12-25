@@ -25,7 +25,7 @@ use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
-use crate::bar::{RAIL, frame, is_docked, left, top};
+use crate::bar::{RAIL, frame, is_docked, left, out, pushed, top};
 use crate::keys::{Command, Group, shown};
 use crate::motion::Glide;
 use crate::scholar::{Anchors, Question, Reply};
@@ -213,8 +213,6 @@ pub struct Reader {
     toc_scroll: ScrollHandle,
     /// The entry the rail shows.
     toc_at: usize,
-    /// Has the covers of the other books.
-    pub home: Option<gpui::WeakEntity<crate::home::Home>>,
     marks_scroll: ScrollHandle,
     look_scroll: ScrollHandle,
     note: Option<Note>,
@@ -302,7 +300,6 @@ impl Reader {
             look: panel(),
             toc_scroll: ScrollHandle::new(),
             toc_at: 0,
-            home: None,
             marks_scroll: ScrollHandle::new(),
             look_scroll: ScrollHandle::new(),
             note: None,
@@ -1352,7 +1349,7 @@ impl Reader {
     }
 
     /// The panel on the left, around the part of it that is open.
-    fn around_parts(&self, words: gpui::Div, body: gpui::AnyElement, colors: Palette, scale: f32, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+    fn around_parts(&self, words: gpui::Div, body: gpui::AnyElement, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let book = self.book.as_ref()?;
         let head = div().px(px(24.0)).pt(px(26.0)).pb(px(12.0))
             .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).line_height(relative(1.25)).child(book.title.clone()))
@@ -1366,10 +1363,7 @@ impl Reader {
                 this.close_all(cx);
                 cx.emit(Leave);
             }));
-        let id = book.id;
-        let pile = self.home.as_ref().and_then(|home| home.update(cx, |home, cx| home.pile(Some(id), 5, colors, scale, cx)).ok().flatten());
-        Some(div().id("contents").flex().flex_col().child(head).child(words).child(body).child(open.mb_0())
-            .children(pile.map(|pile| pile.flex_none().pl(px(12.0)).pt(px(6.0)).pb(px(10.0)))))
+        Some(div().id("contents").flex().flex_col().child(head).child(words).child(body).child(open))
     }
 
     pub fn jump_to_entry(&mut self, chapter: usize, anchor: Option<&str>, cx: &mut Context<Self>) {
@@ -1550,12 +1544,13 @@ impl Render for Reader {
             window.on_next_frame(|_, _| crate::report("first page"));
         }
         let is_slid = |panel: &Panel| panel.is_open() || !panel.glide.is_done(now);
-        let docked = is_docked();
+        // Beside the page, or on its way there.
+        let docked = is_docked() || out() > 0.0;
         if docked && self.toc_at != self.entry() {
             self.toc_at = self.entry();
             self.toc_scroll.scroll_to_top_of_item(self.toc_at.saturating_sub(5));
         }
-        let contents = if docked || is_slid(&self.contents) { self.parts(colors, window.scale_factor(), cx) } else { None };
+        let contents = if docked || is_slid(&self.contents) { self.parts(colors, cx) } else { None };
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
@@ -1599,7 +1594,7 @@ impl Render for Reader {
             )
             .children(contents.map(|inside| {
                 if docked {
-                    inside.tab_group().tab_index(-1).tab_stop(false).absolute().left_0().top(px(top - frame)).bottom(px(frame)).w(px(RAIL)).into_any_element()
+                    inside.tab_group().tab_index(-1).tab_stop(false).absolute().left(px((out() - 1.0) * RAIL - pushed(window))).top(px(top - frame)).bottom(px(frame)).w(px(RAIL)).into_any_element()
                 } else {
                     self.slid(Side::Contents, inside, top, colors, now).into_any_element()
                 }

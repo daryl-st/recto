@@ -47,7 +47,7 @@ pub fn palette(name: &str, appearance: WindowAppearance) -> Palette {
     let palette = PALETTES.into_iter().find(|p| p.name == name).unwrap_or(PALETTES[0]);
     match LIGHT.get() {
         Some((light, part)) => {
-            let strength = if palette.dark { 0.42 } else { 0.45 } * part;
+            let strength = if palette.dark { 0.42 } else { 0.32 } * part;
             Palette { surface: tint(palette.surface, light, strength), line: tint(palette.line, light, strength), ..palette }
         }
         None => palette,
@@ -103,9 +103,9 @@ fn tint(value: u32, light: Light, strength: f32) -> u32 {
     })
 }
 
-/// Book cloth in the color of a cover, dark enough for the title on it.
-pub fn dyed(light: Light) -> u32 {
-    tint(0x4A4540, light, 0.62)
+/// A ribbon in the color of a cover, to tell a book by on the rail.
+pub fn ribbon(light: Light, dark: bool) -> u32 {
+    tint(if dark { 0xA89F94 } else { 0x7A7067 }, light, 0.75)
 }
 
 /// The color a cover is remembered by, from its pixels as blue, green, red
@@ -155,8 +155,11 @@ mod tests {
             }
         }
         for light in [[0.02, 0.05, 0.4], [0.9, 0.8, 0.02], [0.1, 0.5, 0.1], [1.0, 1.0, 1.0]] {
-            let contrast = (bright(crate::home::THREAD) + 0.05) / (bright(dyed(light)) + 0.05);
-            assert!(contrast > 7.0, "{contrast}");
+            for colors in PALETTES {
+                let (one, two) = (bright(ribbon(light, colors.dark)), bright(colors.surface));
+                let contrast = (one.max(two) + 0.05) / (one.min(two) + 0.05);
+                assert!(contrast > 3.0, "{} {contrast}", colors.name);
+            }
         }
         assert_eq!(tint(0x26201B, [0.1, 0.5, 0.1], 0.0), 0x26201B);
     }

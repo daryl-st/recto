@@ -86,12 +86,16 @@ pub struct Recto {
     /// The light in the room: which one, and how far it has come.
     light: Option<Light>,
     dawn: Glide,
+    /// How far the rail is out, and the page it was last drawn beside.
+    side: Glide,
+    railed: Option<View>,
+    /// The rail comes with the page, rather than being there already.
+    arrives: bool,
 }
 
 impl Recto {
     pub fn new(reader: Entity<Reader>, errands: Sender<Errand>, questions: Sender<Question>, enters: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| Home::new(reader.clone(), errands.clone(), cx));
-        reader.update(cx, |reader, _| reader.home = Some(home.downgrade()));
         cx.subscribe_in(&reader, window, |this, _, _: &Leave, window, cx| this.leave_book(window, cx)).detach();
         cx.subscribe_in(&home, window, |this, _, wish: &Wish, window, cx| match wish {
             Wish::Open(book) => this.open_known(book.id, book.uri.clone().into(), window, cx),
@@ -182,7 +186,7 @@ impl Recto {
             view: if enters { View::Book } else { View::Desk },
             came_from: View::Desk,
             enters,
-            coming: Glide::still(1.0), message: None, looked: Instant::now(), rail: gpui::ScrollHandle::new(), light: None, dawn: Glide::still(1.0) };
+            coming: Glide::still(1.0), message: None, looked: Instant::now(), rail: gpui::ScrollHandle::new(), light: None, dawn: Glide::still(1.0), side: Glide::still(0.0), railed: None, arrives: false };
         this.look();
         this.focus(window, cx);
         if enters {
@@ -705,7 +709,16 @@ impl Render for Recto {
         let settings = &self.reader.read(cx).settings;
         let (theme, rail) = (settings.theme.clone(), if self.view == View::Book { settings.rail_in_book } else { settings.rail });
         let is_empty = self.home.read(cx).library.books.is_empty();
-        bar::dock(rail && !is_empty && f32::from(window.viewport_size().width) >= ROOMY);
+        let docks = rail && !is_empty && f32::from(window.viewport_size().width) >= ROOMY;
+        let (goal, turns) = (if docks { 1.0 } else { 0.0 }, self.railed != Some(self.view));
+        if turns {
+            // Another page is laid out for the rail at once, and fades in.
+            self.arrives = self.side.target() != goal;
+            self.side = Glide::still(goal);
+            self.railed = Some(self.view);
+        }
+        self.side.toward(goal, !cx.reduce_motion());
+        bar::dock(docks && self.side.is_done(now), self.side.at(now));
         let plain = palette(&theme, window.appearance());
         let light = self.home.update(cx, |home, cx| {
             let book = home.current(cx).map(|index| home.library.books[index].id)?;
@@ -718,7 +731,7 @@ impl Render for Recto {
         }
         theme::shine(self.light.map(|light| (light, self.dawn.at(now))));
         let colors = palette(&theme, window.appearance());
-        if !self.coming.is_done(now) || !self.dawn.is_done(now) {
+        if [&self.coming, &self.dawn, &self.side].iter().any(|glide| !glide.is_done(now)) {
             window.request_animation_frame();
         }
         let view = match self.view {
@@ -729,7 +742,7 @@ impl Render for Recto {
             View::Shortcuts => self.shortcuts.clone().into_any_element(),
         };
         // In a book the reader draws the rail, as its keys go there.
-        let places = (bar::is_docked() && self.view != View::Book).then(|| {
+        let places = (bar::out() > 0.0 && self.view != View::Book).then(|| {
             let spot = match self.view {
                 View::Desk => Spot::Desk,
                 View::Reading => Spot::Reading,
@@ -737,10 +750,13 @@ impl Render for Recto {
                 View::Study => Spot::Search,
                 View::Book | View::Shortcuts => Spot::Shortcuts,
             };
-            let open = self.home.read(cx).current_id(cx);
             let (top, scroll) = (bar::top(window), self.rail.clone());
-            self.home.update(cx, |home, cx| home.places(spot, open, &scroll, colors, scale, cx)).absolute().left_0().top(px(top.max(14.0))).bottom(px(10.0)).w(px(bar::RAIL))
+            self.home.update(cx, |home, cx| home.places(spot, &scroll, colors, scale, cx)).absolute().left(px((bar::out() - 1.0) * bar::RAIL))
+                .opacity(if self.arrives { self.coming.at(now) } else { 1.0 }).top(px(top.max(14.0))).bottom(px(10.0)).w(px(bar::RAIL))
         });
+        if self.home.read(cx).is_marking(now) {
+            window.request_animation_frame();
+        }
         let covers = self.view == View::Desk && self.home.read(cx).covers_rail(now);
         let this = cx.weak_entity();
         let own = bar::needed(window);
@@ -759,7 +775,7 @@ impl Render for Recto {
             .child(canvas(|_, _, _| (), move |_, _, window, _| listen(this, window)).absolute().size_0())
             // The panel with the folders lies over the rail.
             .map(|all| {
-                let view = div().absolute().inset_0().opacity(self.coming.at(now)).child(view);
+                let view = div().absolute().top_0().left(px(bar::pushed(window))).size_full().opacity(self.coming.at(now)).child(view);
                 if covers { all.children(places).child(view) } else { all.child(view).children(places) }
             })
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {

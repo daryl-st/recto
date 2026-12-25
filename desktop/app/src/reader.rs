@@ -1478,7 +1478,7 @@ impl Reader {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
             let step = |id: &'static str, sign: &'static str| div().id(id).press(id, colors).size(px(32.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(17.0)).text_color(color(colors.muted))
                 .cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.line).opacity(0.5)).text_color(color(colors.ink))).child(sign);
-            inside.child(heading("Page", colors).mt(px(30.0))).when(!fixed.is_long, |look| look.child(controls.turning()))
+            inside.child(heading("Page", colors).mt(px(18.0))).when(!fixed.is_long, |look| look.child(controls.turning()))
                 .child(div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child("Size")).child(step("Smaller", "−").on_click(resize(1.0 / 1.2)))
                     .child(div().w(px(48.0)).text_center().text_size(px(13.0)).child(format!("{:.0}%", self.zoom() * 100.0))).child(step("Larger", "+").on_click(resize(1.2))))
                 .when(!fixed.kind.is_comic, |look| look.child(controls.print()))
@@ -1488,9 +1488,9 @@ impl Reader {
                         .child(controls.switch("Read from right to left", is, move |s| _ = s.right_to_left.insert(book, !is)))
                 })
         } else {
-            inside.child(heading("Text", colors).mt(px(30.0)).mb(px(0.0))).child(controls.sizes())
-                .child(heading("Font", colors).mt(px(26.0))).child(controls.fonts())
-                .child(heading("Page", colors).mt(px(26.0))).child(controls.turning())
+            inside.child(heading("Text", colors).mt(px(18.0)).mb(px(2.0))).child(controls.sizes())
+                .child(heading("Font", colors).mt(px(18.0))).child(controls.fonts())
+                .child(heading("Page", colors).mt(px(18.0))).child(controls.turning())
         };
         let foot = div().flex_none().px(px(12.0)).pb(px(8.0)).flex()
             .child(page::choice("all settings", "All settings", Some("gear"), false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowSettings))));

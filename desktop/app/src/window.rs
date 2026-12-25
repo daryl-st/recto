@@ -155,7 +155,7 @@ impl Recto {
             Wish::Restore => this.pick(Pick::Restore, cx),
         })
         .detach();
-        let study = cx.new(|cx| Study::new(reader.clone(), errands.clone(), questions.clone(), cx));
+        let study = cx.new(|cx| Study::new(reader.clone(), home.clone(), errands.clone(), questions.clone(), cx));
         cx.subscribe_in(&study, window, |this, _, turn: &Turn, window, cx| match turn {
             Turn::Open { book, place, text } => this.open_place(*book, *place, text, window, cx),
             Turn::Export(text) => this.export(text.clone(), cx),

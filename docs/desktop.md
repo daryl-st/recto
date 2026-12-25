@@ -221,8 +221,8 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] Notes: passages with the highlighter over them, notes in the margin, covers, a filter by color, and a passage to come back to each day
 - [x] Reading: today in large, this week with the goal across it, a square for every day of the year, months and weekdays, and the books in the color of their covers
 - [x] The look of the text in a sidebar of its own at the right, asked for by the user, with only what is changed while reading: theme, text, font and page. It can be kept beside the page too. Accent, color from the cover and the rest are on the settings page. Both sidebars are 292 wide
-- [x] Notes as one quiet column, without colors and covers, on the page and in the sidebar
-- [x] Goals are changed where their progress is shown; the most read books stand on a shelf, larger the longer they were read
+- [x] Notes without colors: a passage to come back to in large, each book's cover beside its passages, and one's own words on a slip below them
+- [x] Goals are changed in a small card; the reading speed stands beside them, near the top; the most read books stand on a shelf, larger the longer they were read
 - [x] Recto test, asked for by the user (December 25): `try.sh` builds an app of its own, with its own name, ID and library (`~/.local/share/recto-test`), so that trying things cannot touch the real one. `linux/install-test.sh` puts it in the launcher, in green
 - [x] Books stand on a board, each as tall as its cover
 - [x] Measured December 25, release build on mains power: first page 80–110 ms (180 ms the first time), 101 MB after 900 page turns, none of 900 frames over 25 ms, nothing used at rest. A second book adds 2–7 MB

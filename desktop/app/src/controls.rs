@@ -32,7 +32,7 @@ impl Controls {
     }
 
     /// A name, what it is now, and a line to pull along.
-    fn slider(&self, id: &'static str, now: String, at: usize, count: usize, set: fn(&mut Settings, usize)) -> Div {
+    fn slider(&self, id: &'static str, short: &'static str, now: String, at: usize, count: usize, set: fn(&mut Settings, usize)) -> Div {
         let colors = self.colors;
         let last = count.saturating_sub(1).max(1);
         let edge: Rc<Cell<Bounds<Pixels>>> = Rc::default();
@@ -72,10 +72,10 @@ impl Controls {
             window.paint_quad(fill(knob(KNOB), color(colors.accent)).corner_radii(px(KNOB / 2.0)));
             window.paint_quad(fill(knob(KNOB - 8.0), color(colors.on_accent)).corner_radii(px(KNOB / 2.0 - 4.0)));
         });
-        div().pt(px(10.0))
-            .child(div().flex().text_size(px(14.0)).child(div().flex_1().child(id)).child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(now.clone())))
-            .child(
-                div().id(id).press(format!("{id}, {now}"), colors).role(Role::Slider).h(px(30.0)).w_full().cursor(CursorStyle::PointingHand)
+        let is_large = self.is_large;
+        let named = div().text_size(px(13.0)).text_color(color(colors.muted));
+        let line =
+                div().id(id).press(format!("{id}, {now}"), colors).role(Role::Slider).h(px(30.0)).map(|line| if is_large { line.w_full() } else { line.flex_1() }).cursor(CursorStyle::PointingHand)
                     .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
                         HELD.set(Some(id));
                         go(step_at(event.position.x, edge.get()), cx);
@@ -90,8 +90,12 @@ impl Controls {
                         keys(to, cx);
                         cx.stop_propagation();
                     })
-                    .child(drawing.size_full()),
-            )
+                    .child(drawing.size_full());
+        match is_large {
+            true => div().pt(px(10.0)).child(div().flex().text_size(px(14.0)).child(div().flex_1().child(id)).child(named.child(now))).child(line),
+            // In one row, so that three of them are quick to take in.
+            false => div().h(px(38.0)).flex().items_center().child(div().w(px(76.0)).text_size(px(14.0)).child(short)).child(line).child(named.w(px(44.0)).text_right().child(now)),
+        }
     }
 
     pub fn switch(&self, name: &'static str, on: bool, flip: impl Fn(&mut Settings) + 'static) -> Stateful<Div> {
@@ -140,9 +144,9 @@ impl Controls {
             .child(div().flex().items_center().gap(px(12.0)).when(!self.is_large, |row| row.ml(px(-3.0))).child(self.card(PALETTES[0], "Auto", auto)).child(said("Light by day and dark at night, as your desktop is.")))
     }
 
-    /// The light themes or the dark ones, a few at a time.
+    /// The light themes or the dark ones, as small pages. Six in a row.
     pub fn papers(&self, shows_dark: bool) -> Div {
-        let colors = self.colors;
+        let (colors, is_auto) = (self.colors, self.settings.theme == "Auto");
         let kind = |name: &'static str, is_dark: bool| {
             let reader = self.reader.clone();
             page::word(name, name, shows_dark == is_dark, colors).h(px(30.0)).on_click(move |_, _, cx| reader.update(cx, |reader, cx| {
@@ -150,18 +154,28 @@ impl Controls {
                 cx.notify();
             }))
         };
-        div().child(div().mb(px(8.0)).flex().items_center().gap(px(16.0)).child(kind("Light", false)).child(kind("Dark", true)).child(div().flex_1())
-                .child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(self.settings.theme.clone())))
-            .child(PALETTES.into_iter().filter(|theme| theme.dark == shows_dark).fold(div().flex().flex_wrap().gap(px(8.0)).ml(px(-2.0)), |row, theme| {
-                let is_chosen = self.settings.theme == theme.name;
+        div().child(div().mb(px(10.0)).flex().items_center().gap(px(18.0)).child(kind("Light", false)).child(kind("Dark", true)).child(div().flex_1())
+                .child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(if is_auto { colors.name.to_owned() } else { self.settings.theme.clone() })))
+            .child(PALETTES.into_iter().filter(|theme| theme.dark == shows_dark).fold(div().flex().flex_wrap().gap_y(px(6.0)).mx(px(-4.0)), |row, theme| {
+                let (is_chosen, is_shown) = (self.settings.theme == theme.name, colors.name == theme.name);
                 row.child(
-                    div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).size(px(34.0)).p(px(2.0)).rounded_full().border_2().cursor(CursorStyle::PointingHand)
-                        .border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() })
-                        .when(!is_chosen, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.4))))
-                        .child(div().size_full().rounded_full().bg(color(theme.paper)).border_1().border_color(color(colors.muted).opacity(0.35)).flex().items_center().justify_center().font_family(FAMILIES[0].1).text_size(px(13.0)).text_color(color(theme.ink)).child("a"))
-                        .on_click(self.set(move |settings| settings.theme = theme.name.into())),
+                    div().w(px(41.0)).flex().justify_center().child(
+                        div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).w(px(37.0)).h(px(48.0)).p(px(2.0)).rounded(px(9.0)).border_2().cursor(CursorStyle::PointingHand)
+                            .border_color(if is_shown { color(colors.accent) } else { gpui::transparent_black() })
+                            .when(!is_shown, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.4))))
+                            .child(
+                                div().size_full().rounded(px(5.0)).bg(color(theme.paper)).border_1().border_color(color(colors.muted).opacity(0.28)).flex().flex_col().items_center().justify_center()
+                                    .child(div().font_family(FAMILIES[0].1).text_size(px(14.0)).line_height(px(18.0)).text_color(color(theme.ink)).child("Aa"))
+                                    .child(div().mt(px(3.0)).w(px(12.0)).h(px(2.0)).rounded(px(1.0)).bg(color(theme.accent))),
+                            )
+                            .on_click(self.set(move |settings| settings.theme = theme.name.into())),
+                    ),
                 )
             }))
+            .child({
+                let now = colors.name;
+                self.switch("As the desktop, light or dark", is_auto, move |settings| settings.theme = if is_auto { now.into() } else { "Auto".into() }).mt(px(8.0))
+            })
     }
 
     pub fn accents(&self) -> Div {
@@ -182,26 +196,38 @@ impl Controls {
     }
 
     pub fn glow(&self) -> Div {
-        self.slider("Color from the cover", GLOWS[self.settings.glow].0.into(), self.settings.glow, GLOWS.len(), |settings, to| settings.glow = to)
+        self.slider("Color from the cover", "Color", GLOWS[self.settings.glow].0.into(), self.settings.glow, GLOWS.len(), |settings, to| settings.glow = to)
     }
 
     /// Every font written in itself.
     pub fn fonts(&self) -> Div {
+        if !self.is_large {
+            // Four in a row: the letters in the font, the name below in the same hand for all.
+            let colors = self.colors;
+            return FAMILIES.into_iter().enumerate().fold(div().flex().flex_wrap().mx(px(-8.0)).gap_y(px(4.0)), |all, (index, (name, family, feel))| {
+                let is_chosen = self.settings.family == index;
+                all.child(
+                    div().id(name).press(format!("{name}, {feel}"), colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).w(gpui::relative(0.25)).h(px(62.0)).rounded(px(9.0)).cursor(CursorStyle::PointingHand)
+                        .flex().flex_col().items_center().justify_center().text_color(color(if is_chosen { colors.ink } else { colors.muted }))
+                        .map(|tile| if is_chosen { tile.bg(color(colors.paper)).shadow_sm() } else { tile.hover(|tile| tile.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.4))) })
+                        .child(div().h(px(30.0)).font_family(family).text_size(px(22.0)).line_height(px(30.0)).text_color(color(colors.ink)).child("Aa"))
+                        .child(div().text_size(px(11.0)).line_height(px(15.0)).child(name))
+                        .on_click(self.set(move |settings| settings.family = index)),
+                )
+            });
+        }
         let colors = self.colors;
-        let all = if self.is_large { div().flex().flex_wrap().gap(px(10.0)).ml(px(-14.0)) } else { div().flex().flex_wrap().mx(px(-10.0)) };
+        let all = div().flex().flex_wrap().gap(px(10.0)).ml(px(-14.0));
         FAMILIES.into_iter().enumerate().fold(all, |all, (index, (name, family, feel))| {
             let is_chosen = self.settings.family == index;
             let feels = div().text_size(px(12.0)).text_color(color(colors.muted)).font_family(FAMILIES[1].1).child(feel);
             all.child(
                 div().id(name).press(format!("{name}, {feel}"), colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).rounded(px(8.0)).cursor(CursorStyle::PointingHand).font_family(family)
                     .text_color(color(if is_chosen { colors.ink } else { colors.muted }))
-                    .map(|row| if is_chosen { row.bg(color(if self.is_large { colors.surface } else { colors.paper })).when(!self.is_large, |row| row.shadow_sm()) } else { row.hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.4))) })
-                    .map(|row| match self.is_large {
-                        true => row.w(px(250.0)).px(px(14.0)).py(px(10.0)).flex().items_center().gap(px(14.0))
-                            .child(div().w(px(44.0)).text_size(px(30.0)).line_height(px(38.0)).child("Aa"))
-                            .child(div().child(div().text_size(px(17.0)).child(name)).child(feels)),
-                        false => row.w(gpui::relative(0.5)).h(px(36.0)).px(px(10.0)).flex().items_center().text_size(px(16.0)).child(name),
-                    })
+                    .map(|row| if is_chosen { row.bg(color(colors.surface)) } else { row.hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.4))) })
+                    .w(px(250.0)).px(px(14.0)).py(px(10.0)).flex().items_center().gap(px(14.0))
+                    .child(div().w(px(44.0)).text_size(px(30.0)).line_height(px(38.0)).child("Aa"))
+                    .child(div().child(div().text_size(px(17.0)).child(name)).child(feels))
                     .on_click(self.set(move |settings| settings.family = index)),
             )
         })
@@ -211,9 +237,9 @@ impl Controls {
         let settings = &self.settings;
         let steps = (*SIZES.end() - *SIZES.start()) as usize + 1;
         div().flex().flex_col()
-            .child(self.slider("Text size", settings.size.to_string(), (settings.size - *SIZES.start()) as usize, steps, |settings, to| settings.size = *SIZES.start() + to as u32))
-            .child(self.slider("Space between lines", format!("{:.0}%", settings.line() * 100.0), settings.spacing, SPACINGS.len(), |settings, to| settings.spacing = to))
-            .child(self.slider("Length of lines", format!("{:.0} letters", settings.em() * 2.3), settings.measure, MEASURES.len(), |settings, to| settings.measure = to))
+            .child(self.slider("Text size", "Size", settings.size.to_string(), (settings.size - *SIZES.start()) as usize, steps, |settings, to| settings.size = *SIZES.start() + to as u32))
+            .child(self.slider("Space between lines", "Spacing", format!("{:.0}%", settings.line() * 100.0), settings.spacing, SPACINGS.len(), |settings, to| settings.spacing = to))
+            .child(self.slider("Length of lines", "Width", if self.is_large { format!("{:.0} letters", settings.em() * 2.3) } else { format!("{:.0}", settings.em() * 2.3) }, settings.measure, MEASURES.len(), |settings, to| settings.measure = to))
     }
 
     pub fn turning(&self) -> Div {
@@ -235,7 +261,7 @@ impl Controls {
     }
 }
 
-const KNOB: f32 = 18.0;
+const KNOB: f32 = 16.0;
 
 /// What a group of these is called.
 pub fn heading(text: impl Into<SharedString>, colors: Palette) -> Div {

@@ -35,6 +35,14 @@ pub enum Question {
 /// Where named places are, by chapter, to tell which section a hit is in.
 pub type Anchors = HashMap<usize, HashMap<String, u32>>;
 
+impl Reply {
+    pub fn number(&self) -> u64 {
+        match self {
+            Self::Found { number, .. } | Self::FoundIn { number, .. } | Self::LookedEverywhere { number } | Self::Meaning { number, .. } | Self::Name { number, .. } => *number,
+        }
+    }
+}
+
 pub enum Reply {
     /// More places in the book, and whether these were the last.
     Found { number: u64, hits: Vec<Hit>, anchors: Anchors, is_last: bool },

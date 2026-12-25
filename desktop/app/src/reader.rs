@@ -63,6 +63,54 @@ pub fn panel(inside: Stateful<gpui::Div>, is_left: bool, part: f32, top: f32, co
         .map(|panel| if is_left { panel.left(away) } else { panel.right(away) })
 }
 
+/// Which part of the window a book has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    Whole,
+    First,
+    Second,
+}
+
+/// Between two books that lie side by side.
+const FOLD: f32 = 8.0;
+
+/// Where a reader is, from the left of the window.
+#[derive(Debug, Clone, Copy)]
+pub struct Room {
+    /// Everything that is its own, with what is around the sheet.
+    pub from: f32,
+    pub to: f32,
+    /// The sheet.
+    pub left: f32,
+    pub right: f32,
+}
+
+impl Room {
+    pub fn of(half: Half, window: &Window) -> Self {
+        let width = f32::from(window.viewport_size().width);
+        let (left, right) = (left(window), width - frame(window));
+        let middle = ((left + right) / 2.0).round();
+        match half {
+            Half::Whole => Self { from: 0.0, to: width, left, right },
+            Half::First => Self { from: 0.0, to: middle, left, right: middle - FOLD / 2.0 },
+            Half::Second => Self { from: middle, to: width, left: middle + FOLD / 2.0, right },
+        }
+    }
+
+    fn width(self) -> f32 {
+        self.right - self.left
+    }
+}
+
+/// The settings were changed here.
+pub struct Changed;
+
+impl gpui::EventEmitter<Changed> for Reader {}
+
+/// Questions of the second reader are counted from here, so that the answers
+/// find their way back.
+pub const SECOND: u64 = 1 << 40;
+
 /// The reader wants to go back to the shelf.
 pub struct Leave;
 
@@ -240,6 +288,9 @@ pub struct Reader {
     /// The place moved, and is saved in a moment.
     saving: bool,
     pub first_frame: bool,
+    pub half: Half,
+    /// It has the keys, of two that lie side by side.
+    pub is_active: bool,
 }
 
 impl Reader {
@@ -320,7 +371,33 @@ impl Reader {
             is_in_view: false,
             saving: false,
             first_frame: true,
+            half: Half::Whole,
+            is_active: true,
         }
+    }
+
+    /// Another one, for a book beside this one.
+    pub fn second(&self, asks: Sender<Ask>, drawing: Drawing, cx: &mut Context<Self>) -> Self {
+        let mut other = Self::new(asks, drawing, self.questions.clone(), self.settings.clone(), self.settings_path.clone(), cx);
+        (other.half, other.asked, other.search.number, other.first_frame) = (Half::Second, SECOND, SECOND, false);
+        other
+    }
+
+    /// Takes over what was changed in the other one.
+    pub fn adopt(&mut self, settings: &Settings, cx: &mut Context<Self>) {
+        if self.settings != *settings {
+            self.settings = settings.clone();
+            cx.notify();
+        }
+    }
+
+    fn room(&self, window: &Window) -> Room {
+        Room::of(self.half, window)
+    }
+
+    /// The rail is that of the first book.
+    fn is_docked(&self) -> bool {
+        self.half != Half::Second && is_docked()
     }
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -920,6 +997,7 @@ impl Reader {
         if let Err(error) = self.settings.save(&self.settings_path) {
             eprintln!("recto: the settings could not be saved: {error}");
         }
+        cx.emit(Changed);
         cx.notify();
     }
 
@@ -932,7 +1010,7 @@ impl Reader {
 
     fn slide(&mut self, side: Side, open: bool, by_edge: bool, cx: &mut Context<Self>) {
         let moves = !cx.reduce_motion();
-        if open && side == Side::Contents && is_docked() {
+        if open && side == Side::Contents && self.is_docked() {
             return;
         }
         if open && side == Side::Contents && !self.contents.is_open() {
@@ -1079,11 +1157,10 @@ impl Reader {
 
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
-        let width = f32::from(window.viewport_size().width);
-        let frame = frame(window);
+        let room = self.room(window);
         if self.press.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
-                return self.dragged(x - left(window), y - top(window), cx);
+                return self.dragged(x - room.left, y - top(window), cx);
             }
             // Let go outside the window.
             self.press = None;
@@ -1093,20 +1170,21 @@ impl Reader {
             self.contents.by_edge = false;
         }
         if event.pressed_button.is_none() && self.book.is_some() {
-            if x < EDGE {
+            // Not at the fold, which is crossed on the way to the other book.
+            if x < EDGE && self.half != Half::Second {
                 self.slide(Side::Contents, true, true, cx);
-            } else if x > width - EDGE {
+            } else if x > room.to - EDGE && self.half != Half::First {
                 self.slide(Side::Look, true, true, cx);
             }
         }
-        if self.contents.by_edge && x > PANEL + 60.0 {
+        if self.contents.by_edge && x > room.from + PANEL + 60.0 {
             self.slide(Side::Contents, false, false, cx);
         }
-        if self.look.by_edge && x < width - PANEL - 60.0 {
+        if self.look.by_edge && x < room.to - PANEL - 60.0 {
             self.slide(Side::Look, false, false, cx);
         }
-        let (x, y) = (x - left(window), y - top(window));
-        let over = (self.link_at(x, y).is_some(), self.is_on_text(x, y), self.is_on_ribbon(x, y, width - frame - left(window)));
+        let (x, y) = (x - room.left, y - top(window));
+        let over = (self.link_at(x, y).is_some(), self.is_on_text(x, y), self.is_on_ribbon(x, y, room.width()));
         if over != (self.over_link, self.over_text, self.over_ribbon) {
             (self.over_link, self.over_text, self.over_ribbon) = over;
             cx.notify();
@@ -1356,10 +1434,15 @@ impl Reader {
         let head = div().flex_none().px(px(24.0)).pt(px(26.0)).pb(px(16.0))
             .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).line_height(relative(1.25)).line_clamp(3).child(book.title.clone()))
             .child(div().mt(px(6.0)).text_size(px(13.0)).text_color(color(colors.muted)).child(book.author.clone()));
-        let open = div().id("open").press("All books", colors).flex_none().mx(px(12.0)).mt(px(6.0)).mb(px(10.0)).px(px(12.0)).h(px(34.0)).flex().items_center().justify_between()
+        let back = match self.half {
+            Half::Whole => "All books",
+            Half::First => "Close the book beside",
+            Half::Second => "Close this book",
+        };
+        let open = div().id("open").press(back, colors).flex_none().mx(px(12.0)).mt(px(6.0)).mb(px(10.0)).px(px(12.0)).h(px(34.0)).flex().items_center().justify_between()
             .rounded(px(8.0)).cursor(CursorStyle::PointingHand).text_size(px(14.0)).text_color(color(colors.muted))
             .hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45)))
-            .child("All books")
+            .child(back)
             .child(div().text_size(px(12.0)).child("Esc"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.close_all(cx);
@@ -1531,7 +1614,8 @@ impl Render for Reader {
         }
         let (frame, top) = (frame(window), top(window));
         let size = window.viewport_size();
-        let (width, height) = (f32::from(size.width) - frame - left(window), f32::from(size.height) - frame - top);
+        let room = self.room(window);
+        let (width, height) = (room.width(), f32::from(size.height) - frame - top);
         let now = Instant::now();
         self.fit(width, height, now, cx);
         self.roll_on(now, cx);
@@ -1553,7 +1637,7 @@ impl Render for Reader {
         }
         let is_slid = |panel: &Panel| panel.is_open() || !panel.glide.is_done(now);
         // Beside the page, or on its way there.
-        let docked = is_docked() || out() > 0.0;
+        let docked = self.half != Half::Second && (is_docked() || out() > 0.0);
         if docked && self.toc_at != self.entry() {
             self.toc_at = self.entry();
             self.toc_scroll.scroll_to_top_of_item(self.toc_at.saturating_sub(5));
@@ -1572,7 +1656,7 @@ impl Render for Reader {
         let look = is_slid(&self.look).then(|| self.look(colors, cx));
 
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
-            .p(px(frame)).pl(px(left(window))).pt(px(top)).track_focus(&self.focus)
+            .pb(px(frame)).pl(px(room.left - room.from)).pr(px(room.to - room.right)).pt(px(top)).track_focus(&self.focus)
             .id("reader").role(Role::Document).aria_label(self.book.as_ref().map(|book| book.title.clone()).unwrap_or_default())
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))
@@ -1596,6 +1680,10 @@ impl Render for Reader {
                     .children(self.spoken(window))
                     .children(margin)
                     .children(self.ribbon(colors))
+                    // Which of the two the keys go to.
+                    .when(self.half != Half::Whole && self.is_active, |sheet| {
+                        sheet.child(div().absolute().top_0().left_0().right_0().flex().justify_center().child(div().w(px(36.0)).h(px(3.0)).rounded_b(px(2.0)).bg(color(colors.accent))))
+                    })
                     .children(self.footer(colors))
                     .children(card)
                     .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx))),

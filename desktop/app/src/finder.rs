@@ -15,6 +15,8 @@ const SHOWN: usize = 9;
 pub enum Action {
     Close,
     Book(i64, String),
+    /// The same, next to the one that is open.
+    Beside(i64, String),
     Chapter(usize, Option<String>),
     Desk,
     Notes,
@@ -49,12 +51,14 @@ pub struct Finder {
     known: usize,
     found: Vec<usize>,
     at: usize,
+    /// A book can be put next to the one that is open.
+    pairs: bool,
 }
 
 impl EventEmitter<Action> for Finder {}
 
 impl Finder {
-    pub fn new(books: Vec<ShelfBook>, toc: Vec<TocEntry>, keys: &Keys, colors: Palette, cx: &mut Context<Self>) -> Self {
+    pub fn new(books: Vec<ShelfBook>, toc: Vec<TocEntry>, keys: &Keys, pairs: bool, colors: Palette, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Field::new("A book, a chapter, something to do", colors, cx));
         cx.subscribe(&field, |this, _, typed: &Typed, cx| match typed {
             Typed::Changed => this.search(cx),
@@ -83,9 +87,33 @@ impl Finder {
         ]);
         let themes = std::iter::once("Auto").chain(PALETTES.iter().map(|palette| palette.name));
         entries.extend(themes.map(|name| entry(name, "Theme", Action::Theme(name))));
-        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0 };
+        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0, pairs };
         this.search(cx);
         this
+    }
+
+    /// Asks only for a book to put next to the one that is open.
+    pub fn beside(books: Vec<ShelfBook>, colors: Palette, cx: &mut Context<Self>) -> Self {
+        let field = cx.new(|cx| Field::new("A book to read beside this one", colors, cx));
+        cx.subscribe(&field, |this, _, typed: &Typed, cx| match typed {
+            Typed::Changed => this.search(cx),
+            Typed::Done => cx.emit(this.found.get(this.at).map_or(Action::Close, |&index| this.entries[index].action.clone())),
+        })
+        .detach();
+        let entries: Vec<Entry> = books.into_iter().map(|book| Entry { name: book.title, note: book.author, action: Action::Beside(book.id, book.uri) }).collect();
+        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0, pairs: false };
+        this.search(cx);
+        this
+    }
+
+    /// Shift and Enter, before the field takes it for Enter alone.
+    fn early(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.pairs && event.keystroke.key == "enter" && event.keystroke.modifiers.shift
+            && let Some(Action::Book(id, uri)) = self.found.get(self.at).map(|&index| &self.entries[index].action)
+        {
+            cx.emit(Action::Beside(*id, uri.clone()));
+            cx.stop_propagation();
+        }
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -103,7 +131,8 @@ impl Finder {
         // Last, so that it is never in the way.
         self.entries.truncate(self.known);
         let typed = typed.trim();
-        if typed.chars().count() > 1 {
+        let only_books = self.entries.first().is_some_and(|entry| matches!(entry.action, Action::Beside(..)));
+        if typed.chars().count() > 1 && !only_books {
             self.entries.push(Entry { name: format!("“{typed}”"), note: "Search all books".into(), action: Action::Search(typed.to_owned()) });
             self.found.push(self.known);
         }
@@ -135,20 +164,22 @@ impl Render for Finder {
                 div().id(("found", row)).role(Role::Button).aria_label(format!("{}, {}", entry.name, entry.note)).aria_selected(row == self.at).h(px(38.0)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .text_color(color(if row == self.at { colors.ink } else { colors.muted }))
                     .map(|line| if row == self.at { line.bg(color(colors.paper)).shadow_sm() } else { line.hover(|line| line.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45))) })
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).when(matches!(entry.action, Action::Book(..)), |name| name.font_family(FAMILIES[0].1)).child(entry.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).when(matches!(entry.action, Action::Book(..) | Action::Beside(..)), |name| name.font_family(FAMILIES[0].1)).child(entry.name.clone()))
                     .child(div().flex_none().max_w(relative(0.4)).truncate().text_size(px(12.0)).text_color(color(colors.muted)).child(entry.note.clone()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(action.clone()))),
             );
         }
         let nothing = self.found.is_empty().then(|| div().px(px(12.0)).py(px(10.0)).text_size(px(14.0)).text_color(color(colors.muted)).child("Nothing by that name."));
         div().absolute().inset_0().occlude().bg(color(colors.surface).opacity(0.45)).flex().justify_center().items_start().pt(relative(0.14)).px(px(16.0))
+            .capture_key_down(cx.listener(Self::early))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Action::Close)))
             .child(
                 div().id("finder").w(px(560.0)).max_w_full().rounded(px(14.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(div().px(px(22.0)).pt(px(20.0)).pb(px(16.0)).text_size(px(18.0)).child(self.field.clone()))
-                    .child(rows.children(nothing)),
+                    .child(rows.children(nothing))
+                    .when(self.pairs, |all| all.child(div().px(px(22.0)).pb(px(14.0)).text_size(px(12.0)).text_color(color(colors.muted)).child("Shift Enter opens a book beside this one"))),
             )
     }
 }

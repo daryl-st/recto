@@ -213,6 +213,8 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] The frame, the panels and the lines take on some of the main color of the cover (`tint` in `app/src/theme.rs`). They stay as bright as before, so contrast is the same; the paper does not change
 - [x] The top of the desk has the color of the room, with a larger cover, title and a button to go on; the shelf is a sheet that lies below it
 - [x] Notes, Search, Reading and the shortcuts look like the desk (`app/src/page.rs`): the title stands in the color of the room, what it holds lies below on a sheet, and the left edge is the same on all of them. What the rail already leads to is not repeated there
+- [x] The panels (text settings, contents, folders, book details, the menu for selected text, Ctrl+K) speak the language of the rail: quiet rows, and a piece of paper under what is chosen. Themes are small round pieces of their paper
+- [x] Two books side by side (`Beside` in `app/src/window.rs`): V in a book, Shift+Enter in Ctrl+K, or "Read beside" in the details of a book. Each has its own thread, place, marks and panels; the settings are shared. The keys go to the one with the short line at its top; a click, O or Ctrl+Tab goes to the other. Only the time with that one is counted. Esc closes the book beside. Under 860 px one of them is seen at a time. The same book cannot be opened twice
 - [x] Recto test, asked for by the user (December 25): `try.sh` builds an app of its own, with its own name, ID and library (`~/.local/share/recto-test`), so that trying things cannot touch the real one. `linux/install-test.sh` puts it in the launcher, in green
 - [x] Books stand on a board, each as tall as its cover
 - [ ] The user's judgment, then the next step

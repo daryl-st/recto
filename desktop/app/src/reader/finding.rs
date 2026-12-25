@@ -5,7 +5,6 @@ use recto_core::Hit;
 
 use super::marking::marker;
 use super::{Reader, Side};
-use crate::bar::is_docked;
 use crate::scholar::{LIMIT, Question};
 use crate::settings::FAMILIES;
 use crate::page;
@@ -64,7 +63,7 @@ impl Reader {
     pub(super) fn toggle_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         self.put_away(cx);
         // Beside the page it stays.
-        let closes = !is_docked() && self.contents.is_open() && self.part == part;
+        let closes = !self.is_docked() && self.contents.is_open() && self.part == part;
         self.show_part(part, window, cx);
         self.slide(Side::Contents, !closes, false, cx);
         if closes {

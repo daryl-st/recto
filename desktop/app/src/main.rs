@@ -231,7 +231,7 @@ fn main() {
     let (errands, news) = librarian::start(library.clone(), folder.join("covers"));
     let drawing = tiles::Drawing::default();
     let (asks, answers) = worker::start(library, &FONTS, errands.clone(), drawing.clone());
-    let (questions, replies) = scholar::start(library_path, folder.join("search.db"));
+    let (questions, replies) = scholar::start(library_path.clone(), folder.join("search.db"));
     if let Some(path) = path {
         window::ask_early(&asks, path, enters);
     }
@@ -248,7 +248,7 @@ fn main() {
             window.observe_window_appearance(|window, _| window.refresh()).detach();
             let reader = cx.new(|cx| Reader::new(asks, drawing, questions.clone(), settings, settings_path, cx));
             cx.new(|cx| {
-                let recto = Recto::new(reader, errands, questions, enters, window, cx);
+                let recto = Recto::new(reader, library_path, errands, questions, enters, window, cx);
                 // Closing the window lets go of it before the app quits, so
                 // that both have to save.
                 cx.on_release(|recto: &mut Recto, cx| recto.finish(cx)).detach();

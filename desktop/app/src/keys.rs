@@ -67,6 +67,8 @@ commands! {
     Larger Book "larger" "Larger" ["+", "=", "ctrl-+", "ctrl-="];
     Smaller Book "smaller" "Smaller" ["-", "ctrl--"];
     UsualSize Book "usualSize" "Usual size" ["0", "ctrl-0"];
+    Beside Book "beside" "Another book beside this one" ["v"];
+    Other Book "other" "To the other book" ["o", "ctrl-tab"];
     FitWidth Book "fitWidth" "Fit the width of a PDF or comic" ["w"];
 
     Find Everywhere "find" "Go to a book or chapter, or do something" ["ctrl-k"];

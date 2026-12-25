@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use gpui::{Role, FocusHandle, Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, WindowBackgroundAppearance, canvas, div, prelude::*, px, relative};
+use gpui::{Role, FocusHandle, Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Subscription, Task, Window, WindowBackgroundAppearance, canvas, div, prelude::*, px, relative};
 
 use crate::field::{Field, Typed};
 use crate::finder::{Action, Finder};
@@ -13,7 +13,7 @@ use crate::librarian::{Errand, News};
 use crate::motion::Glide;
 use crate::bar;
 use crate::keys::{Command, Group};
-use crate::reader::{Leave, Reader, ShowKeys};
+use crate::reader::{Changed, Half, Leave, Reader, Room, SECOND, ShowKeys};
 use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
 use crate::settings::FAMILIES;
@@ -22,12 +22,15 @@ use crate::study::{self, Study, Subject, Turn};
 use crate::press::{self, Button};
 use crate::rail::Spot;
 use crate::theme::{self, Light, color, palette};
-use crate::worker::{Answer, Ask, Place};
+use crate::tiles::Drawing;
+use crate::worker::{self, Answer, Ask, Place};
 
 /// Folders are looked through again when the window is come back to.
 const STALE: Duration = Duration::from_secs(30);
 /// Narrower than this, the rail would take too much of the page.
 const ROOMY: f32 = 960.0;
+/// Two books need this much.
+const PAIR: f32 = 860.0;
 /// With a sync folder, while Recto is open.
 const SYNCED_EVERY: Duration = Duration::from_secs(60);
 
@@ -49,16 +52,30 @@ enum Pick {
     Restore,
 }
 
+/// The book next to the one that is being read, with a thread of its own.
+struct Beside {
+    reader: Entity<Reader>,
+    /// How far it has come into view.
+    joins: Glide,
+    _known: [Subscription; 3],
+    _hears: Task<()>,
+}
+
 /// A book that waits for its password.
 struct Locked {
     path: PathBuf,
     wrong: bool,
     field: Entity<Field>,
+    is_beside: bool,
 }
 
 pub struct Recto {
     locked: Option<Locked>,
     pub reader: Entity<Reader>,
+    beside: Option<Beside>,
+    /// The keys go to the book beside.
+    on_side: bool,
+    library: PathBuf,
     pub home: Entity<Home>,
     study: Entity<Study>,
     reading: Entity<Reading>,
@@ -94,7 +111,7 @@ pub struct Recto {
 }
 
 impl Recto {
-    pub fn new(reader: Entity<Reader>, errands: Sender<Errand>, questions: Sender<Question>, enters: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(reader: Entity<Reader>, library: PathBuf, errands: Sender<Errand>, questions: Sender<Question>, enters: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| Home::new(reader.clone(), errands.clone(), cx));
         cx.subscribe_in(&reader, window, |this, _, _: &Leave, window, cx| this.leave_book(window, cx)).detach();
         cx.subscribe_in(&home, window, |this, _, wish: &Wish, window, cx| match wish {
@@ -138,9 +155,16 @@ impl Recto {
         let shortcuts = cx.new(|cx| Shortcuts::new(reader.clone(), cx));
         cx.subscribe_in(&shortcuts, window, |this, _, _: &Done, window, cx| this.leave_shortcuts(window, cx)).detach();
         cx.subscribe_in(&reader, window, |this, _, _: &ShowKeys, window, cx| this.go_shortcuts(window, cx)).detach();
+        cx.subscribe(&reader, |this, first, _: &Changed, cx| {
+            let settings = first.read(cx).settings.clone();
+            if let Some(beside) = &this.beside {
+                beside.reader.update(cx, |reader, cx| reader.adopt(&settings, cx));
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             let is_active = window.is_window_active();
-            this.reader.update(cx, |reader, _| reader.attend(is_active));
+            this.attend(window, cx);
             // What another device wrote is read, and what was read here written.
             _ = this.errands.send(Errand::Sync);
             if is_active && this.looked.elapsed() > STALE {
@@ -172,6 +196,9 @@ impl Recto {
         let mut this =
             Self {
             reader,
+            beside: None,
+            on_side: false,
+            library,
             home,
             study,
             reading,
@@ -204,7 +231,7 @@ impl Recto {
     /// What has the keys when no field and no button does.
     fn ground(&self, cx: &gpui::App) -> FocusHandle {
         match self.view {
-            View::Book => self.reader.read(cx).focus.clone(),
+            View::Book => self.active().read(cx).focus.clone(),
             View::Desk => self.home.read(cx).focus.clone(),
             View::Reading => self.reading.read(cx).focus.clone(),
             View::Shortcuts => self.shortcuts.read(cx).focus.clone(),
@@ -214,7 +241,7 @@ impl Recto {
 
     fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
         self.finder.is_some() || self.locked.is_some() || match self.view {
-            View::Book => self.reader.read(cx).is_typing(window, cx),
+            View::Book => self.active().read(cx).is_typing(window, cx),
             View::Desk => self.home.read(cx).is_typing(window, cx),
             View::Study => self.study.read(cx).is_typing(window, cx),
             View::Reading | View::Shortcuts => false,
@@ -236,7 +263,7 @@ impl Recto {
         };
         let is_free = groups.iter().chain(&[Group::Everywhere]).all(|&group| keys.command(group, stroke).is_none());
         let is_bare = !(stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform);
-        if stroke.key == "tab" && is_bare && is_free && !self.reader.read(cx).is_writing() {
+        if stroke.key == "tab" && is_bare && is_free && !self.active().read(cx).is_writing() {
             // From the page itself it goes to the first of all, which is in the panel if one is open.
             if ground.is_focused(window) {
                 window.blur(cx);
@@ -270,7 +297,16 @@ impl Recto {
                     self.came_from = self.view;
                 }
                 self.reader.update(cx, |reader, _| reader.enter());
+                if let Some(beside) = &self.beside {
+                    beside.reader.update(cx, |reader, _| reader.enter());
+                }
+                self.attend(window, cx);
             } else if self.view == View::Book {
+                if view != View::Shortcuts {
+                    self.close_beside(window, cx);
+                } else if let Some(beside) = &self.beside {
+                    beside.reader.update(cx, |reader, cx| reader.settle(cx));
+                }
                 self.reader.update(cx, |reader, cx| reader.settle(cx));
                 self.elsewhere = None;
                 _ = self.errands.send(Errand::Sync);
@@ -287,6 +323,10 @@ impl Recto {
     }
 
     fn leave_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One at a time.
+        if self.beside.is_some() {
+            return self.close_beside(window, cx);
+        }
         if self.came_from == View::Reading {
             return self.go_reading(window, cx);
         }
@@ -380,6 +420,9 @@ impl Recto {
     /// Saves everything before the app ends.
     pub fn finish(&mut self, cx: &mut gpui::App) {
         self.reader.update(cx, |reader, cx| reader.finish(cx));
+        if let Some(beside) = &self.beside {
+            beside.reader.update(cx, |reader, cx| reader.finish(cx));
+        }
         let (done, wait) = std::sync::mpsc::channel();
         if self.errands.send(Errand::Finish(done)).is_ok() {
             _ = wait.recv_timeout(Duration::from_secs(2));
@@ -432,12 +475,134 @@ impl Recto {
         }
     }
 
-    fn open_beside(&mut self, _id: i64, _path: PathBuf, _window: &mut Window, _cx: &mut Context<Self>) {}
-
-    fn open_known(&mut self, id: i64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reader.read(cx).reading().is_some_and(|(open, _)| open == id) {
+    /// Opens a book next to the one that is being read.
+    fn open_beside(&mut self, id: i64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((open, _)) = self.reader.read(cx).reading() else { return self.open(path, cx) };
+        if open == id {
+            self.message = Some("That is the book you are reading.".into());
+            return cx.notify();
+        }
+        (self.message, self.locked) = (None, None);
+        if self.view != View::Book {
             self.reader.read(cx).name_window(window);
             self.turn_to(View::Book, window, cx);
+        }
+        if self.beside.is_none() {
+            let drawing = Drawing::default();
+            let (asks, answers) = worker::start(self.library.clone(), &crate::FONTS, self.errands.clone(), drawing.clone());
+            let reader = self.reader.update(cx, |first, cx| cx.new(|cx| first.second(asks, drawing, cx)));
+            let known = [
+                cx.subscribe_in(&reader, window, |this, _, _: &Leave, window, cx| this.close_beside(window, cx)),
+                cx.subscribe_in(&reader, window, |this, _, _: &ShowKeys, window, cx| this.go_shortcuts(window, cx)),
+                cx.subscribe(&reader, |this, second, _: &Changed, cx| {
+                    let settings = second.read(cx).settings.clone();
+                    this.reader.update(cx, |reader, cx| reader.adopt(&settings, cx));
+                }),
+            ];
+            let hears = cx.spawn_in(window, async move |this, cx| {
+                while let Ok(answer) = answers.recv().await {
+                    if this.update_in(cx, |this, window, cx| this.hear_beside(answer, window, cx)).is_err() {
+                        break;
+                    }
+                }
+            });
+            let mut joins = Glide::still(0.0);
+            joins.toward(1.0, !cx.reduce_motion());
+            self.beside = Some(Beside { reader, joins, _known: known, _hears: hears });
+        }
+        if let Some(beside) = &self.beside {
+            beside.reader.update(cx, |reader, cx| reader.open(path, cx));
+        }
+        self.go_side(true, window, cx);
+    }
+
+    fn hear_beside(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(reader) = self.beside.as_ref().map(|beside| beside.reader.clone()) else { return };
+        match answer {
+            Answer::Failed(message) => {
+                self.message = Some(message);
+                if reader.read(cx).reading().is_none() {
+                    self.close_beside(window, cx);
+                }
+            }
+            Answer::Locked { path, wrong } => self.ask_password(path, wrong, true, window, cx),
+            // Only the first book is asked about these.
+            Answer::Elsewhere(..) | Answer::Passage(_) => {}
+            answer => {
+                let opened = matches!(answer, Answer::Opened(_));
+                reader.update(cx, |reader, cx| reader.hear(answer, window, cx));
+                if opened {
+                    self.locked = None;
+                    if self.view == View::Book {
+                        reader.update(cx, |reader, _| reader.enter());
+                        self.go_side(self.on_side, window, cx);
+                    }
+                    _ = self.errands.send(Errand::Refresh);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn close_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(beside) = self.beside.take() else { return };
+        beside.reader.update(cx, |reader, cx| reader.finish(cx));
+        if self.locked.as_ref().is_some_and(|locked| locked.is_beside) {
+            self.locked = None;
+        }
+        _ = self.errands.send(Errand::Refresh);
+        _ = self.errands.send(Errand::Sync);
+        self.go_side(false, window, cx);
+    }
+
+    /// Goes to one of the two books. Only the time with that one is counted.
+    fn go_side(&mut self, on_side: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.on_side = on_side && self.beside.is_some();
+        self.active().read(cx).name_window(window);
+        self.attend(window, cx);
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    fn attend(&self, window: &Window, cx: &mut Context<Self>) {
+        let (is_active, on_side) = (window.is_window_active(), self.on_side);
+        self.reader.update(cx, |reader, _| {
+            reader.is_active = !on_side;
+            reader.attend(is_active && !on_side);
+        });
+        if let Some(beside) = &self.beside {
+            beside.reader.update(cx, |reader, _| {
+                reader.is_active = on_side;
+                reader.attend(is_active && on_side);
+            });
+        }
+    }
+
+    /// The book that has the keys.
+    fn active(&self) -> &Entity<Reader> {
+        match &self.beside {
+            Some(beside) if self.on_side => &beside.reader,
+            _ => &self.reader,
+        }
+    }
+
+    /// Asks which book to put beside this one.
+    fn find_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
+        let open = self.reader.read(cx).reading().map(|(id, _)| id);
+        let books = self.home.read(cx).library.books.iter().filter(|book| Some(book.id) != open).cloned().collect();
+        let finder = cx.new(|cx| Finder::beside(books, colors, cx));
+        self.show_finder(finder, window, cx);
+    }
+
+    fn open_known(&mut self, id: i64, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let is_in = |reader: &Entity<Reader>, cx: &Context<Self>| reader.read(cx).reading().is_some_and(|(open, _)| open == id);
+        if self.beside.as_ref().is_some_and(|beside| is_in(&beside.reader, cx)) {
+            self.go_side(true, window, cx);
+        } else if is_in(&self.reader, cx) {
+            self.reader.read(cx).name_window(window);
+            self.turn_to(View::Book, window, cx);
+            self.go_side(false, window, cx);
         } else {
             self.open(path, cx);
         }
@@ -448,6 +613,8 @@ impl Recto {
         self.locked = None;
         if path.is_dir() {
             _ = self.errands.send(Errand::AddFolder(path));
+        } else if let Some(beside) = self.beside.as_ref().filter(|_| self.on_side) {
+            beside.reader.update(cx, |reader, cx| reader.open(path, cx));
         } else {
             self.enters = true;
             self.reader.update(cx, |reader, cx| reader.open(path, cx));
@@ -491,7 +658,7 @@ impl Recto {
             Answer::Locked { path, wrong } => {
                 // One that was only to be ready asks when it is wanted.
                 if self.enters {
-                    self.ask_password(path, wrong, window, cx);
+                    self.ask_password(path, wrong, false, window, cx);
                 }
             }
             Answer::Elsewhere(place, progress) => {
@@ -520,7 +687,7 @@ impl Recto {
         cx.notify();
     }
 
-    fn ask_password(&mut self, path: PathBuf, wrong: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn ask_password(&mut self, path: PathBuf, wrong: bool, is_beside: bool, window: &mut Window, cx: &mut Context<Self>) {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let field = cx.new(|cx| Field::new("Password", colors, cx).secret());
         window.focus(&field.read(cx).focus.clone(), cx);
@@ -529,16 +696,20 @@ impl Recto {
             if matches!(typed, Typed::Done) && !text.is_empty()
                 && let Some(locked) = &this.locked
             {
-                this.reader.read(cx).unlock(locked.path.clone(), Some(text));
+                let reader = this.beside.as_ref().filter(|_| locked.is_beside).map_or(&this.reader, |beside| &beside.reader);
+                reader.read(cx).unlock(locked.path.clone(), Some(text));
             }
         })
         .detach();
-        self.locked = Some(Locked { path, wrong, field });
+        self.locked = Some(Locked { path, wrong, field, is_beside });
     }
 
     /// Gives up on a locked book.
     fn leave_locked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.locked, self.enters) = (None, false);
+        if self.beside.as_ref().is_some_and(|beside| beside.reader.read(cx).reading().is_none()) {
+            return self.close_beside(window, cx);
+        }
         if self.view == View::Book && self.reader.read(cx).reading().is_none() {
             return self.show_desk(window, cx);
         }
@@ -550,7 +721,10 @@ impl Recto {
         match reply {
             Reply::FoundIn { number, book, hits, count } => self.study.update(cx, |study, cx| study.found(number, book, hits, count, cx)),
             Reply::LookedEverywhere { number } => self.study.update(cx, |study, cx| study.looked_everywhere(number, cx)),
-            reply => self.reader.update(cx, |reader, cx| reader.learned(reply, cx)),
+            reply => {
+                let reader = self.beside.as_ref().filter(|_| reply.number() >= SECOND).map_or(&self.reader, |beside| &beside.reader);
+                reader.clone().update(cx, |reader, cx| reader.learned(reply, cx));
+            }
         }
     }
 
@@ -569,6 +743,9 @@ impl Recto {
             News::Marks(marked) => {
                 // One may have been removed from the book that is open.
                 self.reader.read(cx).marks_changed();
+                if let Some(beside) = &self.beside {
+                    beside.reader.read(cx).marks_changed();
+                }
                 self.study.update(cx, |study, cx| study.know_marks(marked, cx));
             }
             News::Cover(book, width, cover) => self.home.update(cx, |home, cx| home.cover_came(book, width, cover, window, cx)),
@@ -598,9 +775,13 @@ impl Recto {
         }
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let books = self.home.read(cx).library.books.clone();
-        let toc = if self.view == View::Book { self.reader.read(cx).toc().to_vec() } else { Vec::new() };
+        let toc = if self.view == View::Book { self.active().read(cx).toc().to_vec() } else { Vec::new() };
         let keys = self.reader.read(cx).settings.keys.clone();
-        let finder = cx.new(|cx| Finder::new(books, toc, &keys, colors, cx));
+        let finder = cx.new(|cx| Finder::new(books, toc, &keys, self.view == View::Book, colors, cx));
+        self.show_finder(finder, window, cx);
+    }
+
+    fn show_finder(&mut self, finder: Entity<Finder>, window: &mut Window, cx: &mut Context<Self>) {
         let focus = finder.read(cx).field.read(cx).focus.clone();
         window.focus(&focus, cx);
         cx.subscribe_in(&finder, window, |this, _, action: &Action, window, cx| {
@@ -617,7 +798,8 @@ impl Recto {
         match action {
             Action::Close => {}
             Action::Book(id, uri) => self.open_known(*id, uri.into(), window, cx),
-            Action::Chapter(chapter, anchor) => self.reader.update(cx, |reader, cx| reader.jump_to_entry(*chapter, anchor.as_deref(), cx)),
+            Action::Beside(id, uri) => self.open_beside(*id, uri.into(), window, cx),
+            Action::Chapter(chapter, anchor) => self.active().clone().update(cx, |reader, cx| reader.jump_to_entry(*chapter, anchor.as_deref(), cx)),
             Action::Desk => self.show_desk(window, cx),
             Action::Notes => self.go_study(Subject::Notes, None, window, cx),
             Action::Search(text) => self.go_study(Subject::Search, Some(text), window, cx),
@@ -635,6 +817,22 @@ impl Recto {
             Action::Fullscreen => window.toggle_fullscreen(),
             Action::Quit => window.remove_window(),
         }
+    }
+
+    /// A click in the other book goes there.
+    fn touched(&mut self, x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let on_side = x >= Room::of(Half::Second, window).from;
+        if self.view == View::Book && self.is_split(window) && self.finder.is_none() && self.locked.is_none() && on_side != self.on_side {
+            self.on_side = on_side;
+            self.active().read(cx).name_window(window);
+            self.attend(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether there is room for both books. If not, the one with the keys is seen.
+    fn is_split(&self, window: &Window) -> bool {
+        self.beside.is_some() && f32::from(window.viewport_size().width) >= PAIR
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -657,7 +855,9 @@ impl Recto {
         if self.move_on(event, window, cx) {
             return cx.stop_propagation();
         }
-        let Some(command) = self.reader.read(cx).settings.keys.command(Group::Everywhere, &event.keystroke) else { return };
+        let settings = &self.reader.read(cx).settings;
+        let in_book = settings.keys.command(Group::Book, &event.keystroke).filter(|command| self.view == View::Book && matches!(command, Command::Beside | Command::Other));
+        let Some(command) = in_book.or_else(|| settings.keys.command(Group::Everywhere, &event.keystroke)) else { return };
         // Letters and signs that go into a field are not commands.
         let keys = event.keystroke.modifiers;
         let is_letter = !(keys.control || keys.alt || keys.platform) && (key == "space" || key.chars().count() == 1);
@@ -667,6 +867,8 @@ impl Recto {
         match command {
             Command::Find => self.find(window, cx),
             _ if self.finder.is_some() => return,
+            Command::Beside => self.find_beside(window, cx),
+            Command::Other if self.beside.is_some() => self.go_side(!self.on_side, window, cx),
             Command::OpenFile => self.pick(Pick::File, cx),
             Command::Quit => window.remove_window(),
             Command::Fullscreen => window.toggle_fullscreen(),
@@ -689,13 +891,14 @@ impl Recto {
 /// still turns the page. Panels keep clicks from the elements behind them, but
 /// not from the window.
 fn listen(this: gpui::WeakEntity<Recto>, window: &mut Window) {
-    window.on_mouse_event(move |_: &gpui::MouseDownEvent, phase, window, cx| {
+    window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
         if phase != gpui::DispatchPhase::Capture {
             return;
         }
-        let this = this.clone();
+        let (this, x) = (this.clone(), f32::from(event.position.x));
         window.defer(cx, move |window, cx| {
             _ = this.update(cx, |this, cx| {
+                this.touched(x, window, cx);
                 if !this.is_typing(window, cx) {
                     let ground = this.ground(cx);
                     window.focus(&ground, cx);
@@ -738,7 +941,29 @@ impl Render for Recto {
             window.request_animation_frame();
         }
         let view = match self.view {
-            View::Book => self.reader.clone().into_any_element(),
+            View::Book => {
+                let split = self.is_split(window);
+                self.reader.update(cx, |reader, _| reader.half = if split { Half::First } else { Half::Whole });
+                match &self.beside {
+                    Some(beside) => {
+                        // Alone in a small window it has all of it.
+                        beside.reader.update(cx, |reader, _| reader.half = if split { Half::Second } else { Half::Whole });
+                        if !beside.joins.is_done(now) {
+                            window.request_animation_frame();
+                        }
+                        let place = |half, reader: &Entity<Reader>| {
+                            let room = Room::of(half, window);
+                            div().absolute().top_0().h_full().left(px(room.from)).w(px(room.to - room.from)).overflow_hidden().child(reader.clone())
+                        };
+                        match split {
+                            true => div().size_full().relative().child(place(Half::First, &self.reader))
+                                .child(place(Half::Second, &beside.reader).opacity(beside.joins.at(now))).into_any_element(),
+                            false => self.active().clone().into_any_element(),
+                        }
+                    }
+                    None => self.reader.clone().into_any_element(),
+                }
+            }
             View::Desk => self.home.clone().into_any_element(),
             View::Study => self.study.clone().into_any_element(),
             View::Reading => self.reading.clone().into_any_element(),

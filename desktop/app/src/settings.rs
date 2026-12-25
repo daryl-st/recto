@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::fonts;
 use crate::keys::Keys;
 use crate::theme::{ACCENTS, GLOWS, PALETTES};
 
@@ -112,7 +113,8 @@ pub struct Settings {
 impl Style {
     fn to_json(self) -> Value {
         json!({
-            "family": self.family, "size": self.size, "spacing": self.spacing, "measure": self.measure,
+            "family": if self.family < FAMILIES.len() { json!(self.family) } else { json!(fonts::family(self.family)) },
+            "size": self.size, "spacing": self.spacing, "measure": self.measure,
             "justify": self.justify, "bookStyle": self.book_style, "scroll": self.scroll,
         })
     }
@@ -120,7 +122,7 @@ impl Style {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), accent: 0, glow: 2, family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), styles: BTreeMap::new(), warmth: 0, crop: false, awake: true, pace: 3, goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false, look_in_book: false }
+        Self { theme: "Auto".into(), accent: 0, glow: 2, family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), styles: BTreeMap::new(), warmth: 0, crop: false, awake: false, pace: 3, goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false, look_in_book: false }
     }
 }
 
@@ -133,6 +135,12 @@ impl Settings {
         let Style { family, size, spacing, measure, justify, book_style, scroll } = style;
         (self.family, self.size, self.spacing, self.measure) = (family, size, spacing, measure);
         (self.justify, self.book_style, self.scroll) = (justify, book_style, scroll);
+    }
+
+    /// A font was taken away, so that nothing can be set in it any more.
+    pub fn lose(&mut self, family: usize) {
+        let lost = self.styles.values_mut().map(|style| &mut style.family).chain([&mut self.family]);
+        lost.filter(|own| **own == family).for_each(|own| *own = 0);
     }
 
     /// As they are for one book, which may be set in its own way.
@@ -184,7 +192,11 @@ impl Settings {
             let number = |key: &str, or: usize| value[key].as_u64().map_or(or, |n| n.min(1000) as usize);
             let flag = |key: &str, or: bool| value[key].as_bool().unwrap_or(or);
             Style {
-                family: number("family", or.family).min(FAMILIES.len() - 1),
+                // One that was added goes by its name, and may be gone.
+                family: match &value["family"] {
+                    Value::String(name) => fonts::own(name).unwrap_or(0),
+                    _ => Some(number("family", or.family)).filter(|&index| index < FAMILIES.len() || index == or.family).unwrap_or(FAMILIES.len() - 1),
+                },
                 size: (number("size", or.size as usize) as u32).clamp(*SIZES.start(), *SIZES.end()),
                 spacing: number("spacing", or.spacing).min(SPACINGS.len() - 1),
                 measure: number("measure", or.measure).min(MEASURES.len() - 1),
@@ -287,6 +299,11 @@ mod which {
     pub const FOLDER: &str = "recto-test";
 }
 pub use which::{ID, NAME};
+
+/// Where the fonts are that the reader added.
+pub fn fonts_folder() -> PathBuf {
+    data_folder().join("fonts")
+}
 
 /// Where the library and the settings are. `RECTO_DATA` puts them elsewhere,
 /// so that trying things out never touches the reader's own library.

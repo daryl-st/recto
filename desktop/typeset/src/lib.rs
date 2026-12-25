@@ -183,6 +183,12 @@ impl Typesetter {
         Self { fonts: context, layouts: LayoutContext::new(), own, hyphens: HashMap::new() }
     }
 
+    /// One more font, which goes by the family it says it is. Its glyphs are to
+    /// be drawn from the file, as whoever draws may not know it by that name.
+    pub fn add(&mut self, font: &'static [u8]) {
+        self.fonts.collection.register_fonts(Blob::new(Arc::new(font)), None);
+    }
+
     /// Breaks a chapter into pages. `picture` tells how large a picture is, in
     /// the units of the format, or nothing if it cannot be shown.
     pub fn pages(&mut self, chapter: &Chapter, format: &Format, mut picture: impl FnMut(&str) -> Option<(f32, f32)>) -> Vec<Page> {

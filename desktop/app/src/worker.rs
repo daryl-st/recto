@@ -38,6 +38,8 @@ pub enum Ask {
     Read(Read),
     /// Asks where the library has the open book, after it was synced.
     Elsewhere,
+    /// Fonts that were added just now.
+    Fonts(Vec<&'static [u8]>),
     /// Lay out these chapters, most wanted first. Replaces what was wanted before.
     Want(Format, Vec<usize>),
     /// A picture, how wide it is shown, and what it is shown on.
@@ -325,8 +327,10 @@ pub fn start(library: PathBuf, fonts: &'static [&'static [u8]], librarian: Sende
         if let Err(error) = &store {
             eprintln!("recto: places cannot be saved: {error}");
         }
+        let mut typesetter = Typesetter::new(fonts.iter().copied());
+        crate::fonts::files().into_iter().for_each(|file| typesetter.add(file));
         let mut worker =
-            Worker { typesetter: Typesetter::new(fonts.iter().copied()), store: store.ok(), open: None, want: None, tiles: Default::default(), drawing, unchecked: false, answers, librarian };
+            Worker { typesetter, store: store.ok(), open: None, want: None, tiles: Default::default(), drawing, unchecked: false, answers, librarian };
         worker.run(&inbox);
     };
     std::thread::Builder::new().name("worker".into()).spawn(work).expect("cannot start a thread");
@@ -390,6 +394,10 @@ impl Worker {
 
     fn answer(&mut self, ask: Ask) -> bool {
         match ask {
+            Ask::Fonts(files) => {
+                files.into_iter().for_each(|file| self.typesetter.add(file));
+                true
+            }
             Ask::Entered => {
                 if let (Some(open), Some(store)) = (&mut self.open, &mut self.store)
                     && !std::mem::replace(&mut open.counted, true)

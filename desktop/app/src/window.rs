@@ -15,12 +15,14 @@ use crate::motion::{Glide, LONG, MEDIUM, SHORT, arrive};
 use crate::awake::Awake;
 use crate::bar;
 use crate::keys::{Command, Group};
+use crate::migration::App;
 use crate::page;
 use crate::preferences::{Choice, Preferences, Tab};
-use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, Reader, Room, SECOND, ShowSettings};
+use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, PickFonts, Reader, Room, SECOND, ShowSettings};
 use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
-use crate::settings::FAMILIES;
+use crate::fonts;
+use crate::settings::{FAMILIES, fonts_folder};
 use crate::shortcuts::{Done, Shortcuts};
 use crate::study::{self, Study, Subject, Turn};
 use crate::press::{self, Button};
@@ -64,6 +66,9 @@ enum Pick {
     Folder,
     Sync,
     Restore,
+    Fonts,
+    /// What another app left: a folder or a backup.
+    Other(App),
 }
 
 /// The book next to the one that is being read, with a thread of its own.
@@ -170,6 +175,7 @@ impl Recto {
             Wish::SyncFolder => this.pick(Pick::Sync, cx),
             Wish::Backup => this.back_up(cx),
             Wish::Restore => this.pick(Pick::Restore, cx),
+            Wish::Bring(app) => this.pick(Pick::Other(*app), cx),
         })
         .detach();
         let study = cx.new(|cx| Study::new(reader.clone(), home.clone(), errands.clone(), questions.clone(), cx));
@@ -200,6 +206,7 @@ impl Recto {
         .detach();
         cx.subscribe_in(&reader, window, |this, _, _: &ShowSettings, window, cx| this.look_settings(window, cx)).detach();
         cx.subscribe_in(&reader, window, |this, _, _: &Dock, window, cx| this.dock(true, window, cx)).detach();
+        cx.subscribe(&reader, |this, _, _: &PickFonts, cx| this.pick(Pick::Fonts, cx)).detach();
         cx.subscribe(&reader, |this, first, _: &Changed, cx| {
             let settings = first.read(cx).settings.clone();
             if let Some(beside) = &this.beside {
@@ -584,6 +591,11 @@ impl Recto {
         .detach();
     }
 
+    #[cfg(feature = "drive")]
+    pub fn bring(&self, path: PathBuf) {
+        _ = self.errands.send(Errand::Bring(App::KoReader, path));
+    }
+
     /// What a script cannot do in the file chooser.
     #[cfg(feature = "drive")]
     pub fn with_file(&self, path: PathBuf, restores: bool, cx: &gpui::App) {
@@ -798,17 +810,19 @@ impl Recto {
     }
 
     fn pick(&mut self, what: Pick, cx: &mut Context<Self>) {
-        let folder = matches!(what, Pick::Folder | Pick::Sync);
-        let prompt = Some(match what { Pick::File => "Open", Pick::Folder => "Add", Pick::Sync => "Sync here", Pick::Restore => "Restore" }.into());
-        let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: false, prompt });
+        let folder = matches!(what, Pick::Folder | Pick::Sync | Pick::Other(App::KoReader));
+        let prompt = Some(match what { Pick::File => "Open", Pick::Folder => "Add", Pick::Sync => "Sync here", Pick::Restore => "Restore", Pick::Fonts => "Add", Pick::Other(_) => "Bring over" }.into());
+        let chosen = cx.prompt_for_paths(PathPromptOptions { files: !folder, directories: folder, multiple: what == Pick::Fonts, prompt });
         cx.spawn(async move |this, cx| {
             let answer = chosen.await;
             _ = this.update(cx, |this, cx| {
                 match answer {
+                    Ok(Ok(Some(paths))) if what == Pick::Fonts => this.add_fonts(&paths, cx),
                     Ok(Ok(Some(paths))) => paths.into_iter().next().into_iter().for_each(|path| match what {
                         Pick::Sync => _ = this.errands.send(Errand::SyncFolder(Some(path))),
                         Pick::Restore => _ = this.errands.send(Errand::Restore(path)),
-                        Pick::File | Pick::Folder => this.open(path, cx),
+                        Pick::Other(app) => _ = this.errands.send(Errand::Bring(app, path)),
+                        Pick::File | Pick::Folder | Pick::Fonts => this.open(path, cx),
                     }),
                     Ok(Err(error)) => this.message = Some(format!("The file chooser did not open: {error}")),
                     _ => {}
@@ -817,6 +831,19 @@ impl Recto {
             });
         })
         .detach();
+    }
+
+    /// Keeps fonts the reader chose, and sets books in the last of them.
+    pub fn add_fonts(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let (family, files, problem) = fonts::add(&fonts_folder(), paths);
+        _ = cx.text_system().add_fonts(files.iter().map(|file| (*file).into()).collect());
+        for reader in [Some(&self.reader), self.beside.as_ref().map(|beside| &beside.reader)].into_iter().flatten() {
+            reader.read(cx).learn_fonts(&files);
+        }
+        if let Some(index) = family.and_then(fonts::own) {
+            self.reader.update(cx, |reader, cx| reader.change_all(cx, |settings| settings.family = index));
+        }
+        self.message = problem;
     }
 
     pub fn hear(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {

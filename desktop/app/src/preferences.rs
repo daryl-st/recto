@@ -67,7 +67,7 @@ impl Preferences {
     /// A page as it will be.
     fn sample(&self, controls: &Controls, colors: Palette, wide: f32) -> gpui::Div {
         let settings = &controls.settings;
-        let family = FAMILIES[settings.family].1;
+        let family = crate::fonts::family(settings.family);
         let measure = (settings.em() * settings.size as f32).min(wide - 64.0);
         let text = |text: &'static str| div().text_size(px(settings.size as f32)).line_height(relative(settings.line())).child(text);
         div().w(px(wide)).h(px(520.0)).overflow_hidden().rounded(px(12.0)).bg(color(colors.surface)).p(px(12.0)).child(

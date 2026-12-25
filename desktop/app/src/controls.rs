@@ -10,8 +10,9 @@ use crate::mark::{Shape, Track};
 use crate::motion::{SHORT, follow};
 use crate::page;
 use crate::press::Button;
-use crate::reader::Reader;
-use crate::settings::{FAMILIES, MEASURES, SIZES, SPACINGS, Settings, WARMEST};
+use crate::fonts::{self, Font};
+use crate::reader::{PickFonts, Reader};
+use crate::settings::{FAMILIES, MEASURES, SIZES, SPACINGS, Settings, WARMEST, fonts_folder};
 use crate::theme::{ACCENTS, GLOWS, PALETTES, Palette, accented, color};
 
 thread_local! {
@@ -116,7 +117,7 @@ impl Controls {
         let colors = self.colors;
         let is_chosen = self.settings.theme == name;
         let (wide, tall) = if self.is_large { (92.0, 70.0) } else { (48.0, 40.0) };
-        let family = FAMILIES[self.settings.family].1;
+        let family = crate::fonts::family(self.settings.family);
         let sheet = |theme: Palette| {
             let line = |part: f32, tone: u32, strength: f32| div().h(px(2.0)).w(gpui::relative(part)).rounded(px(1.0)).bg(color(tone).opacity(strength));
             div().flex_1().h_full().overflow_hidden().bg(color(theme.surface)).pt(px(if self.is_large { 9.0 } else { 6.0 })).pl(px(if self.is_large { 9.0 } else { 6.0 })).child(
@@ -223,7 +224,7 @@ impl Controls {
         if !self.is_large {
             // One below the other, each written in itself.
             let (colors, track) = (self.colors, Track::default());
-            return FAMILIES.into_iter().enumerate().fold(div().relative().child(track.mark("font", Shape::Dot, color(colors.accent))).mx(px(-12.0)), |all, (index, (name, family, feel))| {
+            return fonts::all().into_iter().fold(div().relative().child(track.mark("font", Shape::Dot, color(colors.accent))).mx(px(-12.0)), |all, Font { index, label: name, family, feel, .. }| {
                 let is_chosen = self.settings.family == index;
                 all.child(
                     div().id(name).press(format!("{name}, {feel}"), colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).h(px(42.0)).px(px(12.0)).rounded(px(9.0)).cursor(CursorStyle::PointingHand).flex().items_center()
@@ -235,7 +236,7 @@ impl Controls {
         }
         let colors = self.colors;
         let all = div().flex().flex_wrap().gap(px(10.0)).ml(px(-14.0));
-        FAMILIES.into_iter().enumerate().fold(all, |all, (index, (name, family, feel))| {
+        let all = fonts::all().into_iter().fold(all, |all, Font { index, label: name, family, feel, is_own }| {
             let is_chosen = self.settings.family == index;
             let feels = div().text_size(px(12.0)).text_color(color(colors.muted)).font_family(FAMILIES[1].1).child(feel);
             all.child(
@@ -244,10 +245,20 @@ impl Controls {
                     .map(|row| if is_chosen { row.bg(color(colors.surface)) } else { row.hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.4))) })
                     .w(px(250.0)).px(px(14.0)).py(px(10.0)).flex().items_center().gap(px(14.0))
                     .child(div().w(px(44.0)).text_size(px(30.0)).line_height(px(38.0)).child("Aa"))
-                    .child(div().child(div().text_size(px(17.0)).child(name)).child(feels))
+                    .child(div().flex_1().min_w_0().child(div().truncate().text_size(px(17.0)).child(name)).child(feels))
+                    .when(is_own, |row| {
+                        let reader = self.reader.clone();
+                        row.child(page::icon(format!("remove {name}"), "close", "Take this font away", false, colors).on_click(move |_, _, cx| {
+                            fonts::remove(&fonts_folder(), family);
+                            cx.stop_propagation();
+                            reader.update(cx, |reader, cx| reader.change_all(cx, |settings| settings.lose(index)));
+                        }))
+                    })
                     .on_click(self.set(move |settings| settings.family = index)),
             )
-        })
+        });
+        let reader = self.reader.clone();
+        div().child(all).child(page::choice("add font", "Add a font", Some("plus"), false, colors).mt(px(8.0)).ml(px(-12.0)).w(px(140.0)).justify_start().on_click(move |_, _, cx| reader.update(cx, |_, cx| cx.emit(PickFonts))))
     }
 
     pub fn sizes(&self) -> Div {

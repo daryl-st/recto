@@ -19,6 +19,7 @@ use recto_core::{BookStats, MarkedBook, Collection, Folder, FoundFile, Identity,
 
 use crate::dates;
 use crate::diary::Diary;
+use crate::migration::{self, App};
 use crate::sync::{self, Sync as SyncState};
 use crate::worker::{decode, now, on_screen};
 
@@ -54,6 +55,8 @@ pub enum Errand {
     /// Writes everything into a file, with these settings.
     Backup(PathBuf, String),
     Restore(PathBuf),
+    /// Brings over what another reading app knows.
+    Bring(App, PathBuf),
     /// What was read lately and in this year.
     Diary(i16),
     Stats(i64),
@@ -230,6 +233,12 @@ impl Librarian {
                     Err(recto_core::Error::Malformed(_)) => return Ok(self.send(News::Problem("That file is not a Recto backup.".into()))),
                     Err(error) => return Ok(self.send(News::Problem(format!("The backup could not be read: {error}")))),
                 }
+            }
+            Errand::Bring(app, path) => {
+                let (news, scratch) = (self.news.clone(), self.covers.with_file_name("moon.tmp"));
+                let said = migration::bring(&mut self.store, app, &path, &scratch, |status| _ = news.send_blocking(News::Status(Some(status))));
+                let said = said.unwrap_or_else(|error| format!("Nothing could be brought over: {error}"));
+                return Ok(self.send(News::Status(None)) && self.send(News::Problem(said)) && self.tell() && self.send(News::Arrived) && self.sync()?);
             }
             Errand::Diary(year) => {
                 let diary = Diary::read(&self.store, dates::today(), year)?;

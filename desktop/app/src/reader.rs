@@ -127,6 +127,11 @@ pub struct Leave;
 
 impl gpui::EventEmitter<Leave> for Reader {}
 
+/// Font files are to be chosen and added.
+pub struct PickFonts;
+
+impl gpui::EventEmitter<PickFonts> for Reader {}
+
 /// Asks for the page with the shortcuts.
 pub struct ShowSettings;
 
@@ -592,13 +597,18 @@ impl Reader {
             line: 1.55,
             justify: self.worn.justify,
             book_style: false,
-            family: FAMILIES[self.worn.family].1.into(),
+            family: crate::fonts::family(self.worn.family).into(),
             language: self.book.as_ref()?.language.clone(),
         })
     }
 
     pub fn ask_for_passage(&self, place: Place, format: Format, lines: usize) {
         _ = self.asks.send(Ask::Passage(place, format, lines));
+    }
+
+    /// New fonts, for pages that are laid out from now on.
+    pub fn learn_fonts(&self, files: &[&'static [u8]]) {
+        _ = self.asks.send(Ask::Fonts(files.to_vec()));
     }
 
     pub fn name_window(&self, window: &mut Window) {
@@ -849,7 +859,7 @@ impl Reader {
             line: self.worn.line(),
             justify: self.worn.justify,
             book_style: self.worn.book_style,
-            family: FAMILIES[self.worn.family].1.into(),
+            family: crate::fonts::family(self.worn.family).into(),
             language: book.language.clone(),
         };
         if self.format.as_ref() != Some(&format) {
@@ -1621,7 +1631,7 @@ impl Reader {
         // Below the link, or above it where there is no room.
         let below = note.at.1 + 22.0;
         let top = if below + tall + 60.0 < height { below } else { (note.at.1 - tall - 62.0).max(12.0) };
-        let family = FAMILIES[self.worn.family].1;
+        let family = crate::fonts::family(self.worn.family);
         let place = note.place;
         div().id("note").absolute().left(px(left)).top(px(top)).w(px(NOTE)).rounded(px(12.0)).occlude()
             .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()

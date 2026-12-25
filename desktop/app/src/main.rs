@@ -10,12 +10,14 @@ mod desk;
 mod diary;
 mod draw;
 mod field;
+mod fonts;
 mod finder;
 mod home;
 mod icons;
 mod keys;
 mod librarian;
 mod mark;
+mod migration;
 mod motion;
 mod plates;
 mod page;
@@ -198,6 +200,8 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
                     ["turns", count] => measure(count.parse().unwrap_or(0), Vec::new(), window, cx),
                     ["backup", path] => recto.with_file(path.into(), false, cx),
                     ["restore", path] => recto.with_file(path.into(), true, cx),
+                    ["font", path] => recto.add_fonts(&[path.into()], cx),
+                    ["bring", path] => recto.bring(path.into()),
                     ["open", path] => recto.open(path.into(), cx),
                     ["click", x, y] => {
                         let position = gpui::point(number(x), number(y));
@@ -256,6 +260,7 @@ fn main() {
     let last = worker::last_read(&library);
     let path = asked_for.or(last);
     let settings_path = folder.join("settings.json");
+    fonts::load(&settings::fonts_folder());
     let settings = Settings::load(&settings_path);
     let library_path = library.clone();
     let (errands, news) = librarian::start(library.clone(), folder.join("covers"));
@@ -267,6 +272,8 @@ fn main() {
     }
     gpui_platform::application().with_assets(icons::Icons).run(move |cx: &mut App| {
         cx.text_system().add_fonts(FONTS.iter().map(|font| (*font).into()).collect()).expect("the bundled fonts are sound");
+        // Only for showing their names; pages are drawn from the files.
+        _ = cx.text_system().add_fonts(fonts::files().into_iter().map(Into::into).collect());
         let options = WindowOptions {
             app_id: Some(settings::ID.into()),
             window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::centered(None, size(px(1180.0), px(820.0)), cx))),

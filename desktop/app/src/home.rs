@@ -24,6 +24,7 @@ use crate::bloom::Spots;
 use crate::motion::{Glide, LONG, MEDIUM, follow};
 use crate::preferences::{Tab, part};
 use crate::reader::{Panel, Reader, panel};
+use crate::migration::App;
 use crate::settings::FAMILIES;
 use crate::shelf::{Show, Sort, arrange};
 use crate::study::Subject;
@@ -66,6 +67,7 @@ pub enum Wish {
     SyncFolder,
     Backup,
     Restore,
+    Bring(App),
     Desk,
     /// The window that goes anywhere.
     Find,
@@ -504,7 +506,7 @@ impl Home {
             }
         }
         let line = self.passage_of.as_ref().map_or(29.0, |(_, _, format)| (format.size * format.line).round());
-        let family = FAMILIES[reader.settings.family].1;
+        let family = crate::fonts::family(reader.settings.family);
         let page = self.passage.clone().filter(|_| is_open);
         let height = page.as_ref().and_then(|page| page.runs.last()).map_or(line, |run| run.baseline + 10.0);
         let passage = canvas(|_, _, _| (), move |bounds: Bounds<Pixels>, _, window, _| {
@@ -662,6 +664,10 @@ impl Home {
         let backup = part("Backup").child(said("Places, notes, collections, reading time and settings in one file. Your books are not in it.".into()))
             .child(act("folder", "Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
             .child(act("back", "Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))));
+        let mut others = part("Another reading app").child(said("Places, highlights and notes come over. Nothing is changed in the other app.".into()));
+        for app in App::ALL {
+            others = others.child(act("right", app.name()).child(div().text_size(px(12.0)).text_color(color(colors.muted)).child(app.from())).on_click(cx.listener(move |_, _, _, cx| cx.emit(Wish::Bring(app)))));
+        }
         let mut collections = part("Collections");
         if self.library.collections.is_empty() {
             collections = collections.child(said("Right click a book on the shelf to put it into one.".into()));
@@ -669,7 +675,7 @@ impl Home {
         for collection in &self.library.collections {
             collections = collections.child(removal(Remove::Collection(collection.id), collection.name.clone(), format!("{} books", collection.books.len()), cx));
         }
-        div().flex().flex_wrap().gap_x(px(72.0)).gap_y(px(44.0)).child(folders).child(phone).child(collections).child(backup)
+        div().flex().flex_wrap().gap_x(px(72.0)).gap_y(px(44.0)).child(folders).child(phone).child(collections).child(backup).child(others)
     }
 
     fn details_panel(&mut self, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {

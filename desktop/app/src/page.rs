@@ -76,13 +76,19 @@ impl Render for Tip {
     }
 }
 
+/// Says something beside the pointer.
+pub fn tip(says: impl Into<SharedString>, colors: Palette) -> impl Fn(&mut Window, &mut gpui::App) -> gpui::AnyView + 'static {
+    let says: SharedString = says.into();
+    move |_, cx| cx.new(|_| Tip(says.clone(), colors)).into()
+}
+
 /// A sign that can be clicked, and says what it is for.
 pub fn icon(id: impl Into<SharedString>, icon: &'static str, says: impl Into<SharedString>, is_chosen: bool, colors: Palette) -> Stateful<Div> {
     let (id, says): (SharedString, SharedString) = (id.into(), says.into());
     let (ink, muted) = (color(colors.ink), color(colors.muted));
     div().id(id.clone()).press(says.clone(), colors).aria_selected(is_chosen).group(id.clone()).size(px(34.0)).flex_none().flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
         .hover(|button| button.bg(color(colors.line).opacity(0.5))).when(is_chosen, |button| button.bg(color(colors.line).opacity(0.5)))
-        .tooltip(move |_, cx| cx.new(|_| Tip(says.clone(), colors)).into())
+        .tooltip(tip(says, colors))
         .child(sign(icon, 18.0, if is_chosen { ink } else { muted }, ink, id))
 }
 

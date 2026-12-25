@@ -22,6 +22,8 @@ use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, PickFonts, R
 use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
 use crate::fonts;
+use crate::facts::Facts;
+use crate::review::{Back, Review};
 use crate::quote::{Card, Quote, QuoteCard};
 use crate::settings::{FAMILIES, fonts_folder};
 use crate::shortcuts::{Done, Shortcuts};
@@ -92,6 +94,7 @@ struct Locked {
 pub struct Recto {
     locked: Option<Locked>,
     card: Option<(Entity<QuoteCard>, Subscription)>,
+    review: Option<(Entity<Review>, Subscription)>,
     pub reader: Entity<Reader>,
     beside: Option<Beside>,
     /// The keys go to the book beside.
@@ -271,6 +274,7 @@ impl Recto {
             finder: None,
             locked: None,
             card: None,
+            review: None,
             errands,
             questions,
             view: if enters { View::Book } else { View::Desk },
@@ -312,7 +316,7 @@ impl Recto {
     }
 
     fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.finder.is_some() || self.locked.is_some() || self.card.is_some() || match self.view {
+        self.finder.is_some() || self.locked.is_some() || self.card.is_some() || self.review.is_some() || match self.view {
             View::Book => self.active().read(cx).is_typing(window, cx),
             View::Desk => self.home.read(cx).is_typing(window, cx),
             View::Study => self.study.read(cx).is_typing(window, cx),
@@ -659,6 +663,29 @@ impl Recto {
             Card::Save(picture, name) => this.save_picture(picture.clone(), name, cx),
         });
         self.card = Some((card, hears));
+        cx.notify();
+    }
+
+    /// A month or a year, told like a story over the whole window.
+    fn look_back(&mut self, facts: Box<Facts>, window: &mut Window, cx: &mut Context<Self>) {
+        if facts.is_empty() || self.view != View::Reading {
+            return;
+        }
+        let colors = theme::settled(&self.reader.read(cx).settings.theme, window.appearance());
+        let home = self.home.clone();
+        let review = cx.new(|cx| Review::new(facts, home, colors, cx));
+        let focus = review.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        let hears = cx.subscribe_in(&review, window, |this, review, said: &Back, window, cx| match said {
+            Back::Close => {
+                review.update(cx, |review, _| review.leave(window));
+                this.review = None;
+                this.focus(window, cx);
+                cx.notify();
+            }
+            Back::Save(picture, name) => this.save_picture(picture.clone(), name, cx),
+        });
+        self.review = Some((review, hears));
         cx.notify();
     }
 
@@ -1016,6 +1043,7 @@ impl Recto {
                 self.reader.update(cx, |reader, cx| reader.change(cx, |own| own.restore(&settings)));
                 self.message = Some(if books == 1 { "One book’s places and notes are back.".into() } else { format!("The places and notes of {books} books are back.") });
             }
+            News::Facts(facts) => self.look_back(facts, window, cx),
             News::Diary(diary) => self.reading.update(cx, |reading, cx| reading.know(diary, cx)),
             News::Stats(book, stats) => self.home.update(cx, |home, cx| home.stats_came(book, stats, cx)),
             News::Status(status) => self.home.update(cx, |home, cx| {
@@ -1117,6 +1145,10 @@ impl Recto {
             if key == "escape" {
                 return cx.stop_propagation();
             }
+        }
+        if let Some((review, _)) = &self.review {
+            review.clone().update(cx, |review, cx| review.key(event, cx));
+            return cx.stop_propagation();
         }
         if let Some((card, _)) = &self.card {
             card.clone().update(cx, |card, cx| card.key(event, cx));
@@ -1384,6 +1416,10 @@ impl Render for Recto {
                             cx.notify();
                         }))),
                 )
+            }))
+            .children(self.review.as_ref().map(|(review, _)| review.clone()).map(|review| {
+                let seen = arrive(("review comes", review.entity_id()), LONG, window, cx);
+                div().id("review over all").absolute().inset_0().opacity(seen).occlude().when(is_free, |all| all.rounded(px(bar::ROUND)).overflow_hidden()).child(review)
             }))
             .children(self.card.as_ref().map(|(card, _)| card.clone()).map(|card| {
                 card.update(cx, |card, _| card.colors = colors);

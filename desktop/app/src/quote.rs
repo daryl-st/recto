@@ -72,7 +72,7 @@ pub fn draw(quote: &Quote, colors: Palette) -> RgbaImage {
     card.page(&page, MARGIN, top + (room - page.tall).max(0.0) / 3.0, letters);
     // A short line, then where it comes from.
     let rule = HEIGHT as f32 - 290.0;
-    card.bar(MARGIN, rule - 2.0, 72.0, 4.0, 0.0, colors.accent, 1.0);
+    card.bar(gpui::Bounds::new(gpui::point(MARGIN, rule - 2.0), gpui::size(72.0, 4.0)), 0.0, colors.accent, 1.0);
     card.write(&shown_title(&quote.title), MARGIN, rule + 66.0, Letters { italic: true, ..Letters::new(serif, 40.0, colors.ink) }, width, 0.0);
     if !quote.author.trim().is_empty() {
         card.write(&quote.author, MARGIN, rule + 116.0, Letters::new(sans, 32.0, colors.muted), width, 0.0);

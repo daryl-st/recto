@@ -19,6 +19,7 @@ use recto_core::{BookStats, MarkedBook, Collection, Folder, FoundFile, Identity,
 
 use crate::dates;
 use crate::diary::Diary;
+use crate::facts::Facts;
 use crate::migration::{self, App};
 use crate::sync::{self, Sync as SyncState};
 use crate::worker::{decode, now, on_screen};
@@ -59,6 +60,8 @@ pub enum Errand {
     Bring(App, PathBuf),
     /// What was read lately and in this year.
     Diary(i16),
+    /// A year, or one of its months, to look back on.
+    Facts(i16, Option<i8>),
     Stats(i64),
     /// Syncs once more, and answers when that is done.
     Finish(Sender<()>),
@@ -87,6 +90,7 @@ pub enum News {
     /// The settings in a backup, and how many books it had.
     Restored(String, u32),
     Diary(Box<Diary>),
+    Facts(Box<Facts>),
     Stats(i64, BookStats),
     /// What is going on, if it takes a while.
     Status(Option<String>),
@@ -243,6 +247,10 @@ impl Librarian {
             Errand::Diary(year) => {
                 let diary = Diary::read(&self.store, dates::today(), year)?;
                 return Ok(self.send(News::Diary(Box::new(diary))));
+            }
+            Errand::Facts(year, month) => {
+                let facts = Facts::read(&self.store, dates::today(), year, month)?;
+                return Ok(self.send(News::Facts(Box::new(facts))));
             }
             Errand::Stats(book) => {
                 let stats = self.store.book_stats(book)?;

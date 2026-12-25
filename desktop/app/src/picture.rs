@@ -1,6 +1,7 @@
 //! Pictures to keep or to send, drawn without a window: letters set by the
 //! same typesetter as the books, shapes, and covers.
 
+use gpui::Bounds;
 use image::RgbaImage;
 use recto_core::{Block, BlockKind, BlockStyle, Chapter, Span, Style};
 use recto_typeset::{Format, Page, Typesetter};
@@ -102,10 +103,6 @@ impl Picture {
         (page, wide + letters.spacing * letters.size * count as f32)
     }
 
-    pub fn width_of(&mut self, text: &str, letters: Letters) -> f32 {
-        self.line(text, letters).1
-    }
-
     /// Lines that were set, with their upper left corner here.
     pub fn page(&mut self, page: &Page, x: f32, y: f32, letters: Letters) {
         let paint = paint(letters.tone, letters.opacity);
@@ -151,8 +148,8 @@ impl Picture {
         }
     }
 
-    pub fn bar(&mut self, x: f32, y: f32, width: f32, height: f32, corner: f32, rgb: u32, opacity: f32) {
-        if let Some(path) = round(x, y, width, height, corner) {
+    pub fn bar(&mut self, area: Bounds<f32>, corner: f32, rgb: u32, opacity: f32) {
+        if let Some(path) = round(area.origin.x, area.origin.y, area.size.width, area.size.height, corner) {
             self.pixels.fill_path(&path, &paint(rgb, opacity), FillRule::Winding, Transform::identity(), None);
         }
     }

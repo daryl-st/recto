@@ -89,6 +89,13 @@ impl Reading {
         cx.notify();
     }
 
+    /// Has the year that is shown told like a story, or one of its months.
+    fn look_back(&self, month: Option<i8>) {
+        if let Some(diary) = &self.diary {
+            _ = self.errands.send(Errand::Facts(diary.year, month));
+        }
+    }
+
     fn turn_year(&mut self, by: i16, cx: &mut Context<Self>) {
         let Some(diary) = &self.diary else { return };
         let year = diary.year + by;
@@ -105,6 +112,7 @@ impl Reading {
             ("escape", _) if self.sets_goals => self.sets_goals = false,
             ("escape", _) | (_, Some(Command::Leave)) => cx.emit(Leaf::Leave),
             (_, Some(Command::Goals)) => self.sets_goals = !self.sets_goals,
+            (_, Some(Command::LookBack)) => self.look_back(None),
             (_, Some(Command::YearBefore)) => self.turn_year(-1, cx),
             (_, Some(Command::YearAfter)) => self.turn_year(1, cx),
             _ => return,
@@ -214,7 +222,7 @@ impl Reading {
                 let read = if time >= 30 { duration(time) } else { "nothing read".to_owned() };
                 [day.strftime("%A, %-d %B").to_string(), read].into_iter().chain(books).collect::<Vec<_>>().join(" · ")
             }
-            None => "Every square is a day. A dot is a book finished.".to_owned(),
+            None => "Every square is a day, a dot a book finished. Click a month to look back on it.".to_owned(),
         };
         let first = first_day(diary.year);
         let (days, from, offset) = (days_in(diary.year), number(first), before_first(diary.year));
@@ -259,8 +267,14 @@ impl Reading {
             let Ok(start) = Date::new(diary.year, month, 1) else { continue };
             let is_now = start == diary.today.first_of_month();
             let week = (number(start) - from + offset + 6) / 7;
+            let name = start.strftime("%B").to_string();
+            // A month with reading can be looked back on.
+            let after = number(start.saturating_add(1.month()));
+            let has_any = diary.shown.days.iter().any(|(day, seconds)| (number(start)..after).contains(day) && *seconds >= 60);
             months = months.child(
-                div().absolute().left(relative(week as f32 / WEEKS)).text_size(px(12.0)).text_color(color(if is_now { colors.ink } else { colors.muted }))
+                div().id(("month", month as usize)).absolute().left(relative(week as f32 / WEEKS)).text_size(px(12.0)).text_color(color(if is_now { colors.ink } else { colors.muted }))
+                    .when(has_any, |name_of| name_of.press(format!("Look back on {name}"), colors).cursor(CursorStyle::PointingHand).hover(|name| name.text_color(color(colors.accent)))
+                        .tooltip(page::tip(format!("Look back on {name}"), colors)).on_click(cx.listener(move |this, _, _, _| this.look_back(Some(month)))))
                     .child(start.strftime(if is_narrow { "%b" } else { "%B" }).to_string().chars().take(if is_narrow { 1 } else { 9 }).collect::<String>()),
             );
         }
@@ -272,7 +286,10 @@ impl Reading {
             .child(months.mt(px(38.0)))
             // As high as seven of its squares, however wide it is.
             .child(div().w_full().h(px(self.tall)).child(drawing.size_full()))
-            .child(div().mt(px(10.0)).h(px(20.0)).text_size(px(13.0)).text_color(color(if self.over.is_some() { colors.ink } else { colors.muted })).truncate().child(said))
+            .child(div().mt(px(10.0)).flex().items_center().gap(px(16.0)).child(div().flex_1().min_w_0().h(px(20.0)).text_size(px(13.0)).text_color(color(if self.over.is_some() { colors.ink } else { colors.muted })).truncate().child(said))
+                .when(diary.shown.totals.seconds >= 60, |row| row.child(
+                    div().id("look back").press(format!("Look back on {}", diary.year), colors).flex_none().h(px(36.0)).px(px(14.0)).flex().items_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand).text_size(px(14.0))
+                        .bg(color(colors.accent)).text_color(color(colors.on_accent)).child(format!("Look back on {}", diary.year)).on_click(cx.listener(|this, _, _, _| this.look_back(None))))))
     }
 
     /// When in the year, and when in the week.

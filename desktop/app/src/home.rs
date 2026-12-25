@@ -116,6 +116,8 @@ pub struct Home {
     /// The book whose cover is on its way to the page or back.
     pub away: Option<i64>,
     frames: u64,
+    /// Large covers that were asked for.
+    waiting: std::collections::HashSet<i64>,
     /// The color of each cover that was seen, if it has one.
     lights: HashMap<i64, Option<Light>>,
     /// Where the mark in the rail is, from its top.
@@ -169,6 +171,7 @@ impl Home {
             changes: Glide::still(1.0),
             away: None,
             frames: 0,
+            waiting: std::collections::HashSet::new(),
             lights: HashMap::new(), mark: None,
             passage: None,
             passage_of: None,
@@ -212,6 +215,9 @@ impl Home {
 
     pub fn cover_came(&mut self, book: i64, width: u32, cover: Option<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
         self.lights.entry(book).or_insert_with(|| cover.as_ref().and_then(|cover| light_of(cover.as_bytes(0)?)));
+        if width == 420 {
+            self.waiting.remove(&book);
+        }
         let before = self.covers.insert((book, width), (cover, self.frames));
         if let Some((Some(old), _)) = before {
             _ = window.drop_image(old);
@@ -407,6 +413,22 @@ impl Home {
     pub fn picture(&self, book: i64) -> Option<Arc<RenderImage>> {
         let all = self.covers.iter().filter(|((id, _), _)| *id == book);
         all.filter_map(|((_, width), (cover, _))| Some((*width, cover.clone()?))).max_by_key(|(width, _)| *width).map(|(_, cover)| cover)
+    }
+
+    /// A cover for a picture. Nothing until it is known whether there is one.
+    pub fn large_cover(&mut self, id: i64) -> Option<Option<Arc<RenderImage>>> {
+        const WIDE: u32 = 420;
+        let Some(uri) = self.library.books.iter().find(|book| book.id == id).map(|book| book.uri.clone()) else { return Some(None) };
+        let frames = self.frames;
+        if let Some((cover, seen)) = self.covers.get_mut(&(id, WIDE)) {
+            *seen = frames;
+            let (cover, is_waiting) = (cover.clone(), self.waiting.contains(&id));
+            return if cover.is_none() && is_waiting { None } else { Some(cover) };
+        }
+        self.covers.insert((id, WIDE), (None, frames));
+        self.waiting.insert(id);
+        _ = self.errands.send(Errand::Cover { book: id, uri, width: WIDE });
+        None
     }
 
     /// How far a cover is lifted toward the pointer.
@@ -830,7 +852,7 @@ fn time_left(spent: i64, progress: f32) -> Option<i64> {
 }
 
 /// The cloth of a book without a cover.
-fn cloth(title: &str) -> u32 {
+pub fn cloth(title: &str) -> u32 {
     CLOTH[title.bytes().fold(7usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into())) % CLOTH.len()]
 }
 

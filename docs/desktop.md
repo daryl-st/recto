@@ -240,3 +240,12 @@ Two books side by side, tabs, editing details and covers in bulk, reading aloud,
 - The phone app does not change here. Logic from Kotlin is written again in Rust with tests; the phone moves over to it only after the beta, if at all.
 - Changes to `core/` must keep the phone building and its tests passing.
 - Everything stays on this PC, as before.
+
+### What the phone had and the desktop did not (December 25)
+
+- [x] Auto-scroll, a look for one book, large pictures, cutting off white edges, warm light, a line through the book, time left, focus mode. Keeping the screen on is a setting, off by default.
+- [x] Your own fonts; notes and places from KOReader, ReadEra and Moon+ Reader.
+- [x] Quote cards, saved as a picture. Copying the picture is not possible, as GPUI only puts text on the clipboard on Linux.
+- [x] Reading aloud through speech-dispatcher, with speed and a sleep timer. It needs a voice, such as `espeak-ng`; so far tried only with a silent stand-in.
+- [x] A month and a year to look back on, from Reading time, with a picture to save.
+- Left out on purpose: volume keys, one-handed taps, brightness edge, turn lock.

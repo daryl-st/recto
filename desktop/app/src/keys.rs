@@ -105,6 +105,7 @@ commands! {
     Leave Pages "leave" "Back to the desk" ["backspace"];
     Filter Pages "filter" "Look for words in your notes" ["/"];
     Goals Pages "goals" "Reading goals" ["g"];
+    LookBack Pages "lookBack" "Look back on the year" ["y"];
     YearBefore Pages "yearBefore" "Year before" ["left", "h"];
     YearAfter Pages "yearAfter" "Year after" ["right", "l"];
 }

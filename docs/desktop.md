@@ -217,6 +217,7 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] Two books side by side (`Beside` in `app/src/window.rs`): V in a book, Shift+Enter in Ctrl+K, or "Read beside" in the details of a book. Each has its own thread, place, marks and panels; the settings are shared. The keys go to the one with the short line at its top; a click, O or Ctrl+Tab goes to the other. Only the time with that one is counted. Esc closes the book beside. Under 860 px one of them is seen at a time. The same book cannot be opened twice
 - [x] Recto test, asked for by the user (December 25): `try.sh` builds an app of its own, with its own name, ID and library (`~/.local/share/recto-test`), so that trying things cannot touch the real one. `linux/install-test.sh` puts it in the launcher, in green
 - [x] Books stand on a board, each as tall as its cover
+- [x] Measured December 25, release build on mains power: first page 80–110 ms (180 ms the first time), 101 MB after 900 page turns, none of 900 frames over 25 ms, nothing used at rest. A second book adds 2–7 MB
 - [ ] The user's judgment, then the next step
 
 ### Later, the bigger things

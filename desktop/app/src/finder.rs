@@ -5,7 +5,7 @@ use recto_core::{ShelfBook, TocEntry};
 
 use crate::field::{Field, Typed};
 use crate::motion::{SHORT, follow};
-use crate::keys::{Command, Keys, shown};
+use crate::keys::{Command, Keys, name_of, shown};
 use crate::settings::FAMILIES;
 use crate::shelf::matches;
 use crate::theme::{PALETTES, Palette, color};
@@ -32,6 +32,8 @@ pub enum Action {
     Look,
     Theme(&'static str),
     Scroll,
+    /// What a key does in a book.
+    Run(Command),
     Fullscreen,
     Shortcuts,
     Settings,
@@ -90,6 +92,9 @@ impl Finder {
             entry("Keyboard shortcuts", &hint(Command::Shortcuts), Action::Shortcuts),
             entry("Quit", &hint(Command::Quit), Action::Quit),
         ]);
+        if pairs {
+            entries.extend([Command::Auto, Command::Focus, Command::Bookmark, Command::Look].map(|command| entry(name_of(command), &hint(command), Action::Run(command))));
+        }
         let themes = std::iter::once("Auto").chain(PALETTES.iter().map(|palette| palette.name));
         entries.extend(themes.map(|name| entry(name, "Theme", Action::Theme(name))));
         let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0, pairs, seen: 1.0 };

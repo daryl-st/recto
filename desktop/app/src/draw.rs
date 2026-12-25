@@ -1,6 +1,7 @@
 //! Puts laid out pages on the screen, glyph by glyph.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
@@ -16,20 +17,27 @@ use crate::theme::{Palette, color};
 
 pub type Pictures = HashMap<Arc<str>, Option<Arc<RenderImage>>>;
 
+/// How strong the text is where nothing else is said, and in some places.
+pub type Lights = (f32, Vec<(Range<u32>, f32)>);
+
 pub struct Paint<'a> {
     pub palette: Palette,
     pub family: &'static str,
     pub pictures: &'a Pictures,
     /// From 0 to 1, for pages that come and go.
     pub opacity: f32,
+    /// Nothing if all of the text is as strong.
+    pub lights: Option<&'a Lights>,
 }
 
 impl Paint<'_> {
     pub fn page(&self, page: &Page, origin: Point<Pixels>, window: &mut Window) {
-        let ink = self.fade(self.palette.ink);
+        let full = self.fade(self.palette.ink);
         let faces = [(false, false), (true, false), (false, true), (true, true)].map(|(bold, italic)| face(self.family, bold, italic, window));
         for (index, run) in page.runs.iter().enumerate() {
             let y = origin.y + px(run.baseline);
+            let strength = self.lights.map_or(1.0, |(dim, lights)| lights.iter().filter(|(range, _)| range.contains(&run.start)).map(|(_, light)| *light).fold(*dim, f32::max));
+            let ink = full.opacity(strength);
             if run.own {
                 let id = faces[usize::from(run.bold) + 2 * usize::from(run.italic)];
                 for glyph in &run.glyphs {
@@ -50,7 +58,7 @@ impl Paint<'_> {
                 window.paint_quad(fill(bounds, tone));
             };
             if run.link.is_some() {
-                line(y + px(run.size * 0.16), self.fade(self.palette.accent).opacity(0.55));
+                line(y + px(run.size * 0.16), self.fade(self.palette.accent).opacity(0.55 * strength));
             } else if run.underline {
                 line(y + px(run.size * 0.12), ink);
             }

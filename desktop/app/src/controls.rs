@@ -11,7 +11,7 @@ use crate::motion::{SHORT, follow};
 use crate::page;
 use crate::press::Button;
 use crate::reader::Reader;
-use crate::settings::{FAMILIES, MEASURES, SIZES, SPACINGS, Settings};
+use crate::settings::{FAMILIES, MEASURES, SIZES, SPACINGS, Settings, WARMEST};
 use crate::theme::{ACCENTS, GLOWS, PALETTES, Palette, accented, color};
 
 thread_local! {
@@ -29,8 +29,8 @@ pub struct Controls {
 
 impl Controls {
     fn set(&self, change: impl Fn(&mut Settings) + 'static) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
-        let reader = self.reader.clone();
-        move |_, _, cx| reader.update(cx, |reader, cx| reader.change(cx, &change))
+        let (reader, is_large) = (self.reader.clone(), self.is_large);
+        move |_, _, cx| reader.update(cx, |reader, cx| if is_large { reader.change_all(cx, &change) } else { reader.change(cx, &change) })
     }
 
     /// A name, what it is now, and a line to pull along.
@@ -42,7 +42,7 @@ impl Controls {
             let reader = self.reader.clone();
             move |to: usize, cx: &mut App| {
                 if to != at {
-                    reader.update(cx, |reader, cx| reader.change(cx, |settings| set(settings, to)));
+                    reader.update(cx, |reader, cx| if is_large { reader.change_all(cx, |settings| set(settings, to)) } else { reader.change(cx, |settings| set(settings, to)) });
                 }
             }
         };
@@ -203,6 +203,19 @@ impl Controls {
 
     pub fn glow(&self) -> Div {
         self.slider("Color from the cover", GLOWS[self.settings.glow].0.into(), self.settings.glow, GLOWS.len(), |settings, to| settings.glow = to)
+    }
+
+    pub fn warmth(&self) -> Div {
+        let now = match self.settings.warmth { 0 => "Off".into(), step => format!("{step} of {WARMEST}") };
+        self.slider("Warm light", now, self.settings.warmth, WARMEST + 1, |settings, to| settings.warmth = to)
+    }
+
+    pub fn crop(&self) -> Stateful<Div> {
+        self.switch("Cut off white edges", self.settings.crop, |s| s.crop = !s.crop)
+    }
+
+    pub fn awake(&self) -> Stateful<Div> {
+        self.switch("Keep the screen on while reading", self.settings.awake, |s| s.awake = !s.awake)
     }
 
     /// Every font written in itself.

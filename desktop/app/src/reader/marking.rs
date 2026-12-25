@@ -82,7 +82,7 @@ impl Reader {
     // From the pointer to the text.
 
     /// The place in the text nearest to a point on the sheet.
-    fn spot(&self, x: f32, y: f32) -> Option<Place> {
+    pub(super) fn spot(&self, x: f32, y: f32) -> Option<Place> {
         let shown = self.shown.as_ref()?;
         let away = |piece: &Piece| {
             let width = piece.width(&shown.desk);
@@ -97,7 +97,7 @@ impl Reader {
     }
 
     /// The letter right under a point.
-    fn letter(&self, x: f32, y: f32) -> Option<Place> {
+    pub(super) fn letter(&self, x: f32, y: f32) -> Option<Place> {
         let pieces = self.pieces(self.shown.as_ref()?, false);
         pieces.iter().find_map(|piece| Some((piece.laid.chapter, piece.page().letter_at(x - piece.left, y - piece.top)?)))
     }
@@ -113,7 +113,7 @@ impl Reader {
         is_tall && desk.left[..desk.columns].iter().any(|left| (left - 12.0..left + desk.width + 12.0).contains(&x))
     }
 
-    fn text_of(&self, chapter: usize) -> &[u16] {
+    pub(super) fn text_of(&self, chapter: usize) -> &[u16] {
         let shown = self.shown.as_ref().filter(|shown| shown.laid.chapter == chapter).map(|shown| &shown.laid);
         shown.or_else(|| self.laid.get(&chapter)).map_or(&[], |laid| &laid.text)
     }
@@ -125,6 +125,10 @@ impl Reader {
         cx.notify();
         self.grip(x, y);
         self.stop();
+        if self.is_at_foot(y) {
+            self.close_all(cx);
+            return self.pull_place(x, cx);
+        }
         let was_selected = self.selection.clone();
         if self.close_all(cx) && event.click_count == 1 && !event.modifiers.shift {
             return;
@@ -181,6 +185,9 @@ impl Reader {
     }
 
     pub(super) fn released(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pulled.is_some() {
+            return self.drop_place(cx);
+        }
         let Some(press) = self.press.take() else { return };
         cx.notify();
         if let Some(selection) = &mut self.selection {
@@ -204,9 +211,15 @@ impl Reader {
         if let Some(link) = self.link_at(x, y) {
             return self.follow(link, (x, y), cx);
         }
+        if self.enlarge(x, y, window, cx) {
+            return;
+        }
         let under = self.letter(x, y);
         if let Some(mark) = under.and_then(|(chapter, at)| self.marks.iter().rfind(|m| m.chapter as usize == chapter && (m.start..m.end).contains(&at))) {
             return self.edit(mark.clone());
+        }
+        if self.auto.is_some() {
+            return self.pause_auto(cx);
         }
         // Text is for selecting; the margins turn the page.
         if !self.scrolls() && !self.is_on_text(x, y) {

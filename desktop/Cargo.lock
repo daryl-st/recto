@@ -4452,6 +4452,7 @@ dependencies = [
  "recto-typeset",
  "serde_json",
  "skrifa 0.50.0",
+ "zbus 5.19.0",
 ]
 
 [[package]]

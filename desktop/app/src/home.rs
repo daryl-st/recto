@@ -510,7 +510,7 @@ impl Home {
         let passage = canvas(|_, _, _| (), move |bounds: Bounds<Pixels>, _, window, _| {
             if let Some(page) = &page {
                 let pictures = Pictures::new();
-                Paint { palette: colors, family, pictures: &pictures, opacity: 1.0 }.page(page, bounds.origin, window);
+                Paint { palette: colors, family, pictures: &pictures, opacity: 1.0, lights: None }.page(page, bounds.origin, window);
             }
         });
         let paper = color(colors.surface);
@@ -703,7 +703,7 @@ impl Home {
                         .child(small([book.format.clone(), state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · "))),
                 ),
             )
-            .children(self.stats.as_ref().filter(|(of, stats)| *of == id && stats.totals.seconds >= 60).map(|(_, stats)| about(stats, colors)))
+            .children(self.stats.as_ref().filter(|(of, stats)| *of == id && stats.totals.seconds >= 60).map(|(_, stats)| about(stats, book.progress, book.finished, colors)))
             .child(div().px(px(12.0)).pb(px(14.0)).flex().gap(px(8.0))
                 .child(big("read", "Read", true).on_click(cx.listener({
                     let book = book.clone();
@@ -797,7 +797,7 @@ fn synced_when(at: i64) -> String {
 }
 
 /// How long a book was read, and when.
-fn about(stats: &BookStats, colors: Palette) -> gpui::Div {
+fn about(stats: &BookStats, progress: f32, is_finished: bool, colors: Palette) -> gpui::Div {
     let day = |number: i64| {
         let day = dates::date(number);
         let format = if day.year() == dates::today().year() { "%-d %B" } else { "%-d %B %Y" };
@@ -813,6 +813,14 @@ fn about(stats: &BookStats, colors: Palette) -> gpui::Div {
     div().px(px(12.0)).pb(px(18.0)).text_size(px(13.0)).line_height(relative(1.6)).text_color(color(colors.muted))
         .child(div().text_size(px(15.0)).text_color(color(colors.ink)).child(format!("Read for {}", dates::duration(stats.totals.seconds))))
         .child(when).children(speed)
+        .children(time_left(stats.totals.seconds, progress).filter(|_| !is_finished).map(|left| format!("About {} to go at your pace", dates::duration(left))))
+}
+
+/// Time still to read, from the time spent so far and how far along it got,
+/// once there is enough of both to go on.
+fn time_left(spent: i64, progress: f32) -> Option<i64> {
+    let is_known = spent >= 10 * 60 && (0.03..1.0).contains(&progress);
+    is_known.then(|| (spent as f64 * f64::from((1.0 - progress) / progress)) as i64)
 }
 
 /// The cloth of a book without a cover.

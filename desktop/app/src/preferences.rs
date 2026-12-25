@@ -86,7 +86,7 @@ impl Preferences {
         let shown = if is_wide { (content * 0.42).min(460.0) } else { content };
         let choices = div().flex().flex_col().gap(px(42.0))
             .child(part("Theme", colors).child(controls.themes()))
-            .child(part("Color", colors).child(controls.accents()).child(div().mt(px(8.0)).max_w(px(420.0)).child(controls.glow())))
+            .child(part("Color", colors).child(controls.accents()).child(div().mt(px(8.0)).max_w(px(420.0)).child(controls.glow()).child(controls.warmth())))
             .child(part("Font", colors).child(controls.fonts()))
             .child(part("Text", colors).child(div().max_w(px(420.0)).child(controls.sizes())));
         div().flex().gap(px(56.0)).map(|both| if is_wide { both.child(choices.flex_1().min_w_0()) } else { both.flex_col().child(self.sample(controls, colors, shown).h(px(260.0))).child(choices) })
@@ -97,7 +97,8 @@ impl Preferences {
         div().flex().flex_col().gap(px(42.0)).max_w(px(460.0))
             .child(part("Turning", colors).child(controls.turning()))
             .child(part("Books of text", colors).child(controls.habits()))
-            .child(part("PDFs", colors).child(controls.print()))
+            .child(part("PDFs", colors).child(controls.print()).child(controls.crop()))
+            .child(part("Screen", colors).child(controls.awake()))
     }
 
     fn about(&self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {

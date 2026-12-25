@@ -1,5 +1,6 @@
 //! Recto for the desktop.
 
+mod awake;
 mod bar;
 mod bloom;
 mod clock;

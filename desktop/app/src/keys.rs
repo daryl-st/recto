@@ -64,6 +64,8 @@ commands! {
     Bookmark Book "bookmark" "Bookmark" ["b"];
     Look Book "look" "Theme, font and text size" ["a"];
     Scroll Book "scroll" "Scroll or turn pages" ["s"];
+    Auto Book "auto" "Let the text move by itself" ["p"];
+    Focus Book "focus" "One paragraph at a time" ["z"];
     Larger Book "larger" "Larger" ["+", "=", "ctrl-+", "ctrl-="];
     Smaller Book "smaller" "Smaller" ["-", "ctrl--"];
     UsualSize Book "usualSize" "Usual size" ["0", "ctrl-0"];
@@ -107,6 +109,10 @@ commands! {
 fn known(command: Command) -> &'static (Command, Group, &'static str, &'static str, &'static [&'static str]) {
     // Every command is in the table, in the same order.
     &COMMANDS[command as usize]
+}
+
+pub fn name_of(command: Command) -> &'static str {
+    known(command).3
 }
 
 /// Commands that work here, and what they are called.

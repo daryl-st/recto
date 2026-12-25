@@ -15,8 +15,10 @@ use recto_core::{Annotation, Book, Chapter, Identity, NORMALIZER_VERSION, PageCo
 use recto_typeset::{Format, Page, Typesetter};
 
 use crate::clock::Read;
+use crate::diary::Speed;
 use crate::librarian::Errand;
-use crate::tiles::{self, Drawing, Drawn, Kept, Print, Tile};
+use crate::reader::pages;
+use crate::tiles::{self, Area, Drawing, Drawn, Finish, Kept, Tile, WHOLE};
 
 /// A picture larger than this is not worth the memory.
 const LARGEST: u32 = 12_000;
@@ -38,10 +40,14 @@ pub enum Ask {
     Elsewhere,
     /// Lay out these chapters, most wanted first. Replaces what was wanted before.
     Want(Format, Vec<usize>),
-    /// A picture, how wide it is shown, and the paper it is shown on.
-    Picture(Arc<str>, u32, u32),
+    /// A picture, how wide it is shown, and what it is shown on.
+    Picture(Arc<str>, u32, Tone),
     /// Parts of fixed pages, most wanted first. Replaces what was wanted before.
-    Tiles(Vec<Tile>, Option<Print>),
+    Tiles(Vec<Tile>, Finish),
+    /// The same as large as it gets.
+    Enlarge(Arc<str>, u32, Tone),
+    /// Where a share of a chapter is.
+    Within(usize, f32),
     Follow { link: Arc<str>, label: String, format: Format },
     /// Where a named place in a chapter is.
     Anchor(usize, String),
@@ -59,6 +65,15 @@ pub enum Ask {
     Finish(Sender<()>),
 }
 
+/// What pictures are shown on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tone {
+    /// Takes the place of white around a drawing.
+    pub paper: u32,
+    /// White as it is in every other picture.
+    pub white: u32,
+}
+
 pub enum Answer {
     Opened(Opened),
     /// The book that was asked for cannot be shown. The other one stays.
@@ -67,8 +82,11 @@ pub enum Answer {
     Locked { path: PathBuf, wrong: bool },
     Laid(Arc<Laid>),
     /// Nothing if that part cannot be drawn.
-    Tile(Tile, Option<Print>, Option<Arc<RenderImage>>),
-    Picture(Arc<str>, u32, Option<Arc<RenderImage>>),
+    Tile(Tile, Finish, Option<Arc<RenderImage>>),
+    Picture(Arc<str>, Tone, Option<Arc<RenderImage>>),
+    Large(Arc<str>, Option<Arc<RenderImage>>),
+    /// How fast the reader has read lately.
+    Speed(Option<Speed>),
     /// A link leads here.
     Leads(Place),
     /// A link leads to a footnote, which is set as one page.
@@ -143,6 +161,8 @@ struct Open {
     sizes: HashMap<String, Option<(f32, f32)>>,
     fixed: Option<Fixed>,
     kept: Kept,
+    /// The parts of pages that have something on them.
+    areas: HashMap<usize, Area>,
 }
 
 impl Open {
@@ -169,6 +189,10 @@ impl Open {
         self.chapters.front().map(|(_, chapter)| chapter.clone())
     }
 
+    fn area(&mut self, page: usize) -> Area {
+        *self.areas.entry(page).or_insert_with(|| tiles::filled(&mut self.book, page))
+    }
+
     /// A fixed page with its letters and links, in the page's own units.
     fn leaf(&mut self, index: usize, format: Format) -> Laid {
         let text: Vec<u16> = self.chapter(index).map(|chapter| chapter.text().encode_utf16().collect()).unwrap_or_default();
@@ -181,6 +205,13 @@ impl Open {
             size = (found.width, found.height);
             boxes = pages.text(index).unwrap_or_default().boxes;
             links = pages.links(index).unwrap_or_default().into_iter().map(|link| (link.area, link.target.into())).collect();
+        }
+        if pages::crops(&format) {
+            let [left, top, right, bottom] = self.area(index);
+            let (x, y) = (left * size.0, top * size.1);
+            boxes.iter_mut().for_each(|letter| *letter = [letter[0] - x, letter[1] - y, letter[2] - x, letter[3] - y]);
+            links.iter_mut().for_each(|(area, _): &mut ([f32; 4], Arc<str>)| *area = [area[0] - x, area[1] - y, area[2] - x, area[3] - y]);
+            size = ((right - left) * size.0, (bottom - top) * size.1);
         }
         let page = Page::traced(&text, &boxes, size.1);
         Laid { chapter: index, format, pages: vec![page], length: text.len() as u32, text, anchors: HashMap::new(), size, links }
@@ -198,11 +229,12 @@ impl Open {
         size
     }
 
-    fn picture(&mut self, path: &str, width: u32, paper: u32) -> Option<Arc<RenderImage>> {
+    fn picture(&mut self, path: &str, width: u32, tone: Tone) -> Option<Arc<RenderImage>> {
         let data = self.book.resource(path).ok()?;
         let mut pixels = decode(data, width)?;
-        if paper != WHITE && is_on_white(&pixels) {
-            print_on(&mut pixels, paper);
+        let white = if is_on_white(&pixels) { tone.paper } else { tone.white };
+        if white != WHITE {
+            print_on(&mut pixels, white);
         }
         Some(on_screen(pixels))
     }
@@ -246,7 +278,7 @@ fn is_on_white(pixels: &RgbaImage) -> bool {
 }
 
 /// Lets the paper show through, as if the picture were printed on it.
-fn print_on(pixels: &mut RgbaImage, paper: u32) {
+pub fn print_on(pixels: &mut RgbaImage, paper: u32) {
     let [_, tone @ ..] = paper.to_be_bytes();
     for pixel in pixels.pixels_mut() {
         for (part, tone) in pixel.0.iter_mut().zip(tone) {
@@ -275,7 +307,7 @@ struct Worker {
     store: Option<Store>,
     open: Option<Open>,
     want: Option<(Format, VecDeque<usize>)>,
-    tiles: (VecDeque<Tile>, Option<Print>),
+    tiles: (VecDeque<Tile>, Finish),
     drawing: Drawing,
     /// Marks may have to move because the file changed. That can wait until
     /// the page is there.
@@ -383,17 +415,25 @@ impl Worker {
                 let answer = self.open(&path, password.as_deref(), counts);
                 self.send(answer.unwrap_or_else(Answer::Failed))
             }
-            Ask::Tiles(tiles, print) => {
-                self.tiles = (tiles.into(), print);
+            Ask::Tiles(tiles, finish) => {
+                self.tiles = (tiles.into(), finish);
                 true
             }
             Ask::Want(format, chapters) => {
                 self.want = Some((format, chapters.into()));
                 true
             }
-            Ask::Picture(path, width, paper) => {
-                let picture = self.open.as_mut().and_then(|open| open.picture(&path, width, paper));
-                self.send(Answer::Picture(path, paper, picture))
+            Ask::Picture(path, width, tone) => {
+                let picture = self.open.as_mut().and_then(|open| open.picture(&path, width, tone));
+                self.send(Answer::Picture(path, tone, picture))
+            }
+            Ask::Enlarge(path, width, tone) => {
+                let picture = self.open.as_mut().and_then(|open| open.picture(&path, width, tone));
+                self.send(Answer::Large(path, picture))
+            }
+            Ask::Within(chapter, share) => {
+                let length = self.open.as_mut().and_then(|open| open.chapter(chapter)).map_or(0, |chapter| chapter.length);
+                self.send(Answer::Leads((chapter, (length as f32 * share) as u32)))
             }
             Ask::Follow { link, label, format } => self.follow(&link, &label, &format),
             Ask::Anchor(chapter, name) => {
@@ -459,7 +499,7 @@ impl Worker {
         let known = known.map(|(id, position, _)| (id, position));
         let (id, position) = known.or_else(|| self.store.as_mut().and_then(record)).unwrap_or_default();
         let mut open =
-            Open { id, identity, address: address.clone(), counted, book, chapters: VecDeque::new(), sizes: HashMap::new(), fixed, kept: None };
+            Open { id, identity, address: address.clone(), counted, book, chapters: VecDeque::new(), sizes: HashMap::new(), fixed, kept: None, areas: HashMap::new() };
         let place = open.place(&position);
         let metadata = open.book.metadata();
         let opened = Opened {
@@ -474,7 +514,7 @@ impl Worker {
             marks: self.marks(id),
             fixed,
         };
-        self.unchecked = !opened.marks.is_empty();
+        self.unchecked = true;
         self.open = Some(open);
         self.want = None;
         self.tiles.0.clear();
@@ -490,9 +530,20 @@ impl Worker {
         self.send(Answer::Marks(open.id, self.marks(open.id)))
     }
 
-    /// Finds marks again in a file that is not quite the same as before.
+    /// How fast someone read in the last three months.
+    fn speed(&self) -> Option<Speed> {
+        let (today, store) = (crate::dates::number(crate::dates::today()), self.store.as_ref()?);
+        let totals = store.period(today - 90, today + 1, 0, 0).ok()?.totals;
+        crate::diary::speed(&totals)
+    }
+
+    /// What can wait until the page is there: how fast it will be read, and
+    /// finding marks again in a file that is not quite the same as before.
     fn check_marks(&mut self) -> bool {
         self.unchecked = false;
+        if !self.send(Answer::Speed(self.speed())) {
+            return false;
+        }
         let Some(open) = &self.open else { return true };
         let marks = self.marks(open.id);
         let (Some(open), Some(store)) = (&mut self.open, &self.store) else { return true };
@@ -550,10 +601,11 @@ impl Worker {
     }
 
     fn draw_next(&mut self) -> bool {
-        let (Some(tile), print) = (self.tiles.0.pop_front(), self.tiles.1) else { return true };
+        let (Some(tile), finish) = (self.tiles.0.pop_front(), self.tiles.1) else { return true };
         let Some(open) = &mut self.open else { return true };
-        match tiles::draw(&mut open.book, tile, print, &self.drawing, &mut open.kept) {
-            Drawn::Tile(picture) => self.send(Answer::Tile(tile, print, picture)),
+        let area = if finish.crop { open.area(tile.page) } else { WHOLE };
+        match tiles::draw(&mut open.book, tile, finish, area, &self.drawing, &mut open.kept) {
+            Drawn::Tile(picture) => self.send(Answer::Tile(tile, finish, picture)),
             Drawn::Stopped => true,
         }
     }

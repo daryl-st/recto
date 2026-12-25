@@ -2,6 +2,8 @@
 
 use gpui::{Hsla, WindowAppearance, rgb};
 
+use crate::settings::WARMEST;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub name: &'static str,
@@ -99,7 +101,32 @@ pub fn settled(name: &str, appearance: WindowAppearance) -> Palette {
         }
         _ => palette,
     };
-    accented(palette, ACCENT.get())
+    warmed(accented(palette, ACCENT.get()), WARMTH.get())
+}
+
+/// White in the warm light, as the phone has it.
+pub fn warm_white(step: usize) -> u32 {
+    let part = step.min(WARMEST) as f32 / WARMEST as f32;
+    let tone = |loss: f32| (255.0 * (1.0 - loss * part)).round() as u32;
+    0xFF_0000 | tone(0.16) << 8 | tone(0.52)
+}
+
+fn warmed(palette: Palette, step: usize) -> Palette {
+    if step == 0 {
+        return palette;
+    }
+    let light = warm_white(step);
+    let on = |tone: u32| [16, 8, 0].into_iter().fold(0, |all, shift| (all << 8) | ((tone >> shift & 255) * (light >> shift & 255) / 255));
+    Palette {
+        paper: on(palette.paper),
+        surface: on(palette.surface),
+        ink: on(palette.ink),
+        muted: on(palette.muted),
+        line: on(palette.line),
+        accent: on(palette.accent),
+        on_accent: on(palette.on_accent),
+        ..palette
+    }
 }
 
 /// Accents instead of the theme's own, which is the first.
@@ -111,7 +138,8 @@ pub const ACCENTS: [(&str, u32); 9] = [
 pub const GLOWS: [(&str, f32); 4] = [("None", 0.0), ("A little", 0.5), ("Some", 1.0), ("A lot", 1.8)];
 
 /// Takes over what the reader chose besides the theme.
-pub fn choose(accent: usize, glow: usize) {
+pub fn choose(accent: usize, glow: usize, warmth: usize) {
+    WARMTH.set(warmth);
     ACCENT.set(accent.min(ACCENTS.len() - 1));
     GLOW.set(GLOWS[glow.min(GLOWS.len() - 1)].1);
 }
@@ -145,6 +173,7 @@ thread_local! {
     static LIGHT: std::cell::Cell<Option<(Light, f32)>> = const { std::cell::Cell::new(None) };
     static FADE: std::cell::Cell<Option<(Palette, f32)>> = const { std::cell::Cell::new(None) };
     static ACCENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static WARMTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GLOW: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
 }
 

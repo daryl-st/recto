@@ -2,8 +2,11 @@
 //! edges of the window until it is asked for.
 
 mod finding;
+mod focusing;
+mod looking;
 mod marking;
-mod pages;
+mod moving;
+pub mod pages;
 mod words;
 
 use std::collections::HashMap;
@@ -21,9 +24,10 @@ use gpui::{
 use recto_core::{Annotation, TocEntry};
 use recto_typeset::{Format, Page, Run};
 
+use crate::diary::Speed;
 use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
-use crate::draw::{Paint, Pictures};
+use crate::draw::{Lights, Paint, Pictures};
 use crate::field::{Field, Typed};
 use crate::bar::{frame, is_docked, left, looks, right, top};
 use crate::controls::{Controls, heading};
@@ -35,12 +39,15 @@ use crate::strip;
 use crate::tiles::Drawing;
 use crate::page;
 use crate::press::{Button, LEFT, Pace, scroller};
-use crate::theme::{Palette, color, palette, settled};
-use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
+use crate::theme::{Palette, color, palette, settled, warm_white};
+use crate::worker::{Answer, Ask, Laid, Opened, Place, Tone, WHITE};
 
 pub use marking::marker;
 pub use finding::{Part, snippet};
 use finding::Search;
+use focusing::Focus;
+use looking::Large;
+use moving::Auto;
 use pages::Fixtures;
 use marking::{Card, Known, Press, Selection, Tint};
 
@@ -216,6 +223,8 @@ pub struct Reader {
     fixed: Option<Fixtures>,
     questions: Sender<Question>,
     pub settings: Settings,
+    /// The same as they are for the open book, which may be set in its own way.
+    worn: Settings,
     settings_path: PathBuf,
     pub focus: FocusHandle,
     book: Option<Shelf>,
@@ -236,7 +245,7 @@ pub struct Reader {
     back: Vec<Place>,
     pictures: Pictures,
     /// The paper that the pictures were made for.
-    printed_on: u32,
+    printed_on: Tone,
     /// In reading order.
     marks: Vec<Annotation>,
     selection: Option<Selection>,
@@ -266,6 +275,8 @@ pub struct Reader {
     look_scroll: ScrollHandle,
     note: Option<Note>,
     clicked: (f32, f32),
+    /// Where the pointer was last.
+    pointer: (f32, f32),
     over_link: bool,
     over_text: bool,
     over_ribbon: bool,
@@ -283,7 +294,23 @@ pub struct Reader {
     /// The place up to which words were counted.
     counted: Place,
     clock: Clock,
+    /// How fast this reader reads, once that is known, and the words of the
+    /// chapter that is open.
+    speed: Option<Speed>,
+    counted_words: Option<((usize, u32, u32), Words)>,
+    auto: Option<Auto>,
+    /// The paragraph that stands out.
+    lit: Option<Focus>,
+    large: Option<Large>,
+    gripped: (f32, f32),
+    /// Where the line along the book is pulled to, as a share of it.
+    pulled: Option<f32>,
+    over_foot: bool,
+    pointer_at: Instant,
+    sheet_width: f32,
+    sheet_height: f32,
     is_in_view: bool,
+    attends: bool,
     /// A field was left with the keyboard.
     wants_focus: bool,
     /// The place moved, and is saved in a moment.
@@ -319,6 +346,7 @@ impl Reader {
             drawing,
             fixed: None,
             questions,
+            worn: settings.clone(),
             settings,
             settings_path,
             focus: cx.focus_handle(),
@@ -334,7 +362,7 @@ impl Reader {
             place: (0, 0),
             back: Vec::new(),
             pictures: Pictures::new(),
-            printed_on: WHITE,
+            printed_on: Tone { paper: WHITE, white: WHITE },
             marks: Vec::new(),
             selection: None,
             press: None,
@@ -358,6 +386,7 @@ impl Reader {
             look_scroll: ScrollHandle::new(),
             note: None,
             clicked: (0.0, 0.0),
+            pointer: (0.0, 0.0),
             over_link: false,
             over_text: false,
             over_ribbon: false,
@@ -371,7 +400,19 @@ impl Reader {
             moved: false,
             counted: (0, 0),
             clock: Clock::new(),
+            speed: None,
+            counted_words: None,
+            auto: None,
+            lit: None,
+            large: None,
+            gripped: (0.0, 0.0),
+            pulled: None,
+            over_foot: false,
+            pointer_at: Instant::now(),
+            sheet_width: 1000.0,
+            sheet_height: 700.0,
             is_in_view: false,
+            attends: false,
             saving: false,
             first_frame: true,
             half: Half::Whole,
@@ -390,6 +431,7 @@ impl Reader {
     pub fn adopt(&mut self, settings: &Settings, cx: &mut Context<Self>) {
         if self.settings != *settings {
             self.settings = settings.clone();
+            self.dress();
             cx.notify();
         }
     }
@@ -435,8 +477,14 @@ impl Reader {
         }
     }
 
+    /// Someone may be looking at it.
+    pub fn is_attended(&self) -> bool {
+        self.attends
+    }
+
     /// The window is looked at, or is not any more.
     pub fn attend(&mut self, attends: bool) {
+        self.attends = attends;
         if attends {
             self.clock.resume(Instant::now());
         } else {
@@ -542,9 +590,9 @@ impl Reader {
             height: 1000.0,
             size: 19.0,
             line: 1.55,
-            justify: self.settings.justify,
+            justify: self.worn.justify,
             book_style: false,
-            family: FAMILIES[self.settings.family].1.into(),
+            family: FAMILIES[self.worn.family].1.into(),
             language: self.book.as_ref()?.language.clone(),
         })
     }
@@ -564,6 +612,7 @@ impl Reader {
         self.put_away(cx);
         self.save();
         self.is_in_view = false;
+        self.stop_auto(cx);
         let read = self.clock.stop(self.sides(), Instant::now());
         self.tell_read(read);
         _ = self.asks.send(Ask::Settle);
@@ -581,7 +630,7 @@ impl Reader {
             }
             // The window shows these.
             Answer::Failed(_) | Answer::Locked { .. } | Answer::Passage(_) | Answer::Elsewhere(..) => {}
-            Answer::Tile(tile, print, picture) => self.tile_came(tile, print, picture),
+            Answer::Tile(tile, finish, picture) => self.tile_came(tile, finish, picture),
             Answer::Laid(laid) => {
                 if Some(&laid.format) == self.format.as_ref() {
                     if let Some(fixed) = &mut self.fixed {
@@ -591,12 +640,14 @@ impl Reader {
                     self.arrive(cx);
                 }
             }
-            Answer::Picture(path, paper, picture) => {
-                if paper == self.printed_on {
+            Answer::Picture(path, tone, picture) => {
+                if tone == self.printed_on {
                     self.pictures.insert(path, picture);
                 }
             }
             Answer::Leads(place) => self.jump(place, cx),
+            Answer::Speed(speed) => self.speed = speed,
+            Answer::Large(path, picture) => self.large_came(&path, picture, window),
             Answer::Note(page, place) => self.note = Some(Note { page, place, at: self.clicked }),
         }
         cx.notify();
@@ -625,6 +676,12 @@ impl Reader {
             book.place = *place;
         }
         (self.selection, self.card, self.press) = (None, None, None);
+        (self.auto, self.counted_words, self.pulled) = (None, None, None);
+        if self.lit.take().is_some() {
+            // It goes on in the next book, from its first page.
+            self.toggle_focus(cx);
+        }
+        self.lessen(cx);
         self.marks = std::mem::take(&mut book.marks);
         self.reset_parts(cx);
         for picture in self.pictures.drain().filter_map(|(_, picture)| picture) {
@@ -639,6 +696,7 @@ impl Reader {
         self.going = Some(Going::To(book.place));
         (self.moved, self.counted) = (false, book.place);
         self.book = Some(Shelf { id: book.id, path: book.path, title: book.title, author: book.author, language: book.language, toc: book.toc, weights: book.weights });
+        self.dress();
         self.laid.clear();
         self.anchors.clear();
         self.wanted.clear();
@@ -673,7 +731,7 @@ impl Reader {
             Going::To(place) => place,
             Going::End(chapter) => (chapter, laid.pages[at].start),
         };
-        let y = self.settings.scroll.then(|| match going {
+        let y = self.worn.scroll.then(|| match going {
             Going::To((_, offset)) => strip::height_of(&laid.pages, offset),
             Going::End(_) => (strip::tall(&laid.pages) - self.desk.height).max(0.0),
         });
@@ -761,7 +819,7 @@ impl Reader {
         let (Some(book), Some(format)) = (&self.book, &self.format) else { return };
         let chapter = self.going.map_or(self.place.0, Going::chapter);
         // Short chapters may follow each other on one strip.
-        let after = if self.settings.scroll { 4 } else { 1 };
+        let after = if self.worn.scroll { 4 } else { 1 };
         let is_fixed = self.fixed.is_some();
         let near = [Some(chapter), Some(chapter + 1), chapter.checked_sub(1)].into_iter().chain((2..=after).map(|by| Some(chapter + by)));
         let near: Vec<usize> = if is_fixed { pages::near(chapter) } else { near.flatten().collect() };
@@ -787,11 +845,11 @@ impl Reader {
         let format = Format {
             width: self.desk.width,
             height: self.desk.height,
-            size: self.settings.size as f32,
-            line: self.settings.line(),
-            justify: self.settings.justify,
-            book_style: self.settings.book_style,
-            family: FAMILIES[self.settings.family].1.into(),
+            size: self.worn.size as f32,
+            line: self.worn.line(),
+            justify: self.worn.justify,
+            book_style: self.worn.book_style,
+            family: FAMILIES[self.worn.family].1.into(),
             language: book.language.clone(),
         };
         if self.format.as_ref() != Some(&format) {
@@ -809,9 +867,9 @@ impl Reader {
                 shown.at = shown.at / self.desk.columns * self.desk.columns;
             }
             shown.desk = self.desk;
-            if shown.y.is_some() != self.settings.scroll {
+            if shown.y.is_some() != self.worn.scroll {
                 shown.at = shown.laid.pages.iter().rposition(|page| page.start <= self.place.1).unwrap_or(0);
-                shown.y = self.settings.scroll.then(|| strip::height_of(&shown.laid.pages, self.place.1));
+                shown.y = self.worn.scroll.then(|| strip::height_of(&shown.laid.pages, self.place.1));
                 self.prepare();
             }
         }
@@ -855,7 +913,7 @@ impl Reader {
 
     /// The height of a line.
     fn line(&self) -> f32 {
-        if self.fixed.is_some() { 36.0 } else { self.settings.size as f32 * self.settings.line() }
+        if self.fixed.is_some() { 36.0 } else { self.worn.size as f32 * self.worn.line() }
     }
 
     /// Scrolls some way, on top of what is still under way.
@@ -994,13 +1052,25 @@ impl Reader {
         }
     }
 
+    /// Changes the settings from within the book, which may have a look of its own.
     pub fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
+        let book = self.book.as_ref().map(|book| book.id);
+        self.change_all(cx, |settings| settings.change_in(book, change));
+    }
+
+    /// Changes what holds for all books.
+    pub fn change_all(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Settings)) {
         change(&mut self.settings);
+        self.dress();
         if let Err(error) = self.settings.save(&self.settings_path) {
             eprintln!("recto: the settings could not be saved: {error}");
         }
         cx.emit(Changed);
         cx.notify();
+    }
+
+    fn dress(&mut self) {
+        self.worn = self.settings.of_book(self.book.as_ref().map(|book| book.id));
     }
 
     pub fn slide(&mut self, open: bool, by_edge: bool, cx: &mut Context<Self>) {
@@ -1077,26 +1147,43 @@ impl Reader {
                 }
                 "down" if typing => self.next_hit(true, cx),
                 "up" if typing => self.next_hit(false, cx),
-                _ if typing && keys.control && self.settings.keys.command(Group::Book, &event.keystroke) == Some(Command::Search) => self.toggle_part(Part::Search, window, cx),
+                _ if typing && keys.control && self.worn.keys.command(Group::Book, &event.keystroke) == Some(Command::Search) => self.toggle_part(Part::Search, window, cx),
                 _ => return,
             }
             cx.stop_propagation();
             return cx.notify();
         }
         if key == "escape" {
+            if self.lessen(cx) {
+                return cx.notify();
+            }
+            if self.auto.is_some() && self.card.is_none() {
+                return self.stop_auto(cx);
+            }
             if !self.close_all(cx) && !self.end_search() {
                 cx.emit(Leave);
             }
             return cx.notify();
         }
-        let chosen = self.selection.as_ref().and_then(|_| self.settings.keys.command(Group::Selection, &event.keystroke));
-        let Some(command) = chosen.or_else(|| self.settings.keys.command(Group::Book, &event.keystroke)) else { return };
+        let chosen = self.selection.as_ref().and_then(|_| self.worn.keys.command(Group::Selection, &event.keystroke));
+        let Some(command) = chosen.or_else(|| self.worn.keys.command(Group::Book, &event.keystroke)) else { return };
         self.run(command, window, cx);
     }
 
-    fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn run(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
         let (is_fixed, has_plates) = (self.fixed.is_some(), self.has_plates());
+        let (is_large, is_auto) = (self.large.is_some(), self.auto.is_some());
         match command {
+            Command::Larger if is_large => self.zoom_large(1.3, None, cx),
+            Command::Smaller if is_large => self.zoom_large(1.0 / 1.3, None, cx),
+            // Anything else puts a picture back on its page first.
+            _ if is_large => _ = self.lessen(cx),
+            Command::Auto => self.toggle_auto(cx),
+            Command::Onward if is_auto => self.pause_auto(cx),
+            Command::Larger if is_auto => self.hurry(1, cx),
+            Command::Smaller if is_auto => self.hurry(-1, cx),
+            Command::Focus => self.toggle_focus(cx),
+            Command::Down | Command::Up if self.step_focus(command == Command::Down, cx) => {}
             Command::Marker1 => self.highlight(0, cx),
             Command::Marker2 => self.highlight(1, cx),
             Command::Marker3 => self.highlight(2, cx),
@@ -1191,7 +1278,20 @@ impl Reader {
             self.press = None;
         }
         let (x, y) = (x - room.left, y - top(window));
-        let over = (self.link_at(x, y).is_some(), self.is_on_text(x, y), self.is_on_ribbon(x, y, room.width()));
+        if (x, y) != self.pointer {
+            // The bar of a text that moves by itself comes with the pointer.
+            (self.pointer, self.pointer_at) = ((x, y), Instant::now());
+            self.point_light(x, y, cx);
+        }
+        if self.pulled.is_some() {
+            return if event.pressed_button == Some(MouseButton::Left) { self.pull_place(x, cx) } else { self.drop_place(cx) };
+        }
+        let at_foot = self.is_at_foot(y) && (0.0..room.width()).contains(&x);
+        if at_foot != self.over_foot {
+            self.over_foot = at_foot;
+            cx.notify();
+        }
+        let over = (self.link_at(x, y).is_some() || self.is_on_picture(x, y) || at_foot, self.is_on_text(x, y), self.is_on_ribbon(x, y, room.width()));
         if over != (self.over_link, self.over_text, self.over_ribbon) {
             (self.over_link, self.over_text, self.over_ribbon) = over;
             cx.notify();
@@ -1331,6 +1431,8 @@ impl Reader {
         let way = if self.forward { 1.0 } else { -1.0 };
         let leaving = self.leaving.as_ref().filter(|_| part < 1.0).map(|spread| self.pieces(spread, false));
         let shown = self.shown.as_ref().map(|spread| self.pieces(spread, false));
+        let lights = |pieces: &Option<Vec<Piece>>| -> Vec<_> { pieces.iter().flatten().map(|piece| self.strengths(piece.laid.chapter, now)).collect() };
+        let (shown_lights, leaving_lights) = (lights(&shown), lights(&leaving));
         let tints = |pieces: &Option<Vec<Piece>>| -> Vec<Vec<Tint>> { pieces.iter().flatten().map(|piece| self.tints(piece, colors)).collect() };
         let (shown_tints, leaving_tints) = (tints(&shown), tints(&leaving));
         let pictures: Pictures = [&shown, &leaving]
@@ -1343,30 +1445,31 @@ impl Reader {
         let paint = move |bounds: gpui::Bounds<gpui::Pixels>, _: (), window: &mut Window, _: &mut App| {
             // The old page is gone before the new one is there, so that two
             // texts are never on top of each other.
-            let mut draw = |pieces: &[Piece], tints: &[Vec<Tint>], opacity: f32, shift: f32| {
+            let mut draw = |pieces: &[Piece], tints: &[Vec<Tint>], lights: &[Option<Lights>], opacity: f32, shift: f32| {
                 let Some(first) = pieces.first() else { return };
                 let family = FAMILIES.iter().find(|f| f.1 == first.laid.format.family).unwrap_or(&FAMILIES[0]).1;
-                let paint = Paint { palette: colors, family, pictures: &pictures, opacity };
-                for (piece, tints) in pieces.iter().zip(tints) {
+                for ((piece, tints), lights) in pieces.iter().zip(tints).zip(lights) {
+                    let paint = Paint { palette: colors, family, pictures: &pictures, opacity, lights: lights.as_ref() };
                     let origin = bounds.origin + point(px(piece.left + shift), px(piece.top));
                     tints.iter().for_each(|tint| tint.paint(origin, opacity, window));
                     paint.page(piece.page(), origin, window);
                 }
             };
             match (&leaving, &shown) {
-                (Some(old), _) if part < 0.4 => draw(old, &leaving_tints, 1.0 - part / 0.4, -8.0 * way * part),
+                (Some(old), _) if part < 0.4 => draw(old, &leaving_tints, &leaving_lights, 1.0 - part / 0.4, -8.0 * way * part),
                 (Some(_), Some(new)) => {
                     let there = (part - 0.4) / 0.6;
-                    draw(new, &shown_tints, there, 8.0 * way * (1.0 - there));
+                    draw(new, &shown_tints, &shown_lights, there, 8.0 * way * (1.0 - there));
                 }
-                (_, Some(new)) => draw(new, &shown_tints, 1.0, 0.0),
+                (_, Some(new)) => draw(new, &shown_tints, &shown_lights, 1.0, 0.0),
                 _ => {}
             }
         };
         canvas(|_, _, _| (), paint).size_full()
     }
 
-    fn footer(&self, colors: Palette) -> Option<impl IntoElement + use<>> {
+    fn footer(&mut self, colors: Palette) -> Option<gpui::Div> {
+        let time = self.time_left();
         let shown = self.shown.as_ref()?;
         let count = shown.laid.pages.len();
         let title = self.book.as_ref()?.toc.get(self.entry()).map(|entry| entry.title.clone()).unwrap_or_default();
@@ -1383,6 +1486,7 @@ impl Reader {
                 })
                 .when(shown.y.is_none() || self.fixed.is_some(), |row| row.child(part(self.page_numbers().unwrap_or(pages))))
                 .child(part(percent))
+                .children(time.filter(|_| self.sheet_width > 620.0).map(part))
                 .when_some(self.search.at.filter(|_| !self.search.hits.is_empty()), |row, at| {
                     row.child(part(format!("“{}” {} of {}", self.search.text, at + 1, self.search.hits.len())))
                 }),
@@ -1472,13 +1576,13 @@ impl Reader {
     /// How it looks, right beside the page that shows it.
     /// What is changed while reading. All else is on the settings page.
     pub fn look(&self, has_room: bool, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let controls = Controls { reader: cx.entity(), settings: self.settings.clone(), colors, is_large: false };
+        let controls = Controls { reader: cx.entity(), settings: self.worn.clone(), colors, is_large: false };
         let is_docked = looks();
         let crown = div().flex_none().h(px(34.0)).mx(px(10.0)).mt(px(12.0)).flex().items_center()
             .child(div().flex_1().pl(px(18.0)).font_family(FAMILIES[0].1).text_size(px(20.0)).child("Look"))
             .when(has_room, |crown| crown.child(page::icon("dock look", "sidebar-right", if is_docked { "Let this hide" } else { "Keep this here" }, false, colors).on_click(cx.listener(|this, _, _, cx| this.dock_look(cx)))))
             .child(page::icon("close look", "close", "Close", false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))));
-        let inside = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(28.0)).pt(px(20.0)).pb(px(28.0)).child(controls.papers(self.shows_dark));
+        let inside = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(28.0)).pt(px(20.0)).pb(px(28.0)).child(controls.papers(self.shows_dark)).child(controls.warmth());
         let inside = if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
             let step = |id: &'static str, sign: &'static str| div().id(id).press(id, colors).size(px(32.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(17.0)).text_color(color(colors.muted))
@@ -1486,16 +1590,23 @@ impl Reader {
             inside.child(heading("Page", colors).mt(px(34.0))).when(!fixed.is_long, |look| look.child(controls.turns()))
                 .child(div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child("Size")).child(step("Smaller", "−").on_click(resize(1.0 / 1.2)))
                     .child(div().w(px(48.0)).text_center().text_size(px(13.0)).child(format!("{:.0}%", self.zoom() * 100.0))).child(step("Larger", "+").on_click(resize(1.2))))
-                .when(!fixed.kind.is_comic, |look| look.child(controls.print()))
+                .when(!fixed.kind.is_comic, |look| look.child(controls.print()).when(!self.scrolls(), |look| look.child(controls.crop())))
                 .when(!self.scrolls(), |look| {
                     let (is, book) = (self.is_right_to_left(), self.book.as_ref().map_or(0, |book| book.id));
-                    look.child(controls.switch("Two pages if there is room", self.settings.spread, |s| s.spread = !s.spread))
+                    look.child(controls.switch("Two pages if there is room", self.worn.spread, |s| s.spread = !s.spread))
                         .child(controls.switch("Read from right to left", is, move |s| _ = s.right_to_left.insert(book, !is)))
                 })
         } else {
             inside.child(heading("Text", colors).mt(px(38.0)).mb(px(-4.0))).child(controls.sizes())
                 .child(heading("Font", colors).mt(px(34.0))).child(controls.fonts())
                 .child(heading("Page", colors).mt(px(34.0))).child(controls.turns())
+                .children(self.book.as_ref().map(|book| book.id).map(|book| {
+                    let is_own = self.settings.styles.contains_key(&book);
+                    controls.switch("Only for this book", is_own, move |s| {
+                        let style = s.style();
+                        if is_own { s.styles.remove(&book) } else { s.styles.insert(book, style) };
+                    }).mt(px(14.0))
+                }))
         };
         let foot = div().flex_none().px(px(16.0)).py(px(10.0)).flex()
             .child(page::choice("all settings", "All settings", Some("gear"), false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowSettings))));
@@ -1510,7 +1621,7 @@ impl Reader {
         // Below the link, or above it where there is no room.
         let below = note.at.1 + 22.0;
         let top = if below + tall + 60.0 < height { below } else { (note.at.1 - tall - 62.0).max(12.0) };
-        let family = FAMILIES[self.settings.family].1;
+        let family = FAMILIES[self.worn.family].1;
         let place = note.place;
         div().id("note").absolute().left(px(left)).top(px(top)).w(px(NOTE)).rounded(px(12.0)).occlude()
             .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
@@ -1519,7 +1630,7 @@ impl Reader {
                 div().id("note-text").h(px(tall)).overflow_y_scroll().px(px(24.0)).pt(px(20.0)).child(
                     canvas(|_, _, _| (), move |bounds, _, window, _| {
                         let pictures = Pictures::new();
-                        Paint { palette: colors, family, pictures: &pictures, opacity: 1.0 }.page(&page, bounds.origin, window);
+                        Paint { palette: colors, family, pictures: &pictures, opacity: 1.0, lights: None }.page(&page, bounds.origin, window);
                     })
                     .w_full().h(px(text)),
                 ),
@@ -1549,12 +1660,13 @@ fn progress(weights: &[u64], chapter: usize, within: f32) -> f32 {
 
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(&self.settings.theme, window.appearance());
+        let colors = palette(&self.worn.theme, window.appearance());
         // Pictures are made for a paper once, and not for every shade on the way to it.
-        let still = settled(&self.settings.theme, window.appearance());
-        let paper = if still.dark { WHITE } else { still.paper };
-        if paper != self.printed_on {
-            self.printed_on = paper;
+        let still = settled(&self.worn.theme, window.appearance());
+        let white = warm_white(self.worn.warmth);
+        let tone = Tone { paper: if still.dark { white } else { still.paper }, white };
+        if tone != self.printed_on {
+            self.printed_on = tone;
             for picture in self.pictures.drain().filter_map(|(_, picture)| picture) {
                 _ = window.drop_image(picture);
             }
@@ -1564,8 +1676,11 @@ impl Render for Reader {
         let room = self.room(window);
         let (width, height) = (room.width(), f32::from(size.height) - frame - top);
         let now = Instant::now();
+        (self.sheet_width, self.sheet_height) = (width, height);
         self.fit(width, height, now, cx);
         self.roll_on(now, cx);
+        self.flow(now, window, cx);
+        self.keep_lit(now, window, cx);
         if self.fixed.is_some() {
             // What rolled or was pulled is put where it belongs.
             self.fit(width, height, now, cx);
@@ -1585,6 +1700,12 @@ impl Render for Reader {
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
+        let line = self.place_bar(colors, window, cx);
+        let foot = 1.0 - line.as_ref().map_or(0.0, |(seen, _)| *seen);
+        let footer = self.footer(colors).map(|footer| footer.text_color(color(colors.muted).opacity(foot)));
+        let line = line.map(|(_, line)| line);
+        let auto = self.auto_bar(colors, now, window, cx);
+        let large = self.large(colors, now, window, cx);
         let margin = self.margin(colors, width, height, window, cx);
         let card = self.card(colors, width, height, window, cx);
         // Scrolled out of sight, a note is saved rather than written blindly.
@@ -1609,7 +1730,7 @@ impl Render for Reader {
                     .on_pinch(cx.listener(Self::pinched))
                     .map(|sheet| if self.fixed.is_some() { sheet.child(self.plates(colors, window.scale_factor(), now)).children(self.damaged(colors)) } else { sheet.child(self.sheet(colors, now)) })
                     // A strip fades out above the footer.
-                    .when(self.settings.scroll && self.fixed.is_none() && self.shown.is_some(), |sheet| {
+                    .when(self.worn.scroll && self.fixed.is_none() && self.shown.is_some(), |sheet| {
                         let paper = color(colors.paper);
                         let fade = linear_gradient(0.0, linear_color_stop(paper, 0.0), linear_color_stop(paper.opacity(0.0), 1.0));
                         sheet.child(div().absolute().bottom(px(FOOT)).left_0().right_0().h(px(28.0)).bg(fade))
@@ -1621,9 +1742,10 @@ impl Render for Reader {
                     .when(self.half != Half::Whole && self.is_active, |sheet| {
                         sheet.child(div().absolute().top_0().left_0().right_0().flex().justify_center().child(div().w(px(36.0)).h(px(3.0)).rounded_b(px(2.0)).bg(color(colors.accent))))
                     })
-                    .children(self.footer(colors))
+                    .children(footer).children(line).children(auto)
                     .children(card)
-                    .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx))),
+                    .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx)))
+                    .children(large),
             )
     }
 }

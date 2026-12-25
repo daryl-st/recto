@@ -9,7 +9,8 @@ use crate::bar::top;
 
 use super::*;
 use crate::plates::{self, Plate, Room};
-use crate::tiles::{Print, Tile, cut};
+use crate::theme::warm_white;
+use crate::tiles::{Finish, Print, Tile, cut};
 use crate::worker::Fixed;
 
 /// Kept free around a page.
@@ -48,7 +49,7 @@ pub struct Fixtures {
     grip: (f32, f32),
     tiles: HashMap<Tile, Option<Arc<RenderImage>>>,
     wanted: Vec<Tile>,
-    print: Option<Print>,
+    finish: Finish,
     changed: Option<Instant>,
 }
 
@@ -67,7 +68,7 @@ impl Fixtures {
             grip: (0.0, 0.0),
             tiles: HashMap::new(),
             wanted: Vec::new(),
-            print: None,
+            finish: Finish::default(),
             changed: None,
         }
     }
@@ -108,9 +109,15 @@ impl Fixtures {
     }
 }
 
-/// What stands for the format where nothing is set.
-pub fn no_format() -> Format {
-    Format { width: 0.0, height: 0.0, size: 0.0, line: 0.0, justify: false, book_style: false, family: String::new(), language: String::new() }
+/// What stands for the format where nothing is set. Nothing of the book's own
+/// layout is kept in it, except whether the white around the pages is.
+fn no_format(crop: bool) -> Format {
+    Format { width: if crop { 1.0 } else { 0.0 }, height: 0.0, size: 0.0, line: 0.0, justify: false, book_style: false, family: String::new(), language: String::new() }
+}
+
+/// Whether pages in this format are shown without the white around them.
+pub fn crops(format: &Format) -> bool {
+    format.width == 1.0
 }
 
 /// The pages around one, nearest first.
@@ -120,7 +127,7 @@ pub fn near(page: usize) -> Vec<usize> {
 
 impl Reader {
     pub(super) fn scrolls(&self) -> bool {
-        self.settings.scroll || self.fixed.as_ref().is_some_and(|fixed| fixed.is_long)
+        self.worn.scroll || self.fixed.as_ref().is_some_and(|fixed| fixed.is_long)
     }
 
     /// Fixed pages that are turned, not scrolled.
@@ -130,7 +137,7 @@ impl Reader {
 
     pub(super) fn is_right_to_left(&self) -> bool {
         let (Some(book), Some(fixed)) = (&self.book, &self.fixed) else { return false };
-        self.settings.right_to_left.get(&book.id).copied().unwrap_or(fixed.kind.right_to_left)
+        self.worn.right_to_left.get(&book.id).copied().unwrap_or(fixed.kind.right_to_left)
     }
 
     /// Between two chapters on a strip.
@@ -151,7 +158,7 @@ impl Reader {
         let (fixed, count) = (self.fixed.as_ref()?, self.book.as_ref()?.weights.len());
         fixed.raw.get(&page)?;
         let [_, _, width, height] = fixed.room;
-        if !self.settings.spread || width < height * 1.1 {
+        if !self.worn.spread || width < height * 1.1 {
             return Some(page..page + 1);
         }
         let pair = plates::spread_of(page, count, |_| false);
@@ -195,8 +202,14 @@ impl Reader {
         } else if by != 1.0 {
             *corner = (anchor.0 - (anchor.0 - corner.0) * by, anchor.1 - (anchor.1 - corner.1) * by);
         }
-        if self.format.is_none() {
-            self.format = Some(no_format());
+        // On a strip, where all are equally wide, their letters would not be
+        // equally large any more.
+        let format = no_format(self.worn.crop && !scrolls && !fixed.kind.is_comic);
+        if self.format.as_ref() != Some(&format) {
+            self.format = Some(format);
+            fixed.raw.clear();
+            self.laid.clear();
+            self.wanted.clear();
             self.prepare();
         }
         if self.shown.is_none() {
@@ -337,7 +350,7 @@ impl Reader {
             // one is drawn.
             if let Some(fixed) = &mut self.fixed {
                 fixed.wanted.clear();
-                _ = self.asks.send(Ask::Tiles(Vec::new(), fixed.print));
+                _ = self.asks.send(Ask::Tiles(Vec::new(), fixed.finish));
                 self.drawing.stop_unless(&[]);
             }
         }
@@ -509,8 +522,8 @@ impl Reader {
 
     // Pictures of the pages.
 
-    pub(super) fn tile_came(&mut self, tile: Tile, print: Option<Print>, picture: Option<Arc<RenderImage>>) {
-        let Some(fixed) = self.fixed.as_mut().filter(|fixed| fixed.print == print) else { return };
+    pub(super) fn tile_came(&mut self, tile: Tile, finish: Finish, picture: Option<Arc<RenderImage>>) {
+        let Some(fixed) = self.fixed.as_mut().filter(|fixed| fixed.finish == finish) else { return };
         fixed.wanted.retain(|wanted| *wanted != tile);
         fixed.tiles.insert(tile, picture);
     }
@@ -528,12 +541,13 @@ impl Reader {
     /// the ones that are far away.
     pub(super) fn ask_for_tiles(&mut self, colors: Palette, now: Instant, window: &mut Window) {
         let print = Print { ink: colors.ink, paper: colors.paper, dark: colors.dark };
-        let is_printed = self.settings.print;
+        let (is_printed, white) = (self.worn.print, warm_white(self.worn.warmth));
+        let crop = self.format.as_ref().is_some_and(crops);
         let Some(fixed) = &mut self.fixed else { return };
-        let print = (is_printed && !fixed.kind.is_comic).then_some(print);
-        if print != fixed.print {
+        let finish = Finish { print: (is_printed && !fixed.kind.is_comic).then_some(print), white, crop };
+        if finish != fixed.finish {
             fixed.drop_all(window);
-            fixed.print = print;
+            fixed.finish = finish;
         }
         if fixed.changed.is_some_and(|at| now.saturating_duration_since(at) < SETTLED) && fixed.has_picture() {
             return window.request_animation_frame();
@@ -585,7 +599,7 @@ impl Reader {
             _ = window.drop_image(picture);
         }
         if missing != fixed.wanted && self.going.is_none() {
-            _ = self.asks.send(Ask::Tiles(missing.clone(), print));
+            _ = self.asks.send(Ask::Tiles(missing.clone(), finish));
             self.drawing.stop_unless(&missing);
             fixed.wanted = missing;
         }

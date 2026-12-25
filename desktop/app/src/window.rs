@@ -12,6 +12,7 @@ use crate::home::{Home, Wish};
 use crate::librarian::{Errand, News};
 use crate::bloom::{Bloom, during};
 use crate::motion::{Glide, LONG, MEDIUM, SHORT, arrive};
+use crate::awake::Awake;
 use crate::bar;
 use crate::keys::{Command, Group};
 use crate::page;
@@ -34,6 +35,8 @@ const STALE: Duration = Duration::from_secs(30);
 const ROOMY: f32 = 960.0;
 /// Two books need this much.
 const PAIR: f32 = 860.0;
+/// Longer over one page, and nobody seems to be there.
+const LONG_PAGE: Duration = Duration::from_secs(15 * 60);
 /// With a sync folder, while Recto is open.
 const SYNCED_EVERY: Duration = Duration::from_secs(60);
 
@@ -133,6 +136,9 @@ pub struct Recto {
     railed: Option<View>,
     /// The rail comes with the page, rather than being there already.
     arrives: bool,
+    awake: Awake,
+    /// The last sign of someone being there.
+    touched_at: Instant,
 }
 
 impl Recto {
@@ -222,6 +228,7 @@ impl Recto {
             loop {
                 cx.background_executor().timer(SYNCED_EVERY).await;
                 let asked = this.update(cx, |this: &mut Self, cx| {
+                    this.stay_awake(cx);
                     if this.home.read(cx).synced.folder.is_some() {
                         _ = this.errands.send(Errand::Sync);
                     }
@@ -256,13 +263,22 @@ impl Recto {
             view: if enters { View::Book } else { View::Desk },
             came_from: View::Desk,
             enters,
-            coming: Glide::still(1.0), leaving: None, bloom: None, shown: None, before: None, seen_colors: None, turned: Glide::still(1.0), finder_seen: Glide::still(0.0), finder_gone: None, message: None, looked: Instant::now(), rail: gpui::ScrollHandle::new(), light: None, dawn: Glide::still(1.0), side: Glide::still(0.0), railed: None, arrives: false };
+            coming: Glide::still(1.0), leaving: None, bloom: None, shown: None, before: None, seen_colors: None, turned: Glide::still(1.0), finder_seen: Glide::still(0.0), finder_gone: None, message: None, looked: Instant::now(), rail: gpui::ScrollHandle::new(), light: None, dawn: Glide::still(1.0), side: Glide::still(0.0), railed: None, arrives: false, awake: Awake::new(cx), touched_at: Instant::now() };
         this.look();
         this.focus(window, cx);
         if enters {
             this.reader.update(cx, |reader, _| reader.enter());
         }
         this
+    }
+
+    /// The screen stays on while a book is read, but not all night over a page
+    /// that nobody turns.
+    fn stay_awake(&mut self, cx: &gpui::App) {
+        let reader = self.active().read(cx);
+        let is_there = reader.is_attended() && (reader.moves_itself() || self.touched_at.elapsed() < LONG_PAGE);
+        let on = self.view == View::Book && is_there && (reader.settings.awake || reader.moves_itself());
+        self.awake.set(on);
     }
 
     fn look(&mut self) {
@@ -508,6 +524,7 @@ impl Recto {
 
     /// The left edge brings in the sidebar, the same that can stay beside the page.
     fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.touched_at = Instant::now();
         if event.pressed_button.is_some() || self.finder.is_some() || self.locked.is_some() || self.home.read(cx).library.books.is_empty() {
             return;
         }
@@ -981,6 +998,7 @@ impl Recto {
             Action::Look => self.look(),
             Action::Theme(name) => self.reader.update(cx, |reader, cx| reader.change(cx, |settings| settings.theme = (*name).into())),
             Action::Scroll => self.reader.update(cx, |reader, cx| reader.change(cx, |settings| settings.scroll = !settings.scroll)),
+            Action::Run(command) => self.active().clone().update(cx, |reader, cx| reader.run(*command, window, cx)),
             Action::Fullscreen => window.toggle_fullscreen(),
             Action::Quit => window.remove_window(),
         }
@@ -1006,6 +1024,7 @@ impl Recto {
     }
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.touched_at = Instant::now();
         let key = event.keystroke.key.as_str();
         if self.message.take().is_some() {
             cx.notify();
@@ -1080,9 +1099,10 @@ fn listen(this: gpui::WeakEntity<Recto>, window: &mut Window) {
 impl Render for Recto {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
+        self.stay_awake(cx);
         let scale = window.scale_factor();
         let settings = &self.reader.read(cx).settings;
-        let (accent, glow) = (settings.accent, settings.glow);
+        let (accent, glow, warmth) = (settings.accent, settings.glow, settings.warmth);
         let (theme, rail) = (settings.theme.clone(), if self.view == View::Book { settings.rail_in_book } else { settings.rail });
         let is_empty = self.home.read(cx).library.books.is_empty();
         let docks = rail && !is_empty && f32::from(window.viewport_size().width) >= ROOMY;
@@ -1104,7 +1124,7 @@ impl Render for Recto {
             // It stays where it was, now beside the page.
             self.hold(0.0, cx);
         }
-        theme::choose(accent, glow);
+        theme::choose(accent, glow, warmth);
         theme::fade(None);
         let plain = palette(&theme, window.appearance());
         let light = self.home.update(cx, |home, cx| {

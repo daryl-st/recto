@@ -8,7 +8,7 @@ use gpui::RenderImage;
 use image::{RgbaImage, imageops};
 use recto_core::{Book, PageContent, Stopper, Viewport};
 
-use crate::worker::{decode, on_screen};
+use crate::worker::{WHITE, decode, on_screen, print_on};
 
 /// Longest side of a tile, in pixels.
 const SIDE: u32 = 2048;
@@ -69,6 +69,22 @@ impl Print {
     }
 }
 
+/// Everything that decides how a page is drawn, besides its size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Finish {
+    pub print: Option<Print>,
+    /// What white becomes on pages that are not printed anew.
+    pub white: u32,
+    /// The white around a page is left out.
+    pub crop: bool,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self { print: None, white: WHITE, crop: false }
+    }
+}
+
 type UnderWay = Option<(Tile, Arc<Stopper>)>;
 
 /// What is being drawn, so that it can be stopped from the window.
@@ -93,6 +109,54 @@ impl Drawing {
     }
 }
 
+/// A part of a page, as left, top, right and bottom from 0 to 1.
+pub type Area = [f32; 4];
+pub const WHOLE: Area = [0.0, 0.0, 1.0, 1.0];
+/// Wide enough to see where a page has something on it.
+const SAMPLE: f32 = 200.0;
+
+/// The part of a page that has something on it.
+pub fn filled(book: &mut Book, page: usize) -> Area {
+    let Some(pages) = book.pages().filter(|pages| matches!(pages.content(page), PageContent::Drawn)) else { return WHOLE };
+    let Ok(size) = pages.size(page) else { return WHOLE };
+    let scale = SAMPLE / size.width.max(1.0);
+    let (width, height) = (SAMPLE as u32, (size.height * scale).round().clamp(1.0, 2000.0) as u32);
+    let mut pixels = RgbaImage::new(width, height);
+    let view = Viewport { scale, left: 0, top: 0, width, height };
+    pages.render(page, view, &mut pixels, &Stopper::default()).map_or(WHOLE, |()| edges(&pixels))
+}
+
+/// Where something is on a page, with a little room around. The color of the
+/// corners counts as paper. A page with hardly any white edge is kept whole.
+fn edges(pixels: &RgbaImage) -> Area {
+    let (width, height) = pixels.dimensions();
+    if width < 8 || height < 8 {
+        return WHOLE;
+    }
+    // Just inside the corners, as a line may run along the very edge.
+    let corners = [(2, 2), (width - 3, 2), (2, height - 3), (width - 3, height - 3)].map(|(x, y)| pixels.get_pixel(x, y).0);
+    let paper = corners.into_iter().max_by_key(|corner| corners.iter().filter(|other| *other == corner).count()).unwrap_or([255; 4]);
+    let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
+    for (x, y, pixel) in pixels.enumerate_pixels() {
+        // The outermost pixels often carry a scanner's or a printer's line.
+        let is_inside = (1..width - 1).contains(&x) && (1..height - 1).contains(&y);
+        if is_inside && (0..3).any(|part| pixel.0[part].abs_diff(paper[part]) > 40) {
+            (left, top, right, bottom) = (left.min(x), top.min(y), right.max(x + 1), bottom.max(y + 1));
+        }
+    }
+    if right == 0 {
+        return WHOLE;
+    }
+    const ROOM: f32 = 0.025;
+    let (wide, high) = (width as f32, height as f32);
+    let above = ROOM * wide / high;
+    let area = [(left as f32 / wide - ROOM).max(0.0), (top as f32 / high - above).max(0.0), (right as f32 / wide + ROOM).min(1.0), (bottom as f32 / high + above).min(1.0)];
+    let (across, down) = (area[2] - area[0], area[3] - area[1]);
+    // Cutting a little is not worth a page of another size, and a lone speck
+    // must not fill the sheet.
+    if across > 0.92 && down > 0.92 || across < 0.25 || down < 0.1 { WHOLE } else { area }
+}
+
 /// A picture of a comic, kept for its other tiles.
 pub type Kept = Option<(usize, u32, RgbaImage)>;
 
@@ -102,7 +166,7 @@ pub enum Drawn {
     Stopped,
 }
 
-pub fn draw(book: &mut Book, tile: Tile, print: Option<Print>, drawing: &Drawing, kept: &mut Kept) -> Drawn {
+pub fn draw(book: &mut Book, tile: Tile, finish: Finish, area: Area, drawing: &Drawing, kept: &mut Kept) -> Drawn {
     let content = book.pages().map(|pages| pages.content(tile.page));
     let mut pixels = match content {
         None => return Drawn::Tile(None),
@@ -123,10 +187,13 @@ pub fn draw(book: &mut Book, tile: Tile, print: Option<Print>, drawing: &Drawing
             let Some(pages) = book.pages() else { return Drawn::Tile(None) };
             let Ok(size) = pages.size(tile.page) else { return Drawn::Tile(None) };
             let mut pixels = RgbaImage::new(tile.width, tile.height);
+            // The tile counts from the corner of the part that is shown.
+            let [left, top, right, _] = area;
+            let scale = tile.whole as f32 / ((right - left) * size.width).max(1.0);
             let view = Viewport {
-                scale: tile.whole as f32 / size.width,
-                left: tile.left as i32,
-                top: tile.top as i32,
+                scale,
+                left: tile.left as i32 + (left * size.width * scale).round() as i32,
+                top: tile.top as i32 + (top * size.height * scale).round() as i32,
                 width: tile.width,
                 height: tile.height,
             };
@@ -141,8 +208,10 @@ pub fn draw(book: &mut Book, tile: Tile, print: Option<Print>, drawing: &Drawing
             }
         }
     };
-    if let Some(print) = print {
-        print.on(&mut pixels);
+    match finish.print {
+        Some(print) => print.on(&mut pixels),
+        None if finish.white != WHITE => print_on(&mut pixels, finish.white),
+        None => {}
     }
     Drawn::Tile(Some(on_screen(pixels)))
 }
@@ -160,6 +229,22 @@ mod tests {
         assert_eq!(cut(3, (900, 1200), whole).len(), 1);
         let part = cut(3, (5000, 2100), [2100.0, 100.0, 3000.0, 300.0]);
         assert_eq!(part.iter().map(|t| (t.left, t.top)).collect::<Vec<_>>(), [(2048, 0)]);
+    }
+
+    #[test]
+    fn only_the_white_around_a_page_is_cut_off() {
+        let mut page = RgbaImage::from_pixel(200, 280, image::Rgba([255; 4]));
+        assert_eq!(edges(&page), WHOLE);
+        for (x, y) in (50..150).flat_map(|x| (60..220).map(move |y| (x, y))) {
+            page.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+        }
+        // A line of a scanner along the edge does not count.
+        (0..280).for_each(|y| page.put_pixel(0, y, image::Rgba([0, 0, 0, 255])));
+        let [left, top, right, bottom] = edges(&page);
+        assert!((left - 0.225).abs() < 0.001 && (right - 0.775).abs() < 0.001, "{left} {right}");
+        assert!(top > 0.19 && top < 0.215 && bottom > 0.785 && bottom < 0.81, "{top} {bottom}");
+        let speck = RgbaImage::from_fn(200, 280, |x, y| image::Rgba([if (100..104).contains(&x) && (100..104).contains(&y) { 0 } else { 255 }; 4]));
+        assert_eq!(edges(&speck), WHOLE);
     }
 
     #[test]

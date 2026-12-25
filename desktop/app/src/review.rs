@@ -660,7 +660,9 @@ fn draw(facts: &Facts, colors: Palette, covers: &HashMap<i64, RgbaImage>) -> Rgb
     ];
     for (at, (number, name)) in figures.iter().enumerate() {
         let (x, top) = (MARGIN + (at % 2) as f32 * width / 2.0, y + 300.0 + (at / 2) as f32 * 210.0);
-        card.write(number, x, top, Letters::new(serif, 96.0, colors.ink), width / 2.0 - 20.0, 0.0);
+        // "13 h 45 min" is long.
+        let size = if number.chars().count() > 7 { 74.0 } else { 96.0 };
+        card.write(number, x, top, Letters::new(serif, size, colors.ink), width / 2.0 - 20.0, 0.0);
         card.write(name, x, top + 54.0, Letters::new(sans, 32.0, colors.muted), width / 2.0 - 20.0, 0.0);
     }
     // The reading over the months, or the days.

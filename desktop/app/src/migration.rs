@@ -180,4 +180,53 @@ mod tests {
         assert_eq!(bring(&mut store, App::ReadEra, &tale, &scratch, |_| ()).unwrap(), "That file isn’t a ReadEra backup.");
         std::fs::remove_dir_all(&home).unwrap();
     }
+
+    fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            out.start_file(*name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(bytes).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn backups_of_readera_and_moon_come_over() {
+        let home = std::env::temp_dir().join(format!("recto-backups-{}", std::process::id()));
+        _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let tale = home.join("Tale.txt");
+        std::fs::write(&tale, "It began on a cold morning. Nobody was awake but the baker.").unwrap();
+        let docs = br#"{"docs":[{"data":{"doc_format":"TXT","doc_file_name_title":"Tale","doc_title":"Tale","doc_last_read_time":1700000000000},
+            "citations":[{"note_body":"Nobody was awake","note_extra":"Only the baker","note_mark":2,"note_insert_time":1690000000000}]}]}"#;
+        std::fs::write(home.join("ReadEra.bak"), zip(&[("library.json", docs)])).unwrap();
+        let database = home.join("mrbooks.db");
+        let made = rusqlite::Connection::open(&database).unwrap();
+        made.execute_batch(
+            "CREATE TABLE books (_id INTEGER PRIMARY KEY, book TEXT, filename TEXT, author TEXT);
+             INSERT INTO books VALUES (1, 'Tale', '/sdcard/Tale.txt', '');
+             CREATE TABLE notes (_id INTEGER PRIMARY KEY, book TEXT, filename TEXT, lastChapter INTEGER, lastSplitIndex INTEGER,
+                lastPosition INTEGER, highlightLength INTEGER, highlightColor INTEGER, time INTEGER, bookmark TEXT, note TEXT,
+                original TEXT, underline INTEGER, strikethrough INTEGER, bak TEXT);
+             INSERT INTO notes VALUES (1, 'Tale', '/sdcard/Tale.txt', 0, 0, 28, 16, -16725933, 1690000000000, '', 'Only the baker', 'Nobody was awake', 0, 0, '');",
+        )
+        .unwrap();
+        drop(made);
+        let names = b"com.flyersoft.moonreaderp/databases/mrbooks.db\n";
+        std::fs::write(home.join("Moon.mrpro"), zip(&[("_names.list", names), ("1.tag", &std::fs::read(&database).unwrap())])).unwrap();
+        for (app, file) in [(App::ReadEra, "ReadEra.bak"), (App::Moon, "Moon.mrpro")] {
+            let mut store = Store::open(":memory:").unwrap();
+            let folder = store.add_folder("books", "Books").unwrap();
+            let uri = tale.to_string_lossy().into_owned();
+            store.add_files(folder, 1, &[FoundFile { uri: uri.clone(), name: "Tale.txt".into(), size: 60, modified: 1 }]).unwrap();
+            let id = store.index(&uri, &Identity { fingerprint: "f".into(), title: "Tale".into(), ..Default::default() }, 2).unwrap().unwrap();
+            let said = bring(&mut store, app, &home.join(file), &home.join("scratch"), |_| ()).unwrap();
+            assert!(said.starts_with("From 1 book: 1 highlight, note or bookmark"), "{file}: {said}");
+            let marks = store.annotations(id).unwrap();
+            assert_eq!((marks[0].quote.as_str(), marks[0].note.as_str()), ("Nobody was awake", "Only the baker"), "{file}");
+            assert!(!home.join("scratch").exists());
+        }
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 }

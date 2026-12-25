@@ -191,10 +191,10 @@ impl Picture {
 }
 
 /// As a file.
-pub fn png(picture: &RgbaImage) -> Option<Vec<u8>> {
+pub fn save(picture: &RgbaImage, path: &std::path::Path) -> std::io::Result<()> {
     let mut data = std::io::Cursor::new(Vec::new());
-    picture.write_to(&mut data, image::ImageFormat::Png).ok()?;
-    Some(data.into_inner())
+    picture.write_to(&mut data, image::ImageFormat::Png).map_err(std::io::Error::other)?;
+    std::fs::write(path, data.into_inner())
 }
 
 /// A piece of a picture turned by degrees, on nothing, for the screen.
@@ -231,5 +231,20 @@ impl OutlinePen for Pen {
 
     fn close(&mut self) {
         self.path.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_picture_is_the_same_when_opened() {
+        let path = std::env::temp_dir().join(format!("recto-picture-{}.png", std::process::id()));
+        let picture = RgbaImage::from_fn(30, 20, |x, y| image::Rgba([x as u8, y as u8, 7, 255]));
+        save(&picture, &path).unwrap();
+        assert_eq!(image::open(&path).unwrap().to_rgba8(), picture);
+        std::fs::remove_file(&path).unwrap();
+        assert!(save(&picture, std::path::Path::new("/nowhere/at/all.png")).is_err());
     }
 }

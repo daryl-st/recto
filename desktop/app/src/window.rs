@@ -703,7 +703,7 @@ impl Recto {
                 Ok(Ok(Some(path))) => {
                     let path = if path.extension().is_none() { path.with_extension("png") } else { path };
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                    let saved = cx.background_executor().spawn(async move { std::fs::write(path, crate::picture::png(&picture).unwrap_or_default()) }).await;
+                    let saved = cx.background_executor().spawn(async move { crate::picture::save(&picture, &path) }).await;
                     Some(saved.map_or_else(|error| format!("The picture could not be saved: {error}"), |()| format!("Saved as “{name}”.")))
                 }
                 Ok(Err(error)) => Some(format!("The file chooser did not open: {error}")),

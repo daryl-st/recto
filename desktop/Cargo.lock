@@ -4450,11 +4450,13 @@ dependencies = [
  "jiff",
  "recto-core",
  "recto-typeset",
+ "rusqlite",
  "serde_json",
  "skrifa 0.50.0",
  "tiny-skia",
  "unicode-segmentation",
  "zbus 5.19.0",
+ "zip",
 ]
 
 [[package]]

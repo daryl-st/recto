@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use gpui::{Role, FocusHandle, Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Subscription, Task, Window, WindowBackgroundAppearance, canvas, div, prelude::*, px, relative};
+use gpui::{Role, FocusHandle, Context, Entity, ExternalPaths, KeyDownEvent, MouseMoveEvent, PathPromptOptions, Render, Subscription, Task, Window, WindowBackgroundAppearance, canvas, div, prelude::*, px, relative};
 
 use crate::field::{Field, Typed};
 use crate::finder::{Action, Finder};
@@ -13,7 +13,9 @@ use crate::librarian::{Errand, News};
 use crate::motion::Glide;
 use crate::bar;
 use crate::keys::{Command, Group};
-use crate::reader::{Changed, Half, Leave, Reader, Room, SECOND, ShowKeys};
+use crate::page;
+use crate::preferences::{Choice, Preferences, Tab};
+use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, Reader, Room, SECOND, ShowSettings};
 use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
 use crate::settings::FAMILIES;
@@ -41,6 +43,14 @@ enum View {
     Study,
     Reading,
     Shortcuts,
+    Settings,
+}
+
+impl View {
+    /// One only looks at these, and goes on with what was there.
+    fn is_aside(self) -> bool {
+        matches!(self, View::Shortcuts | View::Settings)
+    }
 }
 
 /// What a file or folder is picked for.
@@ -57,7 +67,7 @@ struct Beside {
     reader: Entity<Reader>,
     /// How far it has come into view.
     joins: Glide,
-    _known: [Subscription; 3],
+    _known: [Subscription; 4],
     _hears: Task<()>,
 }
 
@@ -84,6 +94,10 @@ pub struct Recto {
     shortcuts: Entity<Shortcuts>,
     /// Where the page with the shortcuts leads back to.
     before_shortcuts: View,
+    preferences: Entity<Preferences>,
+    before_settings: View,
+    /// The sidebar over the page, outside a book.
+    float: Panel,
     /// The book in view was read elsewhere, so it is read anew once left.
     is_stale: bool,
     /// Where another device is in the book in view, and how far that is.
@@ -120,6 +134,13 @@ impl Recto {
             Wish::GoOn => this.go_on(window, cx),
             Wish::Study(subject) => this.go_study(*subject, None, window, cx),
             Wish::Shortcuts => this.go_shortcuts(window, cx),
+            Wish::Settings(tab) => {
+                this.preferences.update(cx, |preferences, cx| preferences.show(*tab, cx));
+                if this.view != View::Settings {
+                    this.go_settings(window, cx);
+                }
+            }
+            Wish::Dock => this.dock(true, window, cx),
             Wish::Reading => this.go_reading(window, cx),
             Wish::Desk => {
                 if this.view != View::Desk {
@@ -134,7 +155,7 @@ impl Recto {
             Wish::Restore => this.pick(Pick::Restore, cx),
         })
         .detach();
-        let study = cx.new(|cx| Study::new(reader.clone(), errands.clone(), questions.clone(), cx));
+        let study = cx.new(|cx| Study::new(reader.clone(), home.clone(), errands.clone(), questions.clone(), cx));
         cx.subscribe_in(&study, window, |this, _, turn: &Turn, window, cx| match turn {
             Turn::Open { book, place, text } => this.open_place(*book, *place, text, window, cx),
             Turn::Export(text) => this.export(text.clone(), cx),
@@ -154,7 +175,14 @@ impl Recto {
         .detach();
         let shortcuts = cx.new(|cx| Shortcuts::new(reader.clone(), cx));
         cx.subscribe_in(&shortcuts, window, |this, _, _: &Done, window, cx| this.leave_shortcuts(window, cx)).detach();
-        cx.subscribe_in(&reader, window, |this, _, _: &ShowKeys, window, cx| this.go_shortcuts(window, cx)).detach();
+        let preferences = cx.new(|cx| Preferences::new(reader.clone(), home.clone(), cx));
+        cx.subscribe_in(&preferences, window, |this, _, choice: &Choice, window, cx| match choice {
+            Choice::Keys => this.go_shortcuts(window, cx),
+            Choice::Leave => this.go_settings(window, cx),
+        })
+        .detach();
+        cx.subscribe_in(&reader, window, |this, _, _: &ShowSettings, window, cx| this.look_settings(window, cx)).detach();
+        cx.subscribe_in(&reader, window, |this, _, _: &Dock, window, cx| this.dock(true, window, cx)).detach();
         cx.subscribe(&reader, |this, first, _: &Changed, cx| {
             let settings = first.read(cx).settings.clone();
             if let Some(beside) = &this.beside {
@@ -205,6 +233,9 @@ impl Recto {
             is_round: false,
             shortcuts,
             before_shortcuts: View::Desk,
+            preferences,
+            before_settings: View::Desk,
+            float: Panel { glide: Glide::still(0.0), by_edge: false },
             is_stale: false,
             elsewhere: None,
             finder: None,
@@ -235,6 +266,7 @@ impl Recto {
             View::Desk => self.home.read(cx).focus.clone(),
             View::Reading => self.reading.read(cx).focus.clone(),
             View::Shortcuts => self.shortcuts.read(cx).focus.clone(),
+            View::Settings => self.preferences.read(cx).focus.clone(),
             View::Study => self.study.read(cx).focus.clone(),
         }
     }
@@ -244,7 +276,7 @@ impl Recto {
             View::Book => self.active().read(cx).is_typing(window, cx),
             View::Desk => self.home.read(cx).is_typing(window, cx),
             View::Study => self.study.read(cx).is_typing(window, cx),
-            View::Reading | View::Shortcuts => false,
+            View::Reading | View::Shortcuts | View::Settings => false,
         }
     }
 
@@ -292,8 +324,8 @@ impl Recto {
     fn turn_to(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
         if self.view != view {
             if view == View::Book {
-                // A look at the shortcuts changes nothing about that.
-                if self.view != View::Shortcuts {
+                // A look at the settings changes nothing about that.
+                if !self.view.is_aside() {
                     self.came_from = self.view;
                 }
                 self.reader.update(cx, |reader, _| reader.enter());
@@ -302,7 +334,7 @@ impl Recto {
                 }
                 self.attend(window, cx);
             } else if self.view == View::Book {
-                if view != View::Shortcuts {
+                if !view.is_aside() {
                     self.close_beside(window, cx);
                 } else if let Some(beside) = &self.beside {
                     beside.reader.update(cx, |reader, cx| reader.settle(cx));
@@ -315,6 +347,9 @@ impl Recto {
                 }
             }
             self.view = view;
+            if !self.float.by_edge || view == View::Book {
+                self.float.glide = Glide::still(0.0);
+            }
             self.coming = Glide::still(0.0);
             self.coming.toward(1.0, !cx.reduce_motion());
         }
@@ -360,6 +395,81 @@ impl Recto {
 
     fn leave_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.turn_to(self.before_shortcuts, window, cx);
+    }
+
+    /// Shows the settings, or goes back if they are there.
+    fn go_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == View::Settings {
+            return self.turn_to(self.before_settings, window, cx);
+        }
+        // The two lead to each other, and both back to where it began.
+        match self.view {
+            View::Shortcuts if self.before_shortcuts != View::Settings => self.before_settings = self.before_shortcuts,
+            View::Shortcuts => {}
+            view => self.before_settings = view,
+        }
+        self.turn_to(View::Settings, window, cx);
+    }
+
+    fn look_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preferences.update(cx, |preferences, cx| preferences.show(Tab::Look, cx));
+        self.go_settings(window, cx);
+    }
+
+    /// The sidebar as it lies over the page: whether it is open, and by the edge.
+    fn floats(&self, cx: &mut Context<Self>) -> (bool, bool) {
+        if self.view == View::Book {
+            let reader = self.active().clone();
+            return reader.update(cx, |reader, _| (reader.floats().is_open(), reader.floats().by_edge));
+        }
+        (self.float.is_open(), self.float.by_edge)
+    }
+
+    fn slide(&mut self, open: bool, by_edge: bool, cx: &mut Context<Self>) {
+        if self.view == View::Book {
+            self.active().clone().update(cx, |reader, cx| reader.slide(open, by_edge, cx));
+        } else if self.float.is_open() != open {
+            self.float.by_edge = by_edge;
+            self.float.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
+        }
+        cx.notify();
+    }
+
+    /// Puts the sidebar over the page there, or takes it away, at once.
+    fn hold(&mut self, at: f32, cx: &mut Context<Self>) {
+        let panel = |panel: &mut Panel| (panel.glide, panel.by_edge) = (Glide::still(at), true);
+        if self.view == View::Book { self.active().clone().update(cx, |reader, _| panel(reader.floats())) } else { panel(&mut self.float) }
+    }
+
+    /// The sidebar stays beside the page from now on, or no longer.
+    fn dock(&mut self, by_button: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if f32::from(window.viewport_size().width) < ROOMY {
+            // There is only room for it over the page.
+            let (is_open, _) = self.floats(cx);
+            return self.slide(!is_open, false, cx);
+        }
+        let in_book = self.view == View::Book;
+        let settings = &self.reader.read(cx).settings;
+        let docks = !(if in_book { settings.rail_in_book } else { settings.rail });
+        self.reader.update(cx, |reader, cx| reader.change(cx, |own| if in_book { own.rail_in_book = docks } else { own.rail = docks }));
+        if !docks {
+            // The pointer is still on it, so it only leaves with that.
+            self.hold(if by_button { 1.0 } else { 0.0 }, cx);
+        }
+        cx.notify();
+    }
+
+    /// The left edge brings in the sidebar, the same that can stay beside the page.
+    fn moved(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.pressed_button.is_some() || self.finder.is_some() || self.locked.is_some() || self.home.read(cx).library.books.is_empty() {
+            return;
+        }
+        let (x, (is_open, by_edge)) = (f32::from(event.position.x), self.floats(cx));
+        if x < EDGE && !is_open && bar::out() == 0.0 {
+            self.slide(true, true, cx);
+        } else if is_open && by_edge && x > bar::RAIL + 60.0 && !self.is_typing(window, cx) {
+            self.slide(false, false, cx);
+        }
     }
 
     fn go_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -493,7 +603,8 @@ impl Recto {
             let reader = self.reader.update(cx, |first, cx| cx.new(|cx| first.second(asks, drawing, cx)));
             let known = [
                 cx.subscribe_in(&reader, window, |this, _, _: &Leave, window, cx| this.close_beside(window, cx)),
-                cx.subscribe_in(&reader, window, |this, _, _: &ShowKeys, window, cx| this.go_shortcuts(window, cx)),
+                cx.subscribe_in(&reader, window, |this, _, _: &ShowSettings, window, cx| this.look_settings(window, cx)),
+                cx.subscribe_in(&reader, window, |this, _, _: &Dock, window, cx| this.dock(true, window, cx)),
                 cx.subscribe(&reader, |this, second, _: &Changed, cx| {
                     let settings = second.read(cx).settings.clone();
                     this.reader.update(cx, |reader, cx| reader.adopt(&settings, cx));
@@ -804,6 +915,7 @@ impl Recto {
             Action::Notes => self.go_study(Subject::Notes, None, window, cx),
             Action::Search(text) => self.go_study(Subject::Search, Some(text), window, cx),
             Action::Shortcuts => self.go_shortcuts(window, cx),
+            Action::Settings => self.look_settings(window, cx),
             Action::Reading => self.go_reading(window, cx),
             Action::Sync if self.home.read(cx).synced.folder.is_some() => _ = self.errands.send(Errand::Sync),
             Action::Sync => self.pick(Pick::Sync, cx),
@@ -821,6 +933,9 @@ impl Recto {
 
     /// A click in the other book goes there.
     fn touched(&mut self, x: f32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != View::Book && self.float.is_open() && x > bar::RAIL + FRAME {
+            self.slide(false, false, cx);
+        }
         let on_side = x >= Room::of(Half::Second, window).from;
         if self.view == View::Book && self.is_split(window) && self.finder.is_none() && self.locked.is_none() && on_side != self.on_side {
             self.on_side = on_side;
@@ -845,6 +960,10 @@ impl Recto {
         }
         if self.locked.is_some() && key == "escape" {
             self.leave_locked(window, cx);
+            return cx.stop_propagation();
+        }
+        if key == "escape" && self.view != View::Book && self.float.is_open() && self.finder.is_none() {
+            self.slide(false, false, cx);
             return cx.stop_propagation();
         }
         if self.view == View::Shortcuts && self.shortcuts.read(cx).is_waiting() {
@@ -873,13 +992,8 @@ impl Recto {
             Command::Quit => window.remove_window(),
             Command::Fullscreen => window.toggle_fullscreen(),
             Command::Shortcuts => self.go_shortcuts(window, cx),
-            Command::Rail => {
-                let in_book = self.view == View::Book;
-                self.reader.update(cx, |reader, cx| {
-                    reader.change(cx, |own| if in_book { own.rail_in_book = !own.rail_in_book } else { own.rail = !own.rail });
-                    reader.close_all(cx);
-                });
-            }
+            Command::Preferences => self.go_settings(window, cx),
+            Command::Rail => self.dock(false, window, cx),
             _ => return,
         }
         cx.stop_propagation();
@@ -913,6 +1027,7 @@ impl Render for Recto {
         let now = Instant::now();
         let scale = window.scale_factor();
         let settings = &self.reader.read(cx).settings;
+        let (accent, glow) = (settings.accent, settings.glow);
         let (theme, rail) = (settings.theme.clone(), if self.view == View::Book { settings.rail_in_book } else { settings.rail });
         let is_empty = self.home.read(cx).library.books.is_empty();
         let docks = rail && !is_empty && f32::from(window.viewport_size().width) >= ROOMY;
@@ -925,6 +1040,11 @@ impl Render for Recto {
         }
         self.side.toward(goal, !cx.reduce_motion());
         bar::dock(docks && self.side.is_done(now), self.side.at(now));
+        if bar::is_docked() && self.floats(cx).0 {
+            // It stays where it was, now beside the page.
+            self.hold(0.0, cx);
+        }
+        theme::choose(accent, glow);
         let plain = palette(&theme, window.appearance());
         let light = self.home.update(cx, |home, cx| {
             let book = home.current(cx).map(|index| home.library.books[index].id)?;
@@ -968,24 +1088,44 @@ impl Render for Recto {
             View::Study => self.study.clone().into_any_element(),
             View::Reading => self.reading.clone().into_any_element(),
             View::Shortcuts => self.shortcuts.clone().into_any_element(),
+            View::Settings => self.preferences.clone().into_any_element(),
         };
-        // In a book the reader draws the rail, as its keys go there.
-        let places = (bar::out() > 0.0 && self.view != View::Book).then(|| {
+        // One sidebar, beside the page or over it, for a book and for all else.
+        let float = if self.view == View::Book { self.active().clone().update(cx, |reader, _| reader.floats().glide) } else { self.float.glide };
+        if !float.is_done(now) {
+            window.request_animation_frame();
+        }
+        let (over, out) = (float.at(now), bar::out());
+        let places = (out > 0.0 || over > 0.0).then(|| {
             let spot = match self.view {
                 View::Desk => Spot::Desk,
                 View::Reading => Spot::Reading,
                 View::Study if self.study.read(cx).subject == Subject::Notes => Spot::Notes,
                 View::Study => Spot::Search,
-                View::Book | View::Shortcuts => Spot::Shortcuts,
+                View::Book | View::Shortcuts | View::Settings => Spot::Settings,
             };
-            let (top, scroll) = (bar::top(window), self.rail.clone());
-            self.home.update(cx, |home, cx| home.places(spot, &scroll, colors, scale, cx)).absolute().left(px((bar::out() - 1.0) * bar::RAIL))
-                .opacity(if self.arrives { self.coming.at(now) } else { 1.0 }).top(px(top.max(14.0))).bottom(px(10.0)).w(px(bar::RAIL))
+            let scroll = self.rail.clone();
+            if self.view == View::Book {
+                self.active().clone().update(cx, |reader, cx| reader.sidebar(colors, cx))
+            } else {
+                Some(self.home.update(cx, |home, cx| home.places(spot, &scroll, colors, scale, cx)))
+            }
+        });
+        let places = places.flatten().map(|inside| {
+            let (seen, lies) = (over.max(out), over > 0.0);
+            // On its way beside the page it loses its edge.
+            let edge = if lies { FRAME * (1.0 - out) } else { 0.0 };
+            inside.tab_group().tab_index(-1).tab_stop(false).absolute().left(px(edge + (seen - 1.0) * (bar::RAIL + 2.0 * FRAME))).top(px(bar::top(window).max(FRAME))).bottom(px(FRAME)).w(px(bar::RAIL))
+                .opacity(if self.arrives { self.coming.at(now) } else { 1.0 })
+                .when(lies, |side| side.occlude().rounded(px(12.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line).opacity(1.0 - out)).when(out < 1.0, |side| side.shadow_lg()))
+        });
+        // Where it can be called from, when it is away. A book keeps its page to itself.
+        let calls = (self.view != View::Book && out == 0.0 && over == 0.0 && !is_empty).then(|| {
+            page::icon("call sidebar", "sidebar", "Sidebar", false, colors).absolute().left(px(FRAME + 10.0)).top(px(bar::top(window) + 8.0)).on_click(cx.listener(|this, _, window, cx| this.dock(false, window, cx)))
         });
         if self.home.read(cx).is_marking(now) {
             window.request_animation_frame();
         }
-        let covers = self.view == View::Desk && self.home.read(cx).covers_rail(now);
         let this = cx.weak_entity();
         let own = bar::needed(window);
         if self.is_round != own.is_some() {
@@ -997,15 +1137,13 @@ impl Render for Recto {
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .when(is_free, |all| all.rounded(px(bar::ROUND)))
             .capture_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::moved))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 paths.paths().first().cloned().into_iter().for_each(|path| this.open(path, cx));
             }))
             .child(canvas(|_, _, _| (), move |_, _, window, _| listen(this, window)).absolute().size_0())
-            // The panel with the folders lies over the rail.
-            .map(|all| {
-                let view = div().absolute().top_0().left(px(bar::pushed(window))).size_full().opacity(self.coming.at(now)).child(view);
-                if covers { all.children(places).child(view) } else { all.child(view).children(places) }
-            })
+            .child(div().absolute().top_0().left(px(bar::pushed(window))).size_full().opacity(self.coming.at(now)).child(view))
+            .children(calls).children(places)
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
                 let word = |id: &'static str| div().id(id).press(id, colors).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
                     .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);

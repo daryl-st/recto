@@ -33,6 +33,7 @@ pub enum Action {
     Scroll,
     Fullscreen,
     Shortcuts,
+    Settings,
     Quit,
 }
 
@@ -82,6 +83,7 @@ impl Finder {
             entry("Restore a backup", "Library", Action::Restore),
             entry("Scroll or turn pages", "Reading", Action::Scroll),
             entry("Full screen", &hint(Command::Fullscreen), Action::Fullscreen),
+            entry("Settings", &hint(Command::Preferences), Action::Settings),
             entry("Keyboard shortcuts", &hint(Command::Shortcuts), Action::Shortcuts),
             entry("Quit", &hint(Command::Quit), Action::Quit),
         ]);

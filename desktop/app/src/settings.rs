@@ -6,13 +6,24 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::keys::Keys;
-use crate::theme::PALETTES;
+use crate::theme::{ACCENTS, GLOWS, PALETTES};
 
-pub const FAMILIES: [(&str, &str); 2] = [("Literata", "Literata"), ("Atkinson", "Atkinson Hyperlegible Next")];
+/// What each is called, the family in its files, and what it is like. New ones
+/// go to the end, as the settings keep their place.
+pub const FAMILIES: [(&str, &str, &str); 8] = [
+    ("Literata", "Literata", "Made for long reading"),
+    ("Atkinson", "Atkinson Hyperlegible Next", "Every letter unmistakable"),
+    ("Newsreader", "Newsreader", "A sharp newspaper serif"),
+    ("Garamond", "EB Garamond", "The classic book face"),
+    ("Crimson", "Crimson Pro", "Light and old-fashioned"),
+    ("Vollkorn", "Vollkorn", "Dark, sturdy and warm"),
+    ("Hanken", "Hanken Grotesk", "Clean, without serifs"),
+    ("Alegreya", "Alegreya Sans", "A lively hand, no serifs"),
+];
 pub const SIZES: std::ops::RangeInclusive<u32> = 13..=36;
-const SPACINGS: [f32; 5] = [1.3, 1.4, 1.5, 1.62, 1.76];
+pub const SPACINGS: [f32; 5] = [1.3, 1.4, 1.5, 1.62, 1.76];
 /// Widest line, in em. About two and a half characters fit in one.
-const MEASURES: [f32; 4] = [26.0, 31.0, 36.0, 42.0];
+pub const MEASURES: [f32; 4] = [26.0, 31.0, 36.0, 42.0];
 
 /// How much someone wants to read. Each goal that is 0 is not set.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -42,6 +53,9 @@ impl Goals {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub theme: String,
+    /// One of [`crate::theme::ACCENTS`] and of [`crate::theme::GLOWS`].
+    pub accent: usize,
+    pub glow: usize,
     /// One of [`FAMILIES`].
     pub family: usize,
     pub size: u32,
@@ -69,7 +83,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false }
+        Self { theme: "Auto".into(), accent: 0, glow: 2, family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false }
     }
 }
 
@@ -86,14 +100,6 @@ impl Settings {
         self.size = self.size.saturating_add_signed(by).clamp(*SIZES.start(), *SIZES.end());
     }
 
-    pub fn step_spacing(&mut self, by: isize) {
-        self.spacing = self.spacing.saturating_add_signed(by).min(SPACINGS.len() - 1);
-    }
-
-    pub fn step_measure(&mut self, by: isize) {
-        self.measure = self.measure.saturating_add_signed(by).min(MEASURES.len() - 1);
-    }
-
     /// Anything missing or strange in the file falls back to the default.
     pub fn load(path: &Path) -> Self {
         let text = std::fs::read_to_string(path).unwrap_or_default();
@@ -106,6 +112,8 @@ impl Settings {
         let flag = |key: &str, or: bool| value[key].as_bool().unwrap_or(or);
         Self {
             theme: value["theme"].as_str().unwrap_or(&default.theme).to_owned(),
+            accent: number("accent", default.accent).min(ACCENTS.len() - 1),
+            glow: number("glow", default.glow).min(GLOWS.len() - 1),
             family: number("family", default.family).min(FAMILIES.len() - 1),
             size: (number("size", default.size as usize) as u32).clamp(*SIZES.start(), *SIZES.end()),
             spacing: number("spacing", default.spacing).min(SPACINGS.len() - 1),
@@ -152,7 +160,7 @@ impl Settings {
 
     fn to_json(&self) -> Value {
         let mut value = json!({
-            "theme": self.theme, "family": self.family, "size": self.size, "spacing": self.spacing,
+            "theme": self.theme, "accent": self.accent, "glow": self.glow, "family": self.family, "size": self.size, "spacing": self.spacing,
             "measure": self.measure, "justify": self.justify, "bookStyle": self.book_style, "spread": self.spread,
             "scroll": self.scroll, "print": self.print,
             "rightToLeft": self.right_to_left.iter().map(|(id, is)| (id.to_string(), json!(is))).collect::<serde_json::Map<_, _>>(), "sort": self.sort,
@@ -232,8 +240,8 @@ mod tests {
     fn steps_stay_in_range() {
         let mut settings = Settings::default();
         (0..99).for_each(|_| settings.step_size(1));
-        (0..99).for_each(|_| settings.step_spacing(-1));
-        (0..99).for_each(|_| settings.step_measure(1));
-        assert_eq!((settings.size, settings.spacing, settings.measure), (36, 0, 3));
+        assert_eq!(settings.size, 36);
+        (0..99).for_each(|_| settings.step_size(-1));
+        assert_eq!(settings.size, 13);
     }
 }

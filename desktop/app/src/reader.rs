@@ -25,8 +25,9 @@ use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
-use crate::bar::{RAIL, frame, is_docked, left, out, pushed, top};
-use crate::keys::{Command, Group, shown};
+use crate::bar::{frame, is_docked, left, top};
+use crate::controls::{Controls, heading};
+use crate::keys::{Command, Group};
 use crate::motion::Glide;
 use crate::scholar::{Anchors, Question, Reply};
 use crate::settings::{FAMILIES, Settings};
@@ -34,7 +35,7 @@ use crate::strip;
 use crate::tiles::Drawing;
 use crate::page;
 use crate::press::{Button, scroller};
-use crate::theme::{PALETTES, Palette, color, palette};
+use crate::theme::{Palette, color, palette};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
 pub use finding::{Part, snippet};
@@ -47,20 +48,20 @@ use marking::{Card, Known, Press, Selection, Tint};
 pub const FRAME: f32 = 8.0;
 /// The pointer this close to a side brings in its panel.
 pub const EDGE: f32 = 14.0;
-pub const PANEL: f32 = 320.0;
+const PANEL: f32 = 320.0;
 const NOTE: f32 = 380.0;
 /// Kept free for the footer below a strip.
 const FOOT: f32 = 40.0;
 /// How long a push on the touchpad rolls on.
 const ROLL: Duration = Duration::from_millis(650);
 
-/// A panel over the sheet, as far in as `part` of the way.
-pub fn panel(inside: Stateful<gpui::Div>, is_left: bool, part: f32, top: f32, colors: Palette) -> Stateful<gpui::Div> {
+/// A panel at the right over the sheet, as far in as `part` of the way.
+pub fn panel(inside: Stateful<gpui::Div>, part: f32, top: f32, colors: Palette) -> Stateful<gpui::Div> {
     let away = px(FRAME - (PANEL + 2.0 * FRAME) * (1.0 - part));
     // Tab comes here before what lies behind.
     inside.tab_group().tab_index(-1).tab_stop(false).absolute().top(px(top.max(FRAME))).bottom(px(FRAME)).w(px(PANEL)).max_w(relative(0.92)).rounded(px(12.0)).occlude()
         .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
-        .map(|panel| if is_left { panel.left(away) } else { panel.right(away) })
+        .right(away)
 }
 
 /// Which part of the window a book has.
@@ -107,6 +108,11 @@ pub struct Changed;
 
 impl gpui::EventEmitter<Changed> for Reader {}
 
+/// The sidebar is to stay beside the page, or to go.
+pub struct Dock;
+
+impl gpui::EventEmitter<Dock> for Reader {}
+
 /// Questions of the second reader are counted from here, so that the answers
 /// find their way back.
 pub const SECOND: u64 = 1 << 40;
@@ -117,9 +123,9 @@ pub struct Leave;
 impl gpui::EventEmitter<Leave> for Reader {}
 
 /// Asks for the page with the shortcuts.
-pub struct ShowKeys;
+pub struct ShowSettings;
 
-impl gpui::EventEmitter<ShowKeys> for Reader {}
+impl gpui::EventEmitter<ShowSettings> for Reader {}
 
 struct Shelf {
     id: i64,
@@ -184,12 +190,6 @@ impl Spread {
         let end = (self.at + self.desk.columns).min(self.laid.pages.len());
         &self.laid.pages[self.at.min(end)..end]
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Side {
-    Contents,
-    Look,
 }
 
 pub struct Panel {
@@ -258,7 +258,6 @@ pub struct Reader {
     /// Where to go in the book that is being opened, and what to look for.
     then: Option<(Place, String)>,
     contents: Panel,
-    look: Panel,
     toc_scroll: ScrollHandle,
     /// The entry the rail shows.
     toc_at: usize,
@@ -349,7 +348,6 @@ impl Reader {
             then: None,
             wants_focus: false,
             contents: panel(),
-            look: panel(),
             toc_scroll: ScrollHandle::new(),
             toc_at: 0,
             marks_scroll: ScrollHandle::new(),
@@ -395,9 +393,9 @@ impl Reader {
         Room::of(self.half, window)
     }
 
-    /// The rail is that of the first book.
+    /// The sidebar is that of the book with the keys.
     fn is_docked(&self) -> bool {
-        self.half != Half::Second && is_docked()
+        self.is_active && is_docked()
     }
 
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -1001,34 +999,29 @@ impl Reader {
         cx.notify();
     }
 
-    fn panel(&mut self, side: Side) -> &mut Panel {
-        match side {
-            Side::Contents => &mut self.contents,
-            Side::Look => &mut self.look,
-        }
-    }
-
-    fn slide(&mut self, side: Side, open: bool, by_edge: bool, cx: &mut Context<Self>) {
-        let moves = !cx.reduce_motion();
-        if open && side == Side::Contents && self.is_docked() {
+    pub fn slide(&mut self, open: bool, by_edge: bool, cx: &mut Context<Self>) {
+        if open && self.is_docked() {
             return;
         }
-        if open && side == Side::Contents && !self.contents.is_open() {
+        if open && !self.contents.is_open() {
             self.toc_scroll.scroll_to_top_of_item(self.entry().saturating_sub(4));
         }
-        let panel = self.panel(side);
-        if panel.is_open() != open {
-            panel.by_edge = by_edge;
-            panel.glide.toward(if open { 1.0 } else { 0.0 }, moves);
+        if self.contents.is_open() != open {
+            self.contents.by_edge = by_edge;
+            self.contents.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
             cx.notify();
         }
     }
 
+    /// The sidebar over the page.
+    pub fn floats(&mut self) -> &mut Panel {
+        &mut self.contents
+    }
+
     pub fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
-        let any = self.contents.is_open() || self.look.is_open() || self.note.is_some();
+        let any = self.contents.is_open() || self.note.is_some();
         let any = self.put_away(cx) || any;
-        self.slide(Side::Contents, false, false, cx);
-        self.slide(Side::Look, false, false, cx);
+        self.slide(false, false, cx);
         self.note = None;
         any
     }
@@ -1046,7 +1039,7 @@ impl Reader {
                     if writing {
                         self.put_away(cx);
                     } else {
-                        self.slide(Side::Contents, false, false, cx);
+                        self.slide(false, false, cx);
                     }
                     window.focus(&self.focus, cx);
                 }
@@ -1109,7 +1102,7 @@ impl Reader {
             Command::NextHit => self.next_hit(true, cx),
             Command::PreviousHit => self.next_hit(false, cx),
             Command::Bookmark => self.toggle_bookmark(cx),
-            Command::Look => self.slide(Side::Look, !self.look.is_open(), false, cx),
+            Command::Look => self.toggle_part(Part::Look, window, cx),
             Command::Scroll => self.change(cx, |s| s.scroll = !s.scroll),
             Command::Larger if is_fixed => self.zoom_to(self.zoom() * 1.2, None, true, cx),
             Command::Smaller if is_fixed => self.zoom_to(self.zoom() / 1.2, None, true, cx),
@@ -1164,24 +1157,6 @@ impl Reader {
             }
             // Let go outside the window.
             self.press = None;
-        }
-        // The left panel stays while something is typed into it.
-        if self.typing.read(cx).focus.is_focused(window) {
-            self.contents.by_edge = false;
-        }
-        if event.pressed_button.is_none() && self.book.is_some() {
-            // Not at the fold, which is crossed on the way to the other book.
-            if x < EDGE && self.half != Half::Second {
-                self.slide(Side::Contents, true, true, cx);
-            } else if x > room.to - EDGE && self.half != Half::First {
-                self.slide(Side::Look, true, true, cx);
-            }
-        }
-        if self.contents.by_edge && x > room.from + PANEL + 60.0 {
-            self.slide(Side::Contents, false, false, cx);
-        }
-        if self.look.by_edge && x < room.to - PANEL - 60.0 {
-            self.slide(Side::Look, false, false, cx);
         }
         let (x, y) = (x - room.left, y - top(window));
         let over = (self.link_at(x, y).is_some(), self.is_on_text(x, y), self.is_on_ribbon(x, y, room.width()));
@@ -1420,7 +1395,7 @@ impl Reader {
                     .child(div().flex_1().min_w_0().child(entry.title.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // A place within a chapter is found by the worker.
-                        this.slide(Side::Contents, false, false, cx);
+                        this.slide(false, false, cx);
                         this.jump_to_entry(chapter, anchor.as_deref(), cx);
                     })),
             );
@@ -1428,27 +1403,25 @@ impl Reader {
         Some(list)
     }
 
-    /// The panel on the left, around the part of it that is open.
-    fn around_parts(&self, words: gpui::Div, body: gpui::AnyElement, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+    /// The sidebar in a book, around the part of it that is open.
+    fn around_parts(&self, tabs: gpui::Div, body: gpui::AnyElement, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let book = self.book.as_ref()?;
-        let head = div().flex_none().px(px(24.0)).pt(px(26.0)).pb(px(16.0))
-            .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).line_height(relative(1.25)).line_clamp(3).child(book.title.clone()))
-            .child(div().mt(px(6.0)).text_size(px(13.0)).text_color(color(colors.muted)).child(book.author.clone()));
         let back = match self.half {
             Half::Whole => "All books",
             Half::First => "Close the book beside",
             Half::Second => "Close this book",
         };
-        let open = div().id("open").press(back, colors).flex_none().mx(px(12.0)).mt(px(6.0)).mb(px(10.0)).px(px(12.0)).h(px(34.0)).flex().items_center().justify_between()
-            .rounded(px(8.0)).cursor(CursorStyle::PointingHand).text_size(px(14.0)).text_color(color(colors.muted))
-            .hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45)))
-            .child(back)
-            .child(div().text_size(px(12.0)).child("Esc"))
-            .on_click(cx.listener(|this, _, _, cx| {
+        let crown = div().flex_none().h(px(34.0)).mx(px(10.0)).mt(px(8.0)).flex().items_center()
+            .child(page::icon("dock", "sidebar", if self.is_docked() { "Let the sidebar hide" } else { "Keep the sidebar here" }, false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(Dock))))
+            .child(div().flex_1())
+            .child(page::icon("open", "back", back, false, colors).on_click(cx.listener(|this, _, _, cx| {
                 this.close_all(cx);
                 cx.emit(Leave);
-            }));
-        Some(div().id("contents").flex().flex_col().child(head).child(words).child(body).child(open))
+            })));
+        let head = div().flex_none().px(px(20.0)).pt(px(14.0)).pb(px(16.0))
+            .child(div().font_family(FAMILIES[0].1).text_size(px(19.0)).line_height(relative(1.25)).line_clamp(3).child(book.title.clone()))
+            .child(div().mt(px(4.0)).text_size(px(13.0)).text_color(color(colors.muted)).truncate().child(book.author.clone()));
+        Some(div().id("contents").flex().flex_col().on_key_down(cx.listener(Self::key)).child(crown).child(head).child(tabs).child(body))
     }
 
     pub fn jump_to_entry(&mut self, chapter: usize, anchor: Option<&str>, cx: &mut Context<Self>) {
@@ -1458,103 +1431,32 @@ impl Reader {
         }
     }
 
+    /// How it looks, right beside the page that shows it.
     fn look(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let settings = &self.settings;
-        let heading = |text: &'static str| div().mt(px(24.0)).mb(px(10.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(text);
-        let disc = |name: &'static str, inside: gpui::Div| {
-            let is_chosen = settings.theme == name;
-            div().id(name).press(name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).size(px(36.0)).p(px(2.0)).rounded_full().border_2().cursor(CursorStyle::PointingHand)
-                .border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() })
-                .when(!is_chosen, |disc| disc.hover(|disc| disc.border_color(color(colors.muted).opacity(0.4))))
-                .child(inside.size_full().rounded_full().border_1().border_color(color(colors.muted).opacity(0.35)))
-                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.theme = name.into())))
-        };
-        // Light ones, dark ones, and the one that is whichever the desktop is.
-        let [light, dark] = [true, false].map(|is_light| {
-            PALETTES.into_iter().filter(|theme| theme.dark != is_light).fold(div().flex().flex_wrap().gap(px(2.0)).ml(px(-5.0)), |row, theme| {
-                row.child(disc(theme.name, div().bg(color(theme.paper)).flex().items_center().justify_center().text_size(px(12.0)).text_color(color(theme.ink)).font_family(FAMILIES[0].1).child("a")))
-            })
-        });
-        let half = |window| color(palette("Auto", window).paper);
-        let auto = div().overflow_hidden().flex()
-            .child(div().w(px(15.0)).h_full().rounded_l_full().bg(half(gpui::WindowAppearance::Light)))
-            .child(div().w(px(15.0)).h_full().rounded_r_full().bg(half(gpui::WindowAppearance::Dark)));
-        let dark = dark.child(disc("Auto", auto));
-        let button = |id: (&'static str, usize), sign: &'static str| {
-            div().id(id).press(format!("{}, {}", id.0, if id.1 == 0 { "less" } else { "more" }), colors).size(px(30.0)).rounded(px(6.0)).flex().items_center().justify_center().text_size(px(16.0))
-                .text_color(color(colors.muted)).cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.paper)).text_color(color(colors.ink))).child(sign)
-        };
-        let row = |label: &'static str| div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child(label));
-        let steps = |value: String, wide: f32, less: Stateful<gpui::Div>, more: Stateful<gpui::Div>| {
-            page::track(colors).items_center().child(less).child(div().w(px(wide)).text_center().text_size(px(13.0)).child(value)).child(more)
-        };
-        let stepper = |label: &'static str, value: String, step: fn(&mut Settings, i32)| {
-            row(label).child(steps(
-                value,
-                28.0,
-                button((label, 0), "−").on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| step(s, -1)))),
-                button((label, 1), "+").on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| step(s, 1)))),
-            ))
-        };
-        let switch = |label: &'static str, on: bool, flip: fn(&mut Settings)| {
-            row(label).id(label).press(label, colors).role(Role::Switch).aria_toggled(on.into()).cursor(CursorStyle::PointingHand)
-                .child(
-                    div().w(px(34.0)).h(px(20.0)).rounded_full().p(px(3.0)).flex()
-                        .bg(color(if on { colors.accent } else { colors.line })).when(on, |s| s.justify_end())
-                        .child(div().size(px(14.0)).rounded_full().bg(color(if on { colors.on_accent } else { colors.paper }))),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.change(cx, flip)))
-        };
-        let turning = || {
-            [("Pages", false), ("Scroll", true)].into_iter().fold(page::track(colors).mb(px(8.0)), |track, (name, scrolls)| {
-                track.child(page::choice(name, name, settings.scroll == scrolls, colors).on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.scroll = scrolls))))
-            })
-        };
-        let panel = scroller("look", &self.look_scroll).px(px(24.0)).pt(px(4.0)).pb(px(20.0))
-            .child(heading("Theme").flex().child(div().flex_1().child(settings.theme.clone()).text_color(color(colors.ink)).text_right()))
-            .child(light).child(dark);
-        let hint = settings.keys.get(Command::Shortcuts).first().map(|key| shown(key));
-        let shortcuts = row("Keyboard shortcuts").id("shortcuts").press("Keyboard shortcuts", colors).mt(px(18.0)).text_color(color(colors.muted)).hover(|row| row.text_color(color(colors.ink))).cursor(CursorStyle::PointingHand)
-            .children(hint.map(|key| div().text_color(color(colors.muted)).child(key))).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowKeys)));
-        let fonts = FAMILIES.into_iter().enumerate().fold(page::track(colors).h(px(40.0)), |track, (index, (name, family))| {
-            track.child(page::choice(name, name, settings.family == index, colors).font_family(family).text_size(px(15.0)).on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.family = index))))
-        });
+        let controls = Controls { reader: cx.entity(), settings: self.settings.clone(), colors, is_large: false };
+        let panel = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(20.0)).pb(px(20.0))
+            .child(heading(format!("Theme · {}", self.settings.theme), colors).mt(px(6.0))).child(controls.themes());
+        let more = page::choice("all settings", "All settings", Some("gear"), false, colors).mt(px(20.0)).mx(px(-10.0)).justify_start().on_click(cx.listener(|_, _, _, cx| cx.emit(ShowSettings)));
         if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
-            let is_long = fixed.is_long;
-            return panel.child(heading("Page")).when(!is_long, |look| look.child(turning()))
-                .child(
-                    row("Size").child(steps(format!("{:.0}%", self.zoom() * 100.0), 46.0, button(("size", 0), "−").on_click(resize(1.0 / 1.2)), button(("size", 1), "+").on_click(resize(1.2)))),
-                )
-                .when(!fixed.kind.is_comic, |look| look.child(switch("On the theme’s paper", settings.print, |s| s.print = !s.print)))
+            let step = |id: &'static str, sign: &'static str| div().id(id).press(id, colors).size(px(32.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(17.0)).text_color(color(colors.muted))
+                .cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.line).opacity(0.5)).text_color(color(colors.ink))).child(sign);
+            return panel.child(heading("Page", colors)).when(!fixed.is_long, |look| look.child(controls.turning()))
+                .child(div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child("Size")).child(step("Smaller", "−").on_click(resize(1.0 / 1.2)))
+                    .child(div().w(px(48.0)).text_center().text_size(px(13.0)).child(format!("{:.0}%", self.zoom() * 100.0))).child(step("Larger", "+").on_click(resize(1.2))))
+                .when(!fixed.kind.is_comic, |look| look.child(controls.print()))
                 .when(!self.scrolls(), |look| {
                     let (is, book) = (self.is_right_to_left(), self.book.as_ref().map_or(0, |book| book.id));
-                    look.child(switch("Two pages if there is room", settings.spread, |s| s.spread = !s.spread)).child(
-                        switch("Read from right to left", is, |_| {})
-                            .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| _ = s.right_to_left.insert(book, !is)))),
-                    )
+                    look.child(controls.switch("Two pages if there is room", self.settings.spread, |s| s.spread = !s.spread))
+                        .child(controls.switch("Read from right to left", is, move |s| _ = s.right_to_left.insert(book, !is)))
                 })
-                .child(shortcuts);
+                .child(more);
         }
-        panel
-            .child(heading("Font")).child(fonts)
-            .child(heading("Page")).child(turning())
-            .child(stepper("Text size", settings.size.to_string(), |s, by| s.step_size(by)))
-            .child(stepper("Line spacing", (settings.spacing + 1).to_string(), |s, by| s.step_spacing(by as isize)))
-            .child(stepper("Line length", (settings.measure + 1).to_string(), |s, by| s.step_measure(by as isize)))
-            .child(switch("Even right edge", settings.justify, |s| s.justify = !s.justify))
-            .child(switch("The book’s own styling", settings.book_style, |s| s.book_style = !s.book_style))
-            .when(!settings.scroll, |look| look.child(switch("Two pages if there is room", settings.spread, |s| s.spread = !s.spread)))
-            .child(shortcuts)
-    }
-
-    /// Puts a panel over the sheet, as far in as it has come.
-    fn slid(&self, side: Side, inside: Stateful<gpui::Div>, top: f32, colors: Palette, now: Instant) -> impl IntoElement + use<> {
-        let part = match side {
-            Side::Contents => self.contents.glide.at(now),
-            Side::Look => self.look.glide.at(now),
-        };
-        panel(inside, side == Side::Contents, part, top, colors)
+        panel.child(heading("Text", colors).mb(px(0.0))).child(controls.sizes())
+            .child(heading("Font", colors)).child(controls.fonts())
+            .child(heading("Accent", colors)).child(controls.accents()).child(controls.glow())
+            .child(heading("Page", colors)).child(controls.turning()).child(controls.habits())
+            .child(more)
     }
 
     fn note(&self, note: &Note, colors: Palette, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1626,7 +1528,7 @@ impl Render for Reader {
         }
         self.ask_for_pictures(window.scale_factor());
         self.forget_pictures(window);
-        if [self.turning, self.rolling, self.contents.glide, self.look.glide].iter().any(|glide| !glide.is_done(now)) || self.is_zooming(now) {
+        if [self.turning, self.rolling].iter().any(|glide| !glide.is_done(now)) || self.is_zooming(now) {
             window.request_animation_frame();
         } else {
             self.leaving = None;
@@ -1635,14 +1537,6 @@ impl Render for Reader {
             self.first_frame = false;
             window.on_next_frame(|_, _| crate::report("first page"));
         }
-        let is_slid = |panel: &Panel| panel.is_open() || !panel.glide.is_done(now);
-        // Beside the page, or on its way there.
-        let docked = self.half != Half::Second && (is_docked() || out() > 0.0);
-        if docked && self.toc_at != self.entry() {
-            self.toc_at = self.entry();
-            self.toc_scroll.scroll_to_top_of_item(self.toc_at.saturating_sub(5));
-        }
-        let contents = if docked || is_slid(&self.contents) { self.parts(colors, cx) } else { None };
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
@@ -1653,8 +1547,6 @@ impl Render for Reader {
             self.put_away(cx);
             window.focus(&self.focus, cx);
         }
-        let look = is_slid(&self.look).then(|| self.look(colors, cx));
-
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .pb(px(frame)).pl(px(room.left - room.from)).pr(px(room.to - room.right)).pt(px(top)).track_focus(&self.focus)
             .id("reader").role(Role::Document).aria_label(self.book.as_ref().map(|book| book.title.clone()).unwrap_or_default())
@@ -1688,14 +1580,6 @@ impl Render for Reader {
                     .children(card)
                     .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx))),
             )
-            .children(contents.map(|inside| {
-                if docked {
-                    inside.tab_group().tab_index(-1).tab_stop(false).absolute().left(px((out() - 1.0) * RAIL - pushed(window))).top(px(top - frame)).bottom(px(frame)).w(px(RAIL)).into_any_element()
-                } else {
-                    self.slid(Side::Contents, inside, top, colors, now).into_any_element()
-                }
-            }))
-            .children(look.map(|inside| self.slid(Side::Look, inside, top, colors, now)))
     }
 }
 

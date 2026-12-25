@@ -1,5 +1,5 @@
-//! The Reading page: today, the year as the edge of a book with a leaf for
-//! every day, the books finished, and goals for those who want them.
+//! The Reading page: today and this week, every day of the year, when reading
+//! happens, the books it went to, and goals for those who want them.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -15,20 +15,23 @@ use jiff::civil::Date;
 
 use crate::dates::{duration, number, of, spoken};
 use crate::diary::Diary;
-use crate::home::Home;
-use crate::bar::{frame, is_docked, left, top};
+use crate::home::{Home, shown_title};
+use crate::bar::{frame, left, top};
 use crate::page;
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::Reader;
 use crate::settings::{FAMILIES, Goals};
 use crate::press::{Button, scroller};
-use crate::theme::{Palette, color, palette};
+use crate::theme::{Palette, color, palette, ribbon};
 
-/// Height of the longest day.
-const EDGE: f32 = 132.0;
-/// Below the days, where finished books are marked.
-const MARKS: f32 = 14.0;
+/// A year touches this many weeks at most, each of them a column.
+const WEEKS: f32 = 54.0;
+/// Height of the longest day of this week.
+const WEEK: f32 = 112.0;
+const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const DAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MONTHS: [&str; 12] = ["J", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"];
 /// Covers shown at most.
 const COVERS: usize = 60;
 
@@ -48,6 +51,8 @@ pub struct Reading {
     /// The day under the pointer.
     over: Option<Date>,
     edge: Rc<Cell<Bounds<Pixels>>>,
+    /// How high the days of the year are.
+    tall: f32,
 }
 
 impl EventEmitter<Leaf> for Reading {}
@@ -56,7 +61,7 @@ impl Reading {
     pub fn new(reader: Entity<Reader>, home: Entity<Home>, errands: Sender<Errand>, cx: &mut Context<Self>) -> Self {
         // Covers come to the desk.
         cx.observe(&home, |_, _, cx| cx.notify()).detach();
-        Self { focus: cx.focus_handle(), reader, home, errands, diary: None, sets_goals: false, over: None, edge: Rc::default(), scroll: ScrollHandle::new() }
+        Self { focus: cx.focus_handle(), reader, home, errands, diary: None, sets_goals: false, over: None, edge: Rc::default(), tall: 0.0, scroll: ScrollHandle::new() }
     }
 
     pub fn come(&mut self, cx: &mut Context<Self>) {
@@ -109,9 +114,11 @@ impl Reading {
         let edge = self.edge.get();
         let days = days_in(diary.year);
         let over = edge.contains(&event.position).then(|| {
-            let part = (event.position.x - edge.origin.x) / edge.size.width;
-            first_day(diary.year).saturating_add(((part * days as f32) as i64).clamp(0, days - 1).days())
+            let step = edge.size.width / WEEKS;
+            let (week, row) = ((event.position.x - edge.origin.x) / step, (event.position.y - edge.origin.y) / step);
+            week as i64 * 7 + (row as i64).min(6) - before_first(diary.year)
         });
+        let over = over.filter(|day| (0..days).contains(day)).map(|day| first_day(diary.year).saturating_add(day.days()));
         let over = over.filter(|day| *day <= diary.today);
         if self.over != over {
             self.over = over;
@@ -121,16 +128,15 @@ impl Reading {
 
     // Drawing.
 
-    /// Today in a sentence, and what it is part of.
-    fn today(&self, diary: &Diary, goals: Goals, colors: Palette, content: f32) -> gpui::Div {
+    /// How long it was today, and what that is part of.
+    fn today(&self, diary: &Diary, goals: Goals, colors: Palette, is_narrow: bool) -> gpui::Div {
         let seconds = diary.seconds_today();
         let goal = i64::from(goals.day_minutes) * 60;
-        let sentence = match (seconds >= 60, goal > 0) {
-            (false, false) => "Nothing read yet today.".to_owned(),
-            (false, true) => format!("Nothing read yet today, of {}.", spoken(goal)),
-            (true, true) if seconds >= goal => format!("{} read today. That was the goal.", spoken(seconds)),
-            (true, true) => format!("{} read today, of {}.", spoken(seconds), spoken(goal)),
-            (true, false) => format!("{} read today.", spoken(seconds)),
+        let figure = if seconds >= 60 { duration(seconds) } else { "Not yet".to_owned() };
+        let under = match goal {
+            0 => "read today".to_owned(),
+            _ if seconds >= goal => "read today, and that was the goal".to_owned(),
+            _ => format!("read today, of {}", spoken(goal)),
         };
         let run = diary.run();
         let days = |n: i64| if n == 1 { "One day".to_owned() } else { format!("{n} days") };
@@ -155,15 +161,45 @@ impl Reading {
         let more = [run, week].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let more = if more.is_empty() { "What you read here is counted while the book is in front of you, and stays on this computer.".to_owned() } else { more };
         div()
-            .child(page::title(sentence, content))
-            .child(div().mt(px(12.0)).max_w(px(640.0)).text_size(px(15.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(more))
+            .child(div().ml(px(-3.0)).font_family(FAMILIES[0].1).text_size(px(if is_narrow { 46.0 } else { 76.0 })).line_height(relative(1.1)).child(figure))
+            .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).child(under))
+            .child(div().mt(px(14.0)).max_w(px(440.0)).text_size(px(14.0)).line_height(relative(1.55)).text_color(color(colors.muted)).child(more))
     }
 
-    fn year(&self, diary: &Diary, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let arrow = |id: &'static str, sign: &'static str, by: i16, works: bool| {
-            div().id(id).when(works, |arrow| arrow.press(if by < 0 { "Year before" } else { "Year after" }, colors)).size(px(36.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(20.0)).text_color(color(colors.muted))
+    /// This week, with the goal as a line across it.
+    fn week(&self, diary: &Diary, goals: Goals, colors: Palette) -> gpui::Div {
+        let (days, today) = (diary.week(), usize::from(diary.today.weekday().to_monday_zero_offset() as u8));
+        let goal = i64::from(goals.day_minutes) * 60;
+        let most = days.into_iter().max().unwrap_or(0).max(goal * 5 / 4).max(1800);
+        let line = (goal > 0).then(|| {
+            let up = goal as f32 / most as f32 * WEEK;
+            div().absolute().left_0().right_0().bottom(px(26.0 + up)).h(px(1.0)).bg(color(colors.muted).opacity(0.45))
+        });
+        let bars = days.into_iter().enumerate().map(|(day, seconds)| Bar { name: WEEKDAYS[day], seconds, is_now: day == today, is_ahead: day > today }).collect::<Vec<_>>();
+        div().relative().children(line).child(bars_of(&bars, most, WEEK, colors))
+    }
+
+    /// The year in a few large figures.
+    fn figures(&self, diary: &Diary, colors: Palette, is_narrow: bool) -> gpui::Div {
+        let shown = &diary.shown;
+        let figure = |figure: String, name: &str| {
+            div().child(div().font_family(FAMILIES[0].1).text_size(px(if is_narrow { 28.0 } else { 40.0 })).line_height(relative(1.15)).child(figure))
+                .child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(name.to_owned()))
+        };
+        let many = |n: i64, one: &'static str, more: &'static str| if n == 1 { one } else { more };
+        let (hours, days, books, marks) = (shown.totals.seconds / 3600, shown.totals.days, shown.finished.len() as i64, shown.highlights);
+        let time = if hours > 0 { figure(hours.to_string(), many(hours, "hour read", "hours read")) } else { figure((shown.totals.seconds / 60).to_string(), "minutes read") };
+        div().flex().flex_wrap().gap_x(px(if is_narrow { 32.0 } else { 64.0 })).gap_y(px(18.0)).child(time)
+            .child(figure(days.to_string(), many(days, "day with a book", "days with a book")))
+            .child(figure(books.to_string(), many(books, "book finished", "books finished")))
+            .child(figure(marks.to_string(), many(marks, "passage marked", "passages marked")))
+    }
+
+    fn year(&self, diary: &Diary, colors: Palette, is_narrow: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let turn = |id: &'static str, sign: &'static str, by: i16, works: bool| {
+            div().id(id).when(works, |arrow| arrow.press(if by < 0 { "Year before" } else { "Year after" }, colors)).size(px(34.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(20.0)).text_color(color(colors.muted))
                 .when(!works, |arrow| arrow.opacity(0.25))
-                .when(works, |arrow| arrow.cursor(CursorStyle::PointingHand).hover(|arrow| arrow.text_color(color(colors.ink))))
+                .when(works, |arrow| arrow.cursor(CursorStyle::PointingHand).hover(|arrow| arrow.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45))))
                 .child(sign).on_click(cx.listener(move |this, _, _, cx| this.turn_year(by, cx)))
         };
         let seconds = |day: Date| diary.shown.days.iter().find(|(on, _)| *on == number(day)).map_or(0, |(_, seconds)| *seconds);
@@ -174,66 +210,85 @@ impl Reading {
                 let read = if time >= 30 { duration(time) } else { "nothing read".to_owned() };
                 [day.strftime("%A, %-d %B").to_string(), read].into_iter().chain(books).collect::<Vec<_>>().join(" · ")
             }
-            None if diary.shown.totals.seconds < 30 => "Nothing read here in this year.".to_owned(),
-            None => format!("{} on {}", duration(diary.shown.totals.seconds), count(diary.shown.totals.days, "day")),
+            None => "Every square is a day. A dot is a book finished.".to_owned(),
         };
         let first = first_day(diary.year);
-        let (days, from) = (days_in(diary.year), number(first));
-        let most = diary.shown.days.iter().map(|(_, seconds)| *seconds).max().unwrap_or(0).max(1800) as f32;
-        let mut leaves = vec![0.0f32; days as usize];
+        let (days, from, offset) = (days_in(diary.year), number(first), before_first(diary.year));
+        let mut read = vec![0; days as usize];
         for (day, seconds) in &diary.shown.days {
-            if let Some(leaf) = leaves.get_mut((day - from) as usize) {
-                *leaf = *seconds as f32 / most;
+            if let Some(square) = read.get_mut((day - from) as usize) {
+                *square = *seconds;
             }
         }
         let finished: Vec<i64> = diary.shown.finished.iter().map(|book| number(of(book.finished_at)) - from).collect();
-        let today = number(diary.today) - from;
-        let over = self.over.map(|day| number(day) - from);
+        let (today, over) = (number(diary.today) - from, self.over.map(|day| number(day) - from));
         let edge = self.edge.clone();
         let drawing = canvas(move |bounds, _, _| edge.set(bounds), move |bounds: Bounds<Pixels>, _, window, _| {
-            let step = f32::from(bounds.size.width) / leaves.len() as f32;
-            let scale = window.scale_factor();
-            // Whole pixels, so that every leaf is as sharp as the next.
-            let snap = |x: f32| (x * scale).round() / scale;
-            let wide = (step * 0.62 * scale).floor().max(1.0) / scale;
-            for (index, &part) in leaves.iter().enumerate() {
+            let step = f32::from(bounds.size.width) / WEEKS;
+            let cell = step - (step * 0.18).clamp(1.0, 4.0);
+            for (index, &seconds) in read.iter().enumerate() {
                 let day = index as i64;
-                let tall = if part > 0.0 { (part.min(1.0) * EDGE).max(5.0) } else { 2.0 };
-                let tone = match part > 0.0 {
-                    _ if Some(day) == over => color(colors.ink),
-                    true if day == today => color(colors.accent),
-                    true => color(colors.accent).opacity(0.62),
-                    false if day > today => color(colors.line).opacity(0.5),
-                    false => color(colors.line),
+                let (week, row) = ((day + offset) / 7, (day + offset) % 7);
+                let square = Bounds::new(bounds.origin + point(px(week as f32 * step), px(row as f32 * step)), size(px(cell), px(cell)));
+                let tone = match seconds / 60 {
+                    _ if day > today => color(colors.line).opacity(0.3),
+                    0 => color(colors.line).opacity(0.75),
+                    1..15 => color(colors.accent).opacity(0.32),
+                    15..30 => color(colors.accent).opacity(0.52),
+                    30..60 => color(colors.accent).opacity(0.75),
+                    _ => color(colors.accent),
                 };
-                let at = point(bounds.origin.x + px(snap(index as f32 * step)), bounds.origin.y + px(EDGE - tall));
-                window.paint_quad(fill(Bounds::new(at, size(px(wide), px(tall))), tone));
-            }
-            for &day in &finished {
-                let middle = (day as f32 + 0.31) * step;
-                let at = point(bounds.origin.x + px(snap(middle - 2.5)), bounds.origin.y + px(EDGE + 6.0));
-                window.paint_quad(fill(Bounds::new(at, size(px(5.0), px(5.0))), color(colors.ink)).corner_radii(px(2.5)));
+                let round = px((cell * 0.22).min(4.0));
+                window.paint_quad(fill(square, tone).corner_radii(round));
+                if Some(day) == over || day == today {
+                    window.paint_quad(gpui::quad(square, round, gpui::transparent_black(), px(1.5), color(colors.ink), Default::default()));
+                }
+                if finished.contains(&day) {
+                    let across = px((cell * 0.4).max(3.0));
+                    let on = if seconds >= 1800 { colors.on_accent } else { colors.ink };
+                    window.paint_quad(fill(Bounds::centered_at(square.center(), size(across, across)), color(on)).corner_radii(across / 2.0));
+                }
             }
         });
-        let mut months = div().relative().h(px(20.0)).mt(px(4.0));
+        let mut months = div().relative().h(px(22.0));
         for month in 1..=12 {
             let Ok(start) = Date::new(diary.year, month, 1) else { continue };
             let is_now = start == diary.today.first_of_month();
+            let week = (number(start) - from + offset + 6) / 7;
             months = months.child(
-                div().absolute().left(relative((number(start) - from) as f32 / days as f32)).w(relative(1.0 / 12.0)).overflow_hidden()
-                    .text_size(px(12.0)).text_color(color(if is_now { colors.ink } else { colors.muted })).child(start.strftime("%b").to_string()),
+                div().absolute().left(relative(week as f32 / WEEKS)).text_size(px(12.0)).text_color(color(if is_now { colors.ink } else { colors.muted }))
+                    .child(start.strftime(if is_narrow { "%b" } else { "%B" }).to_string().chars().take(if is_narrow { 1 } else { 9 }).collect::<String>()),
             );
         }
         div()
             .child(
-                div().flex().flex_wrap().items_center().gap_x(px(4.0)).mb(px(18.0))
-                    .child(div().ml(px(-10.0)).child(arrow("year before", "‹", -1, true)))
-                    .child(div().font_family(FAMILIES[0].1).text_size(px(22.0)).child(diary.year.to_string()))
-                    .child(arrow("year after", "›", 1, diary.year < diary.today.year()))
-                    .child(div().ml(px(8.0)).text_size(px(14.0)).text_color(color(if self.over.is_some() { colors.ink } else { colors.muted })).child(said)),
+                div().flex().items_start().gap(px(24.0)).child(self.figures(diary, colors, is_narrow).flex_1())
+                    .child(div().flex_none().flex().items_center().child(turn("year before", "‹", -1, true)).child(div().px(px(4.0)).font_family(FAMILIES[0].1).text_size(px(20.0)).child(diary.year.to_string())).child(turn("year after", "›", 1, diary.year < diary.today.year()))),
             )
-            .child(div().w_full().h(px(EDGE + MARKS)).child(drawing.size_full()))
-            .child(months)
+            .child(months.mt(px(38.0)))
+            // As high as seven of its squares, however wide it is.
+            .child(div().w_full().h(px(self.tall)).child(drawing.size_full()))
+            .child(div().mt(px(10.0)).h(px(20.0)).text_size(px(13.0)).text_color(color(if self.over.is_some() { colors.ink } else { colors.muted })).truncate().child(said))
+    }
+
+    /// When in the year, and when in the week.
+    fn habits(&self, diary: &Diary, colors: Palette, is_narrow: bool) -> Option<gpui::Div> {
+        let (months, weekdays) = diary.shares();
+        let (most_month, most_day) = (months.into_iter().max()?, weekdays.into_iter().max()?);
+        if most_day < 60 {
+            return None;
+        }
+        let is_this = diary.year == diary.today.year();
+        let now = diary.today.month() as usize - 1;
+        let year = months.into_iter().enumerate().map(|(month, seconds)| Bar { name: MONTHS[month], seconds, is_now: is_this && month == now, is_ahead: is_this && month > now }).collect::<Vec<_>>();
+        let best = |all: &[i64], most: i64| all.iter().position(|seconds| *seconds == most).unwrap_or(0);
+        let (month, day) = (best(&months, most_month), best(&weekdays, most_day));
+        let week = weekdays.into_iter().enumerate().map(|(at, seconds)| Bar { name: WEEKDAYS[at], seconds, is_now: at == day, is_ahead: false }).collect::<Vec<_>>();
+        let side = |title: String, bars: &[Bar], most: i64| div().child(heading(title, colors)).child(bars_of(bars, most, 120.0, colors));
+        let name = first_day(diary.year).saturating_add((month as i64).months()).strftime("%B").to_string();
+        let year = side(format!("Most of it in {name}"), &year, most_month);
+        let week = side(format!("Mostly on {}s", DAYS[day]), &week, most_day);
+        Some(div().flex().gap(px(if is_narrow { 40.0 } else { 72.0 })).map(|both| if is_narrow { both.flex_col().child(year).child(week) } else { both.child(year.flex_1().min_w_0()).child(week.w(relative(0.36)).flex_none()) }))
     }
 
     fn books(&mut self, colors: Palette, goals: Goals, scale: f32, cx: &mut Context<Self>) -> gpui::Div {
@@ -251,11 +306,11 @@ impl Reading {
             }
         });
         let finished: Vec<(i64, String, i64)> = diary.shown.finished.iter().rev().take(COVERS).map(|book| (book.id, book.title.clone(), book.seconds)).collect();
-        let mut covers = div().flex().flex_wrap().gap(px(18.0));
+        let mut covers = div().flex().flex_wrap().gap(px(22.0));
         for (id, title, seconds) in finished {
-            let cover = self.home.update(cx, |home, _| home.cover_of(id, &title, 84.0, colors, scale));
+            let cover = self.home.update(cx, |home, _| home.cover_of(id, &title, 104.0, colors, scale));
             covers = covers.child(
-                div().id(("finished", id as u64)).press(title, colors).w(px(84.0)).cursor(CursorStyle::PointingHand).child(cover)
+                div().id(("finished", id as u64)).press(title, colors).w(px(104.0)).cursor(CursorStyle::PointingHand).child(cover)
                     .child(div().mt(px(6.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(if seconds >= 60 { duration(seconds) } else { " ".into() }))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Leaf::Open(id)))),
             );
@@ -266,19 +321,21 @@ impl Reading {
     }
 
     /// Where most of the year's reading went.
-    fn most(&self, diary: &Diary, colors: Palette, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    fn most(&self, diary: &Diary, colors: Palette, scale: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let most = diary.shown.books.first().filter(|book| book.seconds >= 60)?.seconds as f32;
         let mut rows = div();
         for book in diary.shown.books.iter().filter(|book| book.seconds >= 60).take(7) {
             let id = book.id;
+            // In the color its cover is remembered by.
+            let tone = self.home.update(cx, |home, _| home.light(id, colors, scale)).map_or(colors.muted, |light| ribbon(light, colors.dark));
             rows = rows.child(
                 div().id(("read", id as u64)).press(format!("{}, {}", book.title, duration(book.seconds)), colors).py(px(8.0)).cursor(CursorStyle::PointingHand)
                     .child(
                         div().flex().items_baseline().gap(px(14.0))
-                            .child(div().flex_1().min_w_0().truncate().font_family(FAMILIES[0].1).text_size(px(15.0)).child(book.title.clone()))
+                            .child(div().flex_1().min_w_0().truncate().font_family(FAMILIES[0].1).text_size(px(15.0)).child(shown_title(&book.title)))
                             .child(div().flex_none().text_size(px(13.0)).text_color(color(colors.muted)).child(duration(book.seconds))),
                     )
-                    .child(div().mt(px(6.0)).h(px(2.0)).w(relative(book.seconds as f32 / most)).bg(color(colors.accent).opacity(0.62)))
+                    .child(div().mt(px(6.0)).h(px(8.0)).w(relative((book.seconds as f32 / most).max(0.02))).rounded(px(4.0)).bg(color(tone)))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Leaf::Open(id)))),
             );
         }
@@ -301,14 +358,11 @@ impl Reading {
         ))
     }
 
-    /// The goals that are set, as lines that fill. The one for today and the
-    /// one for the year are told where those are.
+    /// The longer goals that are set, as lines that fill. The one for a day is
+    /// a line across the week.
     fn progress(&self, diary: &Diary, goals: Goals, colors: Palette) -> Option<gpui::Div> {
         let week = i64::from(goals.week_minutes) * 60;
         let mut lines = Vec::new();
-        if goals.day_minutes > 0 {
-            lines.push(("Today", diary.seconds_today(), i64::from(goals.day_minutes) * 60, true));
-        }
         if week > 0 {
             lines.push(("This week", diary.seconds_this_week(), week, true));
         }
@@ -385,6 +439,41 @@ fn first_day(year: i16) -> Date {
     Date::new(year, 1, 1).unwrap_or(Date::constant(1970, 1, 1))
 }
 
+/// Days of the first week that belong to the year before.
+fn before_first(year: i16) -> i64 {
+    first_day(year).weekday().to_monday_zero_offset().into()
+}
+
+struct Bar {
+    name: &'static str,
+    seconds: i64,
+    is_now: bool,
+    is_ahead: bool,
+}
+
+/// Bars with their time above and their name below.
+fn bars_of(bars: &[Bar], most: i64, tall: f32, colors: Palette) -> gpui::Div {
+    let short = |seconds: i64| match seconds / 60 {
+        0 => " ".to_owned(),
+        minutes @ 1..60 => format!("{minutes}m"),
+        minutes => format!("{}h", (minutes as f32 / 60.0).round()),
+    };
+    bars.iter().fold(div().flex().items_end().gap(px(8.0)), |row, bar| {
+        let part = (bar.seconds as f32 / most.max(1) as f32).clamp(0.0, 1.0);
+        let tone = match bar.seconds >= 60 {
+            true if bar.is_now => color(colors.accent),
+            true => color(colors.accent).opacity(0.5),
+            false => color(colors.line).opacity(if bar.is_ahead { 0.5 } else { 1.0 }),
+        };
+        row.child(
+            div().flex_1().min_w_0().flex().flex_col().items_center()
+                .child(div().h(px(18.0)).text_size(px(11.0)).text_color(color(colors.muted)).child(short(bar.seconds)))
+                .child(div().w_full().max_w(px(44.0)).h(px((part * tall).max(3.0))).rounded(px(5.0)).bg(tone))
+                .child(div().h(px(26.0)).pt(px(7.0)).text_size(px(12.0)).line_height(px(16.0)).text_color(color(if bar.is_now { colors.ink } else { colors.muted })).child(bar.name)),
+        )
+    })
+}
+
 fn days_in(year: i16) -> i64 {
     first_day(year).days_in_year().into()
 }
@@ -396,25 +485,27 @@ impl Render for Reading {
         let frame = frame(window);
         let content = page::content(window);
         let is_narrow = content < 720.0;
-        let head = div().flex_none().pt(px(4.0)).flex().gap(px(24.0))
-            .child(page::word("Goals", "Goals", self.sets_goals, colors).on_click(cx.listener(|this, _, _, cx| {
-                this.sets_goals = !this.sets_goals;
-                cx.notify();
-            })))
-            .when(!is_docked(), |head| head.child(page::word("All books", "All books", false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(Leaf::Leave)))));
+        self.tall = content / WEEKS * 7.0;
+        let head = page::choice("Goals", "Goals", Some("gear"), self.sets_goals, colors).on_click(cx.listener(|this, _, _, cx| {
+            this.sets_goals = !this.sets_goals;
+            cx.notify();
+        }));
         let mut above = div();
         let mut below = div();
         if self.diary.is_some() {
             let books = self.books(colors, goals, window.scale_factor(), cx);
             if let Some(diary) = &self.diary {
                 let has_books = !diary.shown.finished.is_empty() || (goals.year_books > 0 && diary.year == diary.today.year());
-                let aside: Vec<gpui::Div> = [self.most(diary, colors, cx), self.pace(diary, colors)].into_iter().flatten().collect();
+                let aside: Vec<gpui::Div> = [self.most(diary, colors, window.scale_factor(), cx), self.pace(diary, colors)].into_iter().flatten().collect();
                 above = above
-                    .child(div().flex().items_start().gap(px(24.0)).when(is_narrow, |top| top.flex_col_reverse().gap(px(6.0)))
-                        .child(self.today(diary, goals, colors, content).map(|today| if is_narrow { today } else { today.flex_1().min_w_0() })).child(head))
+                    .child(div().flex().items_center().child(div().flex_1().child(page::title("Reading time", content).text_size(px(20.0)))).child(head))
+                    .child(div().mt(px(18.0)).flex().gap(px(if is_narrow { 28.0 } else { 64.0 })).when(is_narrow, |top| top.flex_col()).when(!is_narrow, |top| top.items_end())
+                        .child(self.today(diary, goals, colors, is_narrow).map(|today| if is_narrow { today } else { today.flex_1().min_w_0() }))
+                        .child(self.week(diary, goals, colors).map(|week| if is_narrow { week } else { week.w(px((content * 0.42).min(440.0))).flex_none() })))
                     .children(self.progress(diary, goals, colors).map(|goals| goals.mt(px(30.0))))
                     .when(self.sets_goals, |above| above.child(self.goals(goals, colors, cx).mt(px(26.0))));
-                below = below.child(self.year(diary, colors, cx))
+                below = below.child(self.year(diary, colors, is_narrow, cx))
+                    .children(self.habits(diary, colors, is_narrow).map(|habits| habits.mt(px(44.0))))
                     .child(
                         div().mt(px(48.0)).flex().gap(px(if is_narrow { 44.0 } else { 72.0 })).when(is_narrow, |below| below.flex_col())
                             .when(has_books, |below| below.child(books.map(|books| if is_narrow { books } else { books.flex_1().min_w_0() })))
@@ -430,7 +521,7 @@ impl Render for Reading {
         div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("reading-page").role(Role::Group).aria_label("Reading").on_key_down(cx.listener(Self::key)).on_mouse_move(cx.listener(Self::moved)).child(
             scroller("reading", &self.scroll).size_full().flex().flex_col()
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Leaf::Leave)))
-                .child(page::centered(content, above).flex_none().pt(px(52.0)).pb(px(40.0)))
+                .child(page::centered(content, above).flex_none().pt(px(48.0)).pb(px(34.0)))
                 .child(page::sheet(colors, window).flex_grow(1.0).flex_shrink_0().pt(px(34.0)).pb(px(64.0)).child(page::centered(content, below))),
         )
     }

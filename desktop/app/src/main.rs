@@ -2,6 +2,7 @@
 
 mod bar;
 mod clock;
+mod controls;
 mod dates;
 mod desk;
 mod diary;
@@ -9,11 +10,13 @@ mod draw;
 mod field;
 mod finder;
 mod home;
+mod icons;
 mod keys;
 mod librarian;
 mod motion;
 mod plates;
 mod page;
+mod preferences;
 mod press;
 mod rail;
 mod reader;
@@ -37,7 +40,7 @@ use reader::Reader;
 use window::Recto;
 use settings::Settings;
 
-static FONTS: [&[u8]; 8] = [
+static FONTS: [&[u8]; 32] = [
     include_bytes!("../fonts/literata.ttf"),
     include_bytes!("../fonts/literata-bold.ttf"),
     include_bytes!("../fonts/literata-italic.ttf"),
@@ -46,6 +49,30 @@ static FONTS: [&[u8]; 8] = [
     include_bytes!("../fonts/atkinson-bold.ttf"),
     include_bytes!("../fonts/atkinson-italic.ttf"),
     include_bytes!("../fonts/atkinson-italic-bold.ttf"),
+    include_bytes!("../fonts/newsreader.ttf"),
+    include_bytes!("../fonts/newsreader-bold.ttf"),
+    include_bytes!("../fonts/newsreader-italic.ttf"),
+    include_bytes!("../fonts/newsreader-italic-bold.ttf"),
+    include_bytes!("../fonts/ebgaramond.ttf"),
+    include_bytes!("../fonts/ebgaramond-bold.ttf"),
+    include_bytes!("../fonts/ebgaramond-italic.ttf"),
+    include_bytes!("../fonts/ebgaramond-italic-bold.ttf"),
+    include_bytes!("../fonts/crimsonpro.ttf"),
+    include_bytes!("../fonts/crimsonpro-bold.ttf"),
+    include_bytes!("../fonts/crimsonpro-italic.ttf"),
+    include_bytes!("../fonts/crimsonpro-italic-bold.ttf"),
+    include_bytes!("../fonts/vollkorn.ttf"),
+    include_bytes!("../fonts/vollkorn-bold.ttf"),
+    include_bytes!("../fonts/vollkorn-italic.ttf"),
+    include_bytes!("../fonts/vollkorn-italic-bold.ttf"),
+    include_bytes!("../fonts/hankengrotesk.ttf"),
+    include_bytes!("../fonts/hankengrotesk-bold.ttf"),
+    include_bytes!("../fonts/hankengrotesk-italic.ttf"),
+    include_bytes!("../fonts/hankengrotesk-italic-bold.ttf"),
+    include_bytes!("../fonts/alegreyasans.ttf"),
+    include_bytes!("../fonts/alegreyasans-bold.ttf"),
+    include_bytes!("../fonts/alegreyasans-italic.ttf"),
+    include_bytes!("../fonts/alegreyasans-italic-bold.ttf"),
 ];
 
 /// Tells how long it took until a page was on the screen, if `RECTO_PERF` is set.
@@ -235,7 +262,7 @@ fn main() {
     if let Some(path) = path {
         window::ask_early(&asks, path, enters);
     }
-    gpui_platform::application().run(move |cx: &mut App| {
+    gpui_platform::application().with_assets(icons::Icons).run(move |cx: &mut App| {
         cx.text_system().add_fonts(FONTS.iter().map(|font| (*font).into()).collect()).expect("the bundled fonts are sound");
         let options = WindowOptions {
             app_id: Some(settings::ID.into()),

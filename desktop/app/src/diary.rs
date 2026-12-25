@@ -59,6 +59,23 @@ impl Diary {
         self.recent.days.iter().filter(|(day, _)| (from..to).contains(day)).map(|(_, seconds)| seconds).sum()
     }
 
+    /// Each day of this week, from Monday.
+    pub fn week(&self) -> [i64; 7] {
+        let monday = number(self.today) - i64::from(self.today.weekday().to_monday_zero_offset());
+        std::array::from_fn(|day| self.seconds(monday + day as i64, monday + day as i64 + 1))
+    }
+
+    /// The year that is shown by month, and by day of the week from Monday.
+    pub fn shares(&self) -> ([i64; 12], [i64; 7]) {
+        let (mut months, mut weekdays) = ([0; 12], [0; 7]);
+        for &(day, seconds) in &self.shown.days {
+            let day = crate::dates::date(day);
+            months[usize::from(day.month() as u8) - 1] += seconds;
+            weekdays[usize::from(day.weekday().to_monday_zero_offset() as u8)] += seconds;
+        }
+        (months, weekdays)
+    }
+
     pub fn seconds_today(&self) -> i64 {
         let day = number(self.today);
         self.seconds(day, day + 1)
@@ -148,6 +165,11 @@ mod tests {
         store.add_reading(id, day - 5, 30, &steady(0, 0)).unwrap();
         let diary = Diary::read(&store, today, 2026).unwrap();
         assert_eq!(diary.run(), Run { days: 4, has_today: false, longest: 2 });
+        // Saturday the third; the week began in the year before.
+        assert_eq!(diary.week(), [30, 600, 600, 600, 600, 0, 0]);
+        let (months, weekdays) = diary.shares();
+        assert_eq!((months[0], months.iter().sum::<i64>()), (1200, 1200));
+        assert_eq!((weekdays[3], weekdays[4]), (600, 600));
         assert_eq!((diary.seconds_today(), diary.weeks()), (0, (2430, 0)));
         // The third is a Saturday, so the week has all four and the short one.
         assert_eq!(diary.seconds_this_week(), 2430);

@@ -8,7 +8,7 @@ use std::time::Instant;
 use gpui::{
     Role, ScrollHandle, 
     AnyElement, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, ListAlignment, ListOffset, ListState,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Render, RenderImage, SharedString, Stateful, Window, canvas, div,
+    MouseButton, MouseDownEvent, ObjectFit, Pixels, Render, RenderImage, SharedString, Stateful, Window, canvas, div,
     img, linear_color_stop, linear_gradient, list, prelude::*, px, relative,
 };
 use recto_core::{BookStats, ShelfBook};
@@ -18,13 +18,15 @@ use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
 use crate::dates;
 use crate::librarian::{Errand, Library, Synced};
-use crate::bar::{frame, is_docked, top};
-use crate::keys::{Command, Group, Keys, shown};
+use crate::bar::{frame, top};
+use crate::keys::{Command, Group, Keys};
 use crate::motion::Glide;
-use crate::reader::{EDGE, PANEL, Panel, Reader, panel};
+use crate::preferences::{Tab, part};
+use crate::reader::{Panel, Reader, panel};
 use crate::settings::FAMILIES;
 use crate::shelf::{Show, Sort, arrange};
 use crate::study::Subject;
+use crate::page;
 use crate::press::{Button, scroller};
 use crate::theme::{Light, Palette, color, light_of, palette};
 use crate::worker::Place;
@@ -51,6 +53,9 @@ pub enum Wish {
     Study(Subject),
     Reading,
     Shortcuts,
+    Settings(Tab),
+    /// The sidebar stays, or goes.
+    Dock,
     SyncFolder,
     Backup,
     Restore,
@@ -102,7 +107,6 @@ pub struct Home {
     passage: Option<Page>,
     passage_of: Option<(i64, Place, Format)>,
     selected: Option<i64>,
-    shelves: Panel,
     details: Panel,
     detail: Option<i64>,
     sorting: bool,
@@ -113,7 +117,6 @@ pub struct Home {
     /// How long the book in the details was read.
     stats: Option<(i64, BookStats)>,
     first_frame: bool,
-    shelves_scroll: ScrollHandle,
     details_scroll: ScrollHandle,
 }
 
@@ -121,7 +124,7 @@ impl EventEmitter<Wish> for Home {}
 
 impl Home {
     pub fn new(reader: Entity<Reader>, errands: Sender<Errand>, cx: &mut Context<Self>) -> Self {
-        let still = || Panel { glide: Glide::still(0.0), by_edge: false };
+        let still = Panel { glide: Glide::still(0.0), by_edge: false };
         let colors = palette("Auto", gpui::WindowAppearance::Light);
         let field = cx.new(|cx| Field::new("New collection", colors, cx));
         cx.subscribe(&field, |this, field, typed: &Typed, cx| {
@@ -150,8 +153,7 @@ impl Home {
             passage: None,
             passage_of: None,
             selected: None,
-            shelves: still(),
-            details: still(),
+            details: still,
             detail: None,
             sorting: false,
             sure: None,
@@ -160,7 +162,6 @@ impl Home {
             synced: Synced::default(),
             stats: None,
             first_frame: true,
-            shelves_scroll: ScrollHandle::new(),
             details_scroll: ScrollHandle::new(),
         }
     }
@@ -222,15 +223,6 @@ impl Home {
         self.show = show;
         self.selected = None;
         self.arrange(cx);
-    }
-
-    /// Whether the panel with the folders is where the rail is.
-    pub fn covers_rail(&self, now: Instant) -> bool {
-        self.shelves.is_open() || !self.shelves.glide.is_done(now)
-    }
-
-    pub fn open_folders(&mut self, cx: &mut Context<Self>) {
-        self.slide_shelves(true, false, cx);
     }
 
     /// The light that falls from the cover of a book. It is looked at if it was not yet.
@@ -316,7 +308,7 @@ impl Home {
                     self.tell_about(book, cx);
                 }
             }
-            Command::Folders => self.slide_shelves(!self.shelves.is_open(), false, cx),
+            Command::Folders => cx.emit(Wish::Settings(Tab::Library)),
             Command::GoNotes => cx.emit(Wish::Study(Subject::Notes)),
             Command::GoReading => cx.emit(Wish::Reading),
             Command::GoSearch => cx.emit(Wish::Study(Subject::Search)),
@@ -346,15 +338,6 @@ impl Home {
         cx.notify();
     }
 
-    fn slide_shelves(&mut self, open: bool, by_edge: bool, cx: &mut Context<Self>) {
-        if self.shelves.is_open() != open {
-            self.shelves.by_edge = by_edge;
-            self.shelves.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
-            self.sure = None;
-            cx.notify();
-        }
-    }
-
     fn slide_details(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.details.is_open() != open {
             self.details.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
@@ -364,27 +347,16 @@ impl Home {
     }
 
     fn tell_about(&mut self, book: i64, cx: &mut Context<Self>) {
-        self.slide_shelves(false, false, cx);
         self.detail = Some(book);
         self.ask(Errand::Stats(book));
         self.slide_details(true, cx);
     }
 
     pub fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
-        let any = self.shelves.is_open() || self.details.is_open() || self.sorting;
-        self.slide_shelves(false, false, cx);
+        let any = self.details.is_open() || self.sorting;
         self.slide_details(false, cx);
         self.sorting = false;
         any
-    }
-
-    fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let x = f32::from(event.position.x);
-        if event.pressed_button.is_none() && x < EDGE && !is_docked() {
-            self.slide_shelves(true, true, cx);
-        } else if self.shelves.by_edge && x > PANEL + 60.0 {
-            self.slide_shelves(false, false, cx);
-        }
     }
 
     // Drawing.
@@ -526,34 +498,19 @@ impl Home {
             .into_any_element()
     }
 
-    /// What to show, in what order, and the way to the folders.
+    /// What is shown, and in what order.
     fn bar(&self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
         let word = |id: SharedString, text: SharedString, is_chosen: bool| {
             div().id(id).press(text.clone(), colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
                 .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
                 .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(text))
         };
-        let mut shows = div().flex_1().flex().flex_wrap().gap_x(px(22.0));
-        let own = self.library.collections.iter().map(|c| (Show::Collection(c.id), c.name.clone()));
-        for (show, name) in Show::FIXED.into_iter().map(|(show, name)| (show, name.to_owned())).chain(own) {
-            // Words that lead nowhere are left out.
-            if show != self.show && !self.library.books.iter().any(|book| show.has(book, &self.library.collections)) {
-                continue;
-            }
-            shows = shows.child(word(format!("show {show:?}").into(), name.into(), show == self.show).on_click(cx.listener(move |this, _, _, cx| {
-                this.show_shelf(show, cx);
-            })));
-        }
         let sort = self.sort(cx);
         let order = word("sort".into(), Sort::ALL[sort].1.into(), false).on_click(cx.listener(|this, _, _, cx| {
             this.sorting = !this.sorting;
             this.list.remeasure();
             cx.notify();
         }));
-        let notes = word("notes".into(), "Notes".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Study(Subject::Notes))));
-        let reading = word("reading".into(), "Reading".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Reading)));
-        let search = word("search".into(), "Search".into(), false).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Study(Subject::Search))));
-        let folders = word("folders".into(), "Folders".into(), false).on_click(cx.listener(|this, _, _, cx| this.slide_shelves(true, false, cx)));
         let mut orders = div().flex().flex_wrap().justify_end().gap_x(px(22.0));
         for (index, (_, name)) in Sort::ALL.into_iter().enumerate() {
             orders = orders.child(word(format!("sort {name}").into(), name.into(), index == sort).on_click(cx.listener(move |this, _, _, cx| {
@@ -563,17 +520,11 @@ impl Home {
             })));
         }
         let is_first = !matches!(self.rows.first(), Some(Row::Current(_)));
-        if is_docked() {
-            // The rail has the rest.
-            let fixed = Show::FIXED.into_iter().find(|(show, _)| *show == self.show).map(|(_, name)| name.to_owned());
-            let name = fixed.or_else(|| self.library.collections.iter().find(|c| self.show == Show::Collection(c.id)).map(|c| c.name.clone())).unwrap_or_default();
-            return div().pb(px(26.0))
-                .child(div().flex().items_center().child(div().flex_1().font_family(FAMILIES[0].1).text_size(px(22.0)).child(name)).child(order))
-                .when(self.sorting, |bar| bar.child(orders))
-                .into_any_element();
-        }
-        div().pb(px(22.0)).when(is_first, |bar| bar.pt(px(14.0)))
-            .child(div().flex().flex_wrap().justify_end().gap_x(px(28.0)).child(shows.min_w(px(180.0))).child(div().flex().flex_none().gap(px(22.0)).child(order).child(notes).child(reading).child(search).child(folders)))
+        // The sidebar has the rest.
+        let fixed = Show::FIXED.into_iter().find(|(show, _)| *show == self.show).map(|(_, name)| name.to_owned());
+        let name = fixed.or_else(|| self.library.collections.iter().find(|c| self.show == Show::Collection(c.id)).map(|c| c.name.clone())).unwrap_or_default();
+        div().pb(px(26.0)).when(is_first, |bar| bar.pt(px(30.0)))
+            .child(div().flex().items_center().child(div().flex_1().font_family(FAMILIES[0].1).text_size(px(22.0)).child(name)).child(order))
             .when(self.sorting, |bar| bar.child(orders))
             .into_any_element()
     }
@@ -612,16 +563,17 @@ impl Home {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _: &MouseDownEvent, _, cx| this.tell_about(id, cx)))
     }
 
-    /// Folders and collections.
-    fn shelves_panel(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let mut inside = scroller("shelves", &self.shelves_scroll).px(px(12.0)).pt(px(26.0)).pb(px(16.0)).child(heading("Folders", colors));
-        let keys = self.reader.read(cx).settings.keys.clone();
-        let hint = |command: Command| div().text_size(px(12.0)).text_color(color(colors.muted)).children(keys.get(command).first().map(|key| shown(key)));
+    /// Folders, collections, the phone and the backup, for the settings.
+    pub fn keeping(&self, colors: Palette, content: f32, cx: &mut Context<Self>) -> gpui::Div {
+        let said = |text: String| div().pb(px(8.0)).text_size(px(13.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(text);
+        let wide = if content >= 760.0 { (content - 72.0) / 2.0 } else { content };
+        let part = |name: &'static str| part(name, colors).w(px(wide));
+        let act = |icon: &'static str, name: &'static str| page::choice(name, name, Some(icon), false, colors).justify_start().mx(px(-12.0));
         let removal = |what: Remove, name: String, note: String, cx: &mut Context<Self>| {
             let is_sure = self.sure == Some(what);
             let key = match what { Remove::Folder(id) => format!("folder {id}"), Remove::Collection(id) => format!("collection {id}"), Remove::Sync => "sync".into() };
             let label = if is_sure { format!("Remove {name}, press again to do it") } else { format!("Remove {name}") };
-            line(SharedString::from(key.clone()), colors).cursor(CursorStyle::Arrow).text_color(color(colors.ink))
+            line(SharedString::from(key.clone()), colors).mx(px(-12.0)).cursor(CursorStyle::Arrow).text_color(color(colors.ink))
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(div().flex_none().text_size(px(12.0)).text_color(color(colors.muted)).child(note))
                 .child(
@@ -638,43 +590,35 @@ impl Home {
                         })),
                 )
         };
+        let mut folders = part("Folders").child(said("Books in these folders stand on your shelf. Nothing is moved or copied.".into()));
         for folder in &self.library.folders {
-            let note = if self.library.unreachable.contains(&folder.id) { "not there now".into() } else { folder.books.to_string() };
-            inside = inside.child(removal(Remove::Folder(folder.id), folder.name.clone(), note, cx));
+            let note = if self.library.unreachable.contains(&folder.id) { "not there now".into() } else { format!("{} books", folder.books) };
+            folders = folders.child(removal(Remove::Folder(folder.id), folder.name.clone(), note, cx));
         }
-        inside = inside
-            .child(line("add folder", colors).press("Add a folder", colors).child("Add a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFolder))))
-            .when(!self.library.folders.is_empty(), |inside| {
-                inside.child(line("look", colors).press("Look for new books", colors).child("Look for new books").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Scan))))
-            })
-            .child(line("open file", colors).press("Open a file", colors).child(div().flex_1().child("Open a file")).child(hint(Command::OpenFile))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFile))));
-        if !self.library.collections.is_empty() {
-            inside = inside.child(div().h(px(18.0))).child(heading("Collections", colors));
-            for collection in &self.library.collections {
-                inside = inside.child(removal(Remove::Collection(collection.id), collection.name.clone(), collection.books.len().to_string(), cx));
-            }
-        }
-        inside = inside.child(div().h(px(18.0))).child(heading("Your phone", colors));
-        let said = |text: String| div().px(px(12.0)).pb(px(8.0)).text_size(px(12.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(text);
-        inside = match &self.synced.folder {
+        let folders = folders.child(act("plus", "Add a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFolder))))
+            .when(!self.library.folders.is_empty(), |part| part.child(act("again", "Look for new books").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Scan)))));
+        let phone = part("Your phone");
+        let phone = match &self.synced.folder {
             Some(folder) => {
                 let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let state = self.synced.problem.clone().unwrap_or_else(|| synced_when(self.synced.at));
-                inside.child(removal(Remove::Sync, name, String::new(), cx)).child(said(state))
-                    .child(line("sync now", colors).press("Sync now", colors).child("Sync now").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Sync))))
+                phone.child(said(format!("{state}, through this folder."))).child(removal(Remove::Sync, name, String::new(), cx))
+                    .child(act("again", "Sync now").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Sync))))
             }
-            None => inside
-                .child(line("sync folder", colors).press("Sync through a folder", colors).child("Sync through a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::SyncFolder))))
-                .child(said("Places and notes go to your phone and back through a folder that Syncthing or a similar app keeps the same on both.".into())),
+            None => phone.child(said("Places and notes go to your phone and back through a folder that Syncthing or a similar app keeps the same on both.".into()))
+                .child(act("folder", "Sync through a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::SyncFolder)))),
         };
-        inside.child(div().h(px(18.0))).child(heading("Backup", colors))
-            .child(line("backup", colors).press("Back up everything", colors).child("Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
-            .child(line("restore", colors).press("Restore a backup", colors).child("Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))))
-            // Where there is a rail, it has these.
-            .when(!is_docked(), |inside| {
-                inside.child(div().h(px(18.0))).child(line("shortcuts", colors).press("Keyboard shortcuts", colors).child(div().flex_1().child("Keyboard shortcuts")).child(hint(Command::Shortcuts)).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Shortcuts))))
-            })
+        let backup = part("Backup").child(said("Places, notes, collections, reading time and settings in one file. Your books are not in it.".into()))
+            .child(act("folder", "Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
+            .child(act("back", "Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))));
+        let mut collections = part("Collections");
+        if self.library.collections.is_empty() {
+            collections = collections.child(said("Right click a book on the shelf to put it into one.".into()));
+        }
+        for collection in &self.library.collections {
+            collections = collections.child(removal(Remove::Collection(collection.id), collection.name.clone(), format!("{} books", collection.books.len()), cx));
+        }
+        div().flex().flex_wrap().gap_x(px(72.0)).gap_y(px(44.0)).child(folders).child(phone).child(collections).child(backup)
     }
 
     fn details_panel(&mut self, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
@@ -846,12 +790,11 @@ impl Render for Home {
             self.arrange(cx);
         }
         let now = Instant::now();
-        if [self.shelves.glide, self.details.glide].iter().any(|glide| !glide.is_done(now)) {
+        if !self.details.glide.is_done(now) {
             window.request_animation_frame();
         }
         let is_slid = |panel: &Panel| panel.is_open() || !panel.glide.is_done(now);
-        let (left, right) = (self.shelves.glide.at(now), self.details.glide.at(now));
-        let shelves = is_slid(&self.shelves).then(|| self.shelves_panel(colors, cx));
+        let right = self.details.glide.at(now);
         let details = if is_slid(&self.details) { self.details_panel(colors, window, cx) } else { None };
         let is_empty = self.is_known && self.library.books.is_empty() && self.library.folders.is_empty();
         let (frame, top) = (frame(window), top(window));
@@ -861,13 +804,12 @@ impl Render for Home {
         div().size_full().relative().p(px(frame)).pl(px(crate::bar::left(window))).pt(px(top)).track_focus(&self.focus)
             .id("home").role(Role::Group).aria_label("Your books")
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(Self::moved))
             .child(
                 div().id("desk").size_full().relative().overflow_hidden().bg(color(colors.paper))
                     .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).when(!has_book, |sheet| sheet.shadow_sm()))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                         window.focus(&this.focus, cx);
-                        if this.shelves.is_open() || this.details.is_open() {
+                        if this.details.is_open() {
                             this.close_all(cx);
                             // What is under the pointer is not meant.
                             cx.stop_propagation();
@@ -878,7 +820,6 @@ impl Render for Home {
                         div().absolute().bottom(px(12.0)).right(px(20.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(status)
                     })),
             )
-            .children(shelves.map(|inside| panel(inside, true, left, top, colors)))
-            .children(details.map(|inside| panel(inside, false, right, top, colors)))
+            .children(details.map(|inside| panel(inside, right, top, colors)))
     }
 }

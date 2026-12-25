@@ -1,15 +1,13 @@
 //! What the pages beside the desk have in common. Each begins in the color of
 //! the room, and what it holds lies below on a sheet, as the shelf does.
 
-use gpui::{CursorStyle, Div, SharedString, Stateful, Window, div, prelude::*, px, relative};
+use gpui::{Context, CursorStyle, Div, Render, SharedString, Stateful, Window, div, prelude::*, px, relative};
 
 use crate::bar::{frame, left};
+use crate::icons::sign;
 use crate::press::Button;
 use crate::settings::FAMILIES;
 use crate::theme::{Palette, color};
-
-/// Lines longer than this are hard to follow.
-pub const LINE: f32 = 760.0;
 
 /// How wide what is on a page may be. The same everywhere, so that the left
 /// edge stays where it is from page to page.
@@ -39,16 +37,33 @@ pub fn word(id: impl Into<SharedString>, name: &'static str, is_chosen: bool, co
         .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
 }
 
-/// What several choices lie on, of which one is made.
-pub fn track(colors: Palette) -> Div {
-    div().h(px(36.0)).p(px(3.0)).flex().rounded(px(8.0)).bg(color(colors.line).opacity(0.5))
+/// One of a few choices beside each other.
+pub fn choice(id: impl Into<SharedString>, name: impl Into<SharedString>, icon: Option<&'static str>, is_chosen: bool, colors: Palette) -> Stateful<Div> {
+    let (id, name): (SharedString, SharedString) = (id.into(), name.into());
+    let (ink, muted) = (color(colors.ink), color(colors.muted));
+    div().id(id.clone()).press(name.clone(), colors).aria_selected(is_chosen).group(id.clone()).h(px(36.0)).px(px(12.0)).flex().items_center().justify_center().gap(px(8.0)).rounded(px(8.0)).text_size(px(13.0))
+        .cursor(CursorStyle::PointingHand).text_color(if is_chosen { ink } else { muted })
+        .map(|choice| if is_chosen { choice.bg(color(colors.paper)).shadow_sm() } else { choice.hover(|choice| choice.text_color(ink).bg(color(colors.line).opacity(0.45))) })
+        .children(icon.map(|icon| sign(icon, 17.0, if is_chosen { color(colors.accent) } else { muted }, if is_chosen { color(colors.accent) } else { ink }, id)))
+        .child(name)
 }
 
-/// One of them. The chosen one is a piece of paper, as in the rail.
-pub fn choice(id: impl Into<SharedString>, name: &'static str, is_chosen: bool, colors: Palette) -> Stateful<Div> {
-    div().id(id.into()).press(name, colors).aria_selected(is_chosen).flex_1().h_full().px(px(8.0)).flex().items_center().justify_center().rounded(px(6.0)).text_size(px(13.0))
-        .cursor(CursorStyle::PointingHand).text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|choice| choice.text_color(color(colors.ink)))
-        .when(is_chosen, |choice| choice.bg(color(colors.paper)).shadow_sm()).child(name)
+struct Tip(SharedString, Palette);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().mt(px(6.0)).px(px(9.0)).py(px(5.0)).rounded(px(6.0)).bg(color(self.1.ink)).text_color(color(self.1.paper)).font_family(FAMILIES[1].1).text_size(px(12.0)).child(self.0.clone())
+    }
+}
+
+/// A sign that can be clicked, and says what it is for.
+pub fn icon(id: impl Into<SharedString>, icon: &'static str, says: impl Into<SharedString>, is_chosen: bool, colors: Palette) -> Stateful<Div> {
+    let (id, says): (SharedString, SharedString) = (id.into(), says.into());
+    let (ink, muted) = (color(colors.ink), color(colors.muted));
+    div().id(id.clone()).press(says.clone(), colors).aria_selected(is_chosen).group(id.clone()).size(px(34.0)).flex_none().flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+        .hover(|button| button.bg(color(colors.line).opacity(0.5))).when(is_chosen, |button| button.bg(color(colors.line).opacity(0.5)))
+        .tooltip(move |_, cx| cx.new(|_| Tip(says.clone(), colors)).into())
+        .child(sign(icon, 18.0, if is_chosen { ink } else { muted }, ink, id))
 }
 
 /// Where something can be typed.

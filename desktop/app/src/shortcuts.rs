@@ -3,7 +3,7 @@
 
 use gpui::{Role, ScrollHandle, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString, Stateful, Window, div, prelude::*, px, relative};
 
-use crate::bar::{frame, is_docked, left, top};
+use crate::bar::{frame, left, top};
 use crate::page;
 use crate::keys::{Command, Group, name, of, shown};
 use crate::reader::Reader;
@@ -139,7 +139,7 @@ impl Render for Shortcuts {
             .child(
                 div().flex().items_center().gap(px(24.0)).child(page::title("Keyboard", content).flex_1())
                     .when(!is_usual, |head| head.child(page::word("Reset all", "Reset all", false, colors).on_click(cx.listener(|this, _, _, cx| this.change(cx, |keys| *keys = Default::default())))))
-                    .when(!is_docked(), |head| head.child(page::word("Close", "Close", false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(Done))))),
+                    .child(page::word("Close", "Close", false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(Done)))),
             )
             .child(div().mt(px(8.0)).text_size(px(14.0)).text_color(color(if self.said.is_some() { colors.accent } else { colors.muted })).child(said));
         let below = div().flex().gap(px(if is_wide { 72.0 } else { 38.0 })).when(!is_wide, |both| both.flex_col())

@@ -4,7 +4,7 @@ use gpui::{Context, CursorStyle, Focusable as _, HighlightStyle, ListOffset, Lis
 use recto_core::Hit;
 
 use super::marking::marker;
-use super::{Reader, Side};
+use super::Reader;
 use crate::scholar::{LIMIT, Question};
 use crate::settings::FAMILIES;
 use crate::page;
@@ -16,6 +16,7 @@ pub enum Part {
     Contents,
     Marks,
     Search,
+    Look,
 }
 
 pub(super) struct Search {
@@ -64,8 +65,9 @@ impl Reader {
         self.put_away(cx);
         // Beside the page it stays.
         let closes = !self.is_docked() && self.contents.is_open() && self.part == part;
+        let part = if self.is_docked() && self.part == part && part == Part::Look { Part::Contents } else { part };
         self.show_part(part, window, cx);
-        self.slide(Side::Contents, !closes, false, cx);
+        self.slide(!closes, false, cx);
         if closes {
             window.focus(&self.focus, cx);
         }
@@ -74,7 +76,7 @@ impl Reader {
     pub fn look_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.typing.update(cx, |field, cx| field.fill(text, cx));
         self.search_typed(cx);
-        self.slide(Side::Contents, true, false, cx);
+        self.slide(true, false, cx);
         self.show_part(Part::Search, window, cx);
     }
 
@@ -139,10 +141,17 @@ impl Reader {
     }
 
     /// Opened again, the list is where reading is.
-    pub(super) fn parts(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
-        let mut words = page::track(colors).flex_none().mx(px(12.0)).mb(px(12.0));
-        for (part, name) in [(Part::Contents, "Contents"), (Part::Marks, "Notes"), (Part::Search, "Search")] {
-            words = words.child(page::choice(name, name, part == self.part, colors).on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))));
+    pub fn sidebar(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+        if self.is_docked() && self.toc_at != self.entry() {
+            self.toc_at = self.entry();
+            self.toc_scroll.scroll_to_top_of_item(self.toc_at.saturating_sub(5));
+        }
+        let mut words = div().flex_none().flex().gap(px(2.0)).mx(px(12.0)).mb(px(10.0));
+        for (part, icon, name) in [(Part::Contents, "contents", "Contents"), (Part::Marks, "note", "Notes"), (Part::Search, "search", "Search"), (Part::Look, "type", "Look")] {
+            let is_chosen = part == self.part;
+            // Only the one that is open says its name; the others keep out of the way.
+            let tab = page::icon(name, icon, name, is_chosen, colors).when(is_chosen, |tab| tab.w_auto().px(px(10.0)).gap(px(7.0)).text_size(px(13.0)).child(name));
+            words = words.child(tab.on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))));
         }
         let body = match self.part {
             Part::Contents if self.toc().is_empty() => {
@@ -151,6 +160,7 @@ impl Reader {
             Part::Contents => self.contents_list(colors, cx)?.into_any_element(),
             Part::Marks => self.marks_list(colors, cx).into_any_element(),
             Part::Search => self.hits_list(colors, cx).into_any_element(),
+            Part::Look => self.look(colors, cx).into_any_element(),
         };
         self.around_parts(words, body, colors, cx)
     }
@@ -184,7 +194,7 @@ impl Reader {
                             }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.slide(Side::Contents, false, false, cx);
+                        this.slide(false, false, cx);
                         this.jump(place, cx);
                     })),
             );

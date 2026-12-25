@@ -24,7 +24,7 @@ impl Group {
         (Group::Everywhere, "Everywhere"),
         (Group::Selection, "With text selected"),
         (Group::Desk, "On the desk"),
-        (Group::Pages, "On the Notes and Reading pages"),
+        (Group::Pages, "On the other pages"),
     ];
 
     /// Whether one key can not mean something in both.
@@ -62,7 +62,7 @@ commands! {
     NextHit Book "nextHit" "Next place found" ["n"];
     PreviousHit Book "previousHit" "Place found before" ["shift-n"];
     Bookmark Book "bookmark" "Bookmark" ["b"];
-    Look Book "look" "Theme, font and page" ["a"];
+    Look Book "look" "Theme, font and text size" ["a"];
     Scroll Book "scroll" "Scroll or turn pages" ["s"];
     Larger Book "larger" "Larger" ["+", "=", "ctrl-+", "ctrl-="];
     Smaller Book "smaller" "Smaller" ["-", "ctrl--"];
@@ -73,7 +73,8 @@ commands! {
 
     Find Everywhere "find" "Go to a book or chapter, or do something" ["ctrl-k"];
     Shortcuts Everywhere "shortcuts" "These shortcuts" ["?", "f1"];
-    Rail Everywhere "rail" "Rail at the side" ["ctrl-b"];
+    Rail Everywhere "rail" "Keep the sidebar beside the page" ["ctrl-b"];
+    Preferences Everywhere "preferences" "Settings" ["ctrl-,"];
     OpenFile Everywhere "openFile" "Open a file" ["ctrl-o"];
     Fullscreen Everywhere "fullscreen" "Full screen" ["f11", "f"];
     Quit Everywhere "quit" "Quit" ["ctrl-q", "ctrl-w"];

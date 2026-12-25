@@ -32,9 +32,9 @@ impl Controls {
     }
 
     /// A name, what it is now, and a line to pull along.
-    fn slider(&self, id: &'static str, short: &'static str, now: String, at: usize, count: usize, set: fn(&mut Settings, usize)) -> Div {
+    fn slider(&self, id: &'static str, now: String, at: usize, count: usize, set: fn(&mut Settings, usize)) -> Div {
         let colors = self.colors;
-        let last = count.saturating_sub(1).max(1);
+        let (last, is_large) = (count.saturating_sub(1).max(1), self.is_large);
         let edge: Rc<Cell<Bounds<Pixels>>> = Rc::default();
         let go = {
             let reader = self.reader.clone();
@@ -61,7 +61,7 @@ impl Controls {
             let part = at as f32 / last as f32;
             window.paint_quad(bar(1.0, color(colors.line)));
             window.paint_quad(bar(part, color(colors.accent)));
-            if count <= 8 {
+            if is_large && count <= 8 {
                 for step in 0..count {
                     let tone = if step <= at { color(colors.accent) } else { color(colors.muted).opacity(0.55) };
                     let middle = point(left + wide * (step as f32 / last as f32) - px(3.0), middle - px(3.0));
@@ -72,10 +72,9 @@ impl Controls {
             window.paint_quad(fill(knob(KNOB), color(colors.accent)).corner_radii(px(KNOB / 2.0)));
             window.paint_quad(fill(knob(KNOB - 8.0), color(colors.on_accent)).corner_radii(px(KNOB / 2.0 - 4.0)));
         });
-        let is_large = self.is_large;
         let named = div().text_size(px(13.0)).text_color(color(colors.muted));
         let line =
-                div().id(id).press(format!("{id}, {now}"), colors).role(Role::Slider).h(px(30.0)).map(|line| if is_large { line.w_full() } else { line.flex_1() }).cursor(CursorStyle::PointingHand)
+                div().id(id).press(format!("{id}, {now}"), colors).role(Role::Slider).h(px(30.0)).w_full().cursor(CursorStyle::PointingHand)
                     .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
                         HELD.set(Some(id));
                         go(step_at(event.position.x, edge.get()), cx);
@@ -91,11 +90,7 @@ impl Controls {
                         cx.stop_propagation();
                     })
                     .child(drawing.size_full());
-        match is_large {
-            true => div().pt(px(10.0)).child(div().flex().text_size(px(14.0)).child(div().flex_1().child(id)).child(named.child(now))).child(line),
-            // In one row, so that three of them are quick to take in.
-            false => div().h(px(38.0)).flex().items_center().child(div().w(px(76.0)).text_size(px(14.0)).child(short)).child(line).child(named.w(px(44.0)).text_right().child(now)),
-        }
+        div().pt(px(if is_large { 10.0 } else { 16.0 })).child(div().flex().text_size(px(14.0)).child(div().flex_1().child(id)).child(named.child(now))).child(line)
     }
 
     pub fn switch(&self, name: &'static str, on: bool, flip: impl Fn(&mut Settings) + 'static) -> Stateful<Div> {
@@ -144,38 +139,38 @@ impl Controls {
             .child(div().flex().items_center().gap(px(12.0)).when(!self.is_large, |row| row.ml(px(-3.0))).child(self.card(PALETTES[0], "Auto", auto)).child(said("Light by day and dark at night, as your desktop is.")))
     }
 
-    /// The light themes or the dark ones, as small pages. Six in a row.
-    pub fn papers(&self, shows_dark: bool) -> Div {
+    /// The light themes or the dark ones as discs of their paper, six in a row.
+    pub fn papers(&self, asked: Option<bool>) -> Div {
         let (colors, is_auto) = (self.colors, self.settings.theme == "Auto");
-        let kind = |name: &'static str, is_dark: bool| {
+        // Nothing to choose from while the desktop does it.
+        let shown = asked.or((!is_auto).then_some(colors.dark));
+        let kind = |name: &'static str, kind: Option<bool>| {
             let reader = self.reader.clone();
-            page::word(name, name, shows_dark == is_dark, colors).h(px(30.0)).on_click(move |_, _, cx| reader.update(cx, |reader, cx| {
-                reader.shows_dark = Some(is_dark);
+            page::word(name, name, shown == kind, colors).h(px(32.0)).on_click(move |_, _, cx| reader.update(cx, |reader, cx| {
+                reader.shows_dark = kind;
+                if kind.is_none() {
+                    reader.change(cx, |settings| settings.theme = "Auto".into());
+                }
                 cx.notify();
             }))
         };
-        div().child(div().mb(px(10.0)).flex().items_center().gap(px(18.0)).child(kind("Light", false)).child(kind("Dark", true)).child(div().flex_1())
-                .child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(if is_auto { colors.name.to_owned() } else { self.settings.theme.clone() })))
-            .child(PALETTES.into_iter().filter(|theme| theme.dark == shows_dark).fold(div().flex().flex_wrap().gap_y(px(6.0)).mx(px(-4.0)), |row, theme| {
-                let (is_chosen, is_shown) = (self.settings.theme == theme.name, colors.name == theme.name);
-                row.child(
-                    div().w(px(41.0)).flex().justify_center().child(
-                        div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).w(px(37.0)).h(px(48.0)).p(px(2.0)).rounded(px(9.0)).border_2().cursor(CursorStyle::PointingHand)
-                            .border_color(if is_shown { color(colors.accent) } else { gpui::transparent_black() })
-                            .when(!is_shown, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.4))))
-                            .child(
-                                div().size_full().rounded(px(5.0)).bg(color(theme.paper)).border_1().border_color(color(colors.muted).opacity(0.28)).flex().flex_col().items_center().justify_center()
-                                    .child(div().font_family(FAMILIES[0].1).text_size(px(14.0)).line_height(px(18.0)).text_color(color(theme.ink)).child("Aa"))
-                                    .child(div().mt(px(3.0)).w(px(12.0)).h(px(2.0)).rounded(px(1.0)).bg(color(theme.accent))),
-                            )
-                            .on_click(self.set(move |settings| settings.theme = theme.name.into())),
-                    ),
-                )
-            }))
-            .child({
-                let now = colors.name;
-                self.switch("As the desktop, light or dark", is_auto, move |settings| settings.theme = if is_auto { now.into() } else { "Auto".into() }).mt(px(8.0))
-            })
+        let head = div().mb(px(16.0)).flex().items_center().gap(px(24.0)).child(kind("Light", Some(false))).child(kind("Dark", Some(true))).child(kind("Auto", None)).child(div().flex_1())
+            .child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(colors.name));
+        let Some(is_dark) = shown else {
+            return div().child(head).child(div().text_size(px(13.0)).line_height(gpui::relative(1.5)).text_color(color(colors.muted)).child("Light by day and dark at night, as your desktop is."));
+        };
+        div().child(head).child(PALETTES.into_iter().filter(|theme| theme.dark == is_dark).fold(div().flex().flex_wrap().gap_y(px(12.0)).mx(px(-4.0)), |row, theme| {
+            let is_chosen = self.settings.theme == theme.name;
+            row.child(
+                div().w(px(45.0)).flex().justify_center().child(
+                    div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).size(px(40.0)).p(px(3.0)).rounded_full().border_2().cursor(CursorStyle::PointingHand)
+                        .border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() })
+                        .when(!is_chosen, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.35))))
+                        .child(div().size_full().rounded_full().bg(color(theme.paper)).border_1().border_color(color(colors.muted).opacity(0.25)).flex().items_center().justify_center().child(div().size(px(8.0)).rounded_full().bg(color(theme.accent))))
+                        .on_click(self.set(move |settings| settings.theme = theme.name.into())),
+                ),
+            )
+        }))
     }
 
     pub fn accents(&self) -> Div {
@@ -196,22 +191,20 @@ impl Controls {
     }
 
     pub fn glow(&self) -> Div {
-        self.slider("Color from the cover", "Color", GLOWS[self.settings.glow].0.into(), self.settings.glow, GLOWS.len(), |settings, to| settings.glow = to)
+        self.slider("Color from the cover", GLOWS[self.settings.glow].0.into(), self.settings.glow, GLOWS.len(), |settings, to| settings.glow = to)
     }
 
     /// Every font written in itself.
     pub fn fonts(&self) -> Div {
         if !self.is_large {
-            // Four in a row: the letters in the font, the name below in the same hand for all.
+            // One below the other, each written in itself.
             let colors = self.colors;
-            return FAMILIES.into_iter().enumerate().fold(div().flex().flex_wrap().mx(px(-8.0)).gap_y(px(4.0)), |all, (index, (name, family, feel))| {
+            return FAMILIES.into_iter().enumerate().fold(div().mx(px(-12.0)), |all, (index, (name, family, feel))| {
                 let is_chosen = self.settings.family == index;
                 all.child(
-                    div().id(name).press(format!("{name}, {feel}"), colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).w(gpui::relative(0.25)).h(px(62.0)).rounded(px(9.0)).cursor(CursorStyle::PointingHand)
-                        .flex().flex_col().items_center().justify_center().text_color(color(if is_chosen { colors.ink } else { colors.muted }))
-                        .map(|tile| if is_chosen { tile.bg(color(colors.paper)).shadow_sm() } else { tile.hover(|tile| tile.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.4))) })
-                        .child(div().h(px(30.0)).font_family(family).text_size(px(22.0)).line_height(px(30.0)).text_color(color(colors.ink)).child("Aa"))
-                        .child(div().text_size(px(11.0)).line_height(px(15.0)).child(name))
+                    div().id(name).press(format!("{name}, {feel}"), colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).h(px(42.0)).px(px(12.0)).rounded(px(9.0)).cursor(CursorStyle::PointingHand).flex().items_center()
+                        .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.35)))
+                        .child(div().flex_1().font_family(family).text_size(px(18.0)).child(name)).when(is_chosen, |row| row.child(div().size(px(7.0)).rounded_full().bg(color(colors.accent))))
                         .on_click(self.set(move |settings| settings.family = index)),
                 )
             });
@@ -237,9 +230,16 @@ impl Controls {
         let settings = &self.settings;
         let steps = (*SIZES.end() - *SIZES.start()) as usize + 1;
         div().flex().flex_col()
-            .child(self.slider("Text size", "Size", settings.size.to_string(), (settings.size - *SIZES.start()) as usize, steps, |settings, to| settings.size = *SIZES.start() + to as u32))
-            .child(self.slider("Space between lines", "Spacing", format!("{:.0}%", settings.line() * 100.0), settings.spacing, SPACINGS.len(), |settings, to| settings.spacing = to))
-            .child(self.slider("Length of lines", "Width", if self.is_large { format!("{:.0} letters", settings.em() * 2.3) } else { format!("{:.0}", settings.em() * 2.3) }, settings.measure, MEASURES.len(), |settings, to| settings.measure = to))
+            .child(self.slider("Text size", settings.size.to_string(), (settings.size - *SIZES.start()) as usize, steps, |settings, to| settings.size = *SIZES.start() + to as u32))
+            .child(self.slider("Space between lines", format!("{:.0}%", settings.line() * 100.0), settings.spacing, SPACINGS.len(), |settings, to| settings.spacing = to))
+            .child(self.slider("Length of lines", format!("{:.0} letters", settings.em() * 2.3), settings.measure, MEASURES.len(), |settings, to| settings.measure = to))
+    }
+
+    /// The same in two words.
+    pub fn turns(&self) -> Div {
+        [("Pages", false), ("Scroll", true)].into_iter().fold(div().flex().gap(px(24.0)), |row, (name, scrolls)| {
+            row.child(page::word(name, name, self.settings.scroll == scrolls, self.colors).on_click(self.set(move |settings| settings.scroll = scrolls)))
+        })
     }
 
     pub fn turning(&self) -> Div {

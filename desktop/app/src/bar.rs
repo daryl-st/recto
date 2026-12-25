@@ -17,6 +17,8 @@ const CORNER: f32 = 14.0;
 pub const ROUND: f32 = 12.0;
 /// How wide the rail is.
 pub const RAIL: f32 = 292.0;
+/// How wide the look of the text is, at the other side.
+pub const LOOK: f32 = 324.0;
 
 /// These leave it to the app too, but their windows are moved and closed with
 /// keys, and a bar would only take room.
@@ -84,7 +86,7 @@ pub fn keep_look(is_docked: bool) {
 
 /// What is taken from the sheet at its right.
 pub fn right(window: &Window) -> f32 {
-    if looks() { RAIL } else { frame(window) }
+    if looks() { LOOK } else { frame(window) }
 }
 
 /// Above the sheet.

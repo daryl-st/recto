@@ -1131,8 +1131,8 @@ impl Render for Recto {
                     window.request_animation_frame();
                 }
                 (over > 0.0 || is_docked).then(|| {
-                    let away = if is_docked { 0.0 } else { FRAME + (over - 1.0) * (bar::RAIL + 2.0 * FRAME) };
-                    reader.look(has_room, colors, cx).tab_group().tab_index(-1).tab_stop(false).absolute().right(px(away)).top(px(bar::top(window).max(FRAME))).bottom(px(FRAME)).w(px(bar::RAIL))
+                    let away = if is_docked { 0.0 } else { FRAME + (over - 1.0) * (bar::LOOK + 2.0 * FRAME) };
+                    reader.look(has_room, colors, cx).tab_group().tab_index(-1).tab_stop(false).absolute().right(px(away)).top(px(bar::top(window).max(FRAME))).bottom(px(FRAME)).w(px(bar::LOOK))
                         .when(!is_docked, |side| side.occlude().rounded(px(12.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg())
                 })
             })

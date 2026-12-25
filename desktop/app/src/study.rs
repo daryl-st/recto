@@ -1,6 +1,6 @@
-//! Everything marked in any book, and searching through all of them. Each
-//! book stands beside its passages, and what was written about one lies below it
-//! on a slip. No colors: those are on the page.
+//! Everything marked in any book, and searching through all of them. What was
+//! marked lies on a board of paper cards, each in a breath of the color of its
+//! book's cover.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ use crate::scholar::Question;
 use crate::settings::FAMILIES;
 use crate::shelf::plain;
 use crate::press::Button;
-use crate::theme::{Palette, color, palette};
+use crate::theme::{Palette, color, palette, slip};
 use crate::worker::Place;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,8 +66,8 @@ impl Kind {
 enum Row {
     /// Which one, its title, author and how many.
     Book(i64, String, String, usize),
-    /// Which book and which of its marks.
-    Mark(usize, usize),
+    /// Some of the cards: which book and which of its marks.
+    Cards(Vec<(usize, usize)>),
     Hit(i64, Hit),
     /// More in this book than is shown.
     More(i64, usize, Place),
@@ -84,8 +84,6 @@ pub struct Study {
     present: HashSet<i64>,
     books: Vec<ShelfBook>,
     kind: Kind,
-    /// Other passages than the one of today were asked for.
-    others: usize,
     home: Entity<Home>,
     filter: Entity<Field>,
     typing: Entity<Field>,
@@ -121,7 +119,6 @@ impl Study {
             present: HashSet::new(),
             books: Vec::new(),
             kind: Kind::All,
-            others: 0,
             home,
             filter,
             typing,
@@ -193,14 +190,11 @@ impl Study {
         let fits = |book: &MarkedBook, mark: &Annotation| {
             typed.is_empty() || [&mark.quote, &mark.note, &mark.section, &book.title].iter().any(|text| plain(text).contains(&typed))
         };
-        let mut rows = Vec::new();
-        for (index, book) in self.marked.iter().enumerate() {
-            let marks: Vec<usize> = book.annotations.iter().enumerate().filter(|(_, m)| self.kind.has(m) && fits(book, m)).map(|(i, _)| i).collect();
-            if !marks.is_empty() {
-                rows.push(Row::Book(book.id, book.title.clone(), book.author.clone(), marks.len()));
-                rows.extend(marks.into_iter().map(|mark| Row::Mark(index, mark)));
-            }
-        }
+        let found: Vec<(usize, usize)> = self.marked.iter().enumerate()
+            .flat_map(|(index, book)| book.annotations.iter().enumerate().filter(|(_, m)| self.kind.has(m) && fits(book, m)).map(move |(mark, _)| (index, mark)).collect::<Vec<_>>())
+            .collect();
+        // So many at a time that only what is near the window is laid out.
+        let rows = found.chunks(24).map(|cards| Row::Cards(cards.to_vec())).collect();
         self.lay(rows, cx);
     }
 
@@ -272,7 +266,7 @@ impl Study {
 
     // Drawing.
 
-    fn head(&mut self, colors: Palette, content: f32, has_room: bool, cx: &mut Context<Self>) -> gpui::Div {
+    fn head(&mut self, colors: Palette, content: f32, cx: &mut Context<Self>) -> gpui::Div {
         let is_notes = self.subject == Subject::Notes;
         let field = if is_notes { &self.filter } else { &self.typing }.clone();
         field.update(cx, |field, _| field.colors = colors);
@@ -294,11 +288,10 @@ impl Study {
                 (_, is_done, _) => format!("{} in {}{}", count(places, "place"), count(books, "book"), if is_done { "" } else { " so far" }),
             }
         };
-        let has_any = is_notes && self.rows.iter().any(|row| matches!(row, Row::Mark(..)));
+        let has_any = is_notes && self.rows.iter().any(|row| matches!(row, Row::Cards(..)));
         let top = div().flex().items_start()
             .child(div().flex_1().min_w_0().child(page::title(if is_notes { "Notes" } else { "Search" }, content)).child(div().mt(px(4.0)).h(px(20.0)).text_size(px(14.0)).text_color(color(colors.muted)).child(said)))
             .when(has_any, |top| top.child(page::choice("export", "Export", None, false, colors).on_click(cx.listener(|this, _, _, cx| cx.emit(Turn::Export(this.markdown()))))));
-        let is_empty = field.read(cx).text.is_empty();
         let line = div().h(px(if is_notes { 40.0 } else { 52.0 })).px(px(14.0)).flex().items_center().gap(px(10.0)).rounded(px(10.0)).bg(color(colors.paper)).text_size(px(if is_notes { 15.0 } else { 19.0 }))
             .child(sign("search", if is_notes { 17.0 } else { 20.0 }, color(colors.muted), color(colors.muted), "")).child(div().flex_1().min_w_0().child(field));
         if !is_notes {
@@ -313,43 +306,13 @@ impl Study {
                 })));
             }
         }
-        let passage = if has_room && is_empty && self.kind == Kind::All { self.passage(colors, cx) } else { None };
-        div().child(top).children(passage.map(|passage| passage.mt(px(26.0)).mb(px(6.0)))).child(div().mt(px(22.0)).flex().flex_wrap().items_center().gap_x(px(26.0)).gap_y(px(8.0)).child(line.flex_1().min_w(px(220.0)).max_w(px(360.0))).child(kinds))
-    }
-
-    /// Something once marked, to come back to. Another one every day.
-    fn passage(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
-        let found: Vec<(&MarkedBook, &Annotation)> = self.marked.iter().flat_map(|book| book.annotations.iter().map(move |mark| (book, mark)))
-            .filter(|(_, mark)| !mark.is_bookmark() && (30..=320).contains(&mark.quote.chars().count())).collect();
-        if found.len() < 2 {
-            return None;
-        }
-        // Far apart, so that days in a row do not go through one book.
-        let day = crate::dates::number(crate::dates::today()) as usize;
-        let (book, mark) = found[(day * 7919 + self.others) % found.len()];
-        let (id, place, title) = (book.id, (mark.chapter as usize, mark.start), shown_title(&book.title));
-        let quote = mark.quote.replace(['\n', '\u{fffc}'], " ").trim().to_owned();
-        let is_present = self.present.contains(&id);
-        Some(
-            div().id("passage").press(format!("{quote}, from {title}"), colors).max_w(px(820.0)).when(is_present, |row| row.cursor(CursorStyle::PointingHand))
-                .child(div().font_family(FAMILIES[0].1).text_size(px(27.0)).line_height(relative(1.38)).line_clamp(3).child(quote))
-                .child(
-                    div().mt(px(8.0)).flex().items_center().text_size(px(13.0)).text_color(color(colors.muted)).child(div().min_w_0().truncate().child(title))
-                        .child(page::icon("another", "again", "Another one", false, colors).ml(px(6.0)).on_click(cx.listener(|this, _, _, cx| {
-                            this.others += 1;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }))),
-                )
-                .when(is_present, |row| row.on_click(cx.listener(move |_, _, _, cx| cx.emit(Turn::Open { book: id, place, text: String::new() })))),
-        )
+        div().child(top).child(div().mt(px(22.0)).flex().flex_wrap().items_center().gap_x(px(26.0)).gap_y(px(8.0)).child(line.flex_1().min_w(px(220.0)).max_w(px(360.0))).child(kinds))
     }
 
     /// What is shown now, as Markdown.
     fn markdown(&self) -> String {
         let mut books: Vec<MarkedBook> = Vec::new();
-        for row in &self.rows {
-            let Row::Mark(book, mark) = row else { continue };
+        for (book, mark) in self.rows.iter().filter_map(|row| if let Row::Cards(cards) = row { Some(cards) } else { None }).flatten() {
             let book = &self.marked[*book];
             if books.last().is_none_or(|last| last.id != book.id) {
                 books.push(MarkedBook { annotations: Vec::new(), ..book.clone() });
@@ -362,7 +325,11 @@ impl Study {
     }
 
     fn row(&mut self, index: usize, colors: Palette, content: f32, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
-        // The cover stands beside its passages, where there is room.
+        if let Some(Row::Cards(cards)) = self.rows.get(index) {
+            let cards = cards.clone();
+            return page::centered(content, self.board(&cards, colors, content, scale, cx)).pt(px(if index == 0 { 32.0 } else { GAP })).when(index + 1 == self.rows.len(), |row| row.pb(px(56.0))).into_any_element();
+        }
+        // The cover stands beside what was found, where there is room.
         let gutter = if content >= 640.0 { 156.0 } else { 0.0 };
         let follows = index > 0 && matches!(self.rows.get(index - 1), Some(Row::Book(..)));
         let book = if let Some(Row::Book(id, title, author, count)) = self.rows.get(index) { Some((*id, shown_title(title), author.clone(), *count)) } else { None };
@@ -377,10 +344,6 @@ impl Study {
             return page::centered(content, inside).into_any_element();
         }
         let inside = match self.rows.get(index) {
-            Some(Row::Mark(book, mark)) => {
-                let book = &self.marked[*book];
-                self.mark(book, &book.annotations[*mark], colors, cx).into_any_element()
-            }
             Some(Row::Hit(book, hit)) => {
                 let (book, place) = (*book, (hit.chapter as usize, hit.start));
                 line(index, colors).max_w(px(MEASURE + 28.0)).press(format!("{}{}{}", hit.before, hit.found, hit.after), colors).child(snippet(hit, colors)).on_click(cx.listener(move |this, _, _, cx| {
@@ -399,13 +362,36 @@ impl Study {
             .child(div().max_w(px(MEASURE)).when(!follows, |row| row.border_t_1().border_color(color(colors.line).opacity(0.7))).child(inside))).into_any_element()
     }
 
-    fn mark(&self, book: &MarkedBook, mark: &Annotation, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    /// Cards in as many columns as there is room for. Each goes where the
+    /// column is shortest, so that the board stays even.
+    fn board(&mut self, cards: &[(usize, usize)], colors: Palette, content: f32, scale: f32, cx: &mut Context<Self>) -> gpui::Div {
+        let count = (((content + GAP) / (300.0 + GAP)) as usize).clamp(1, 3);
+        let wide = (content - GAP * (count as f32 - 1.0)) / count as f32 - 2.0 * PAD;
+        let mut columns: Vec<(f32, gpui::Div)> = (0..count).map(|_| (0.0, div().flex_1().min_w_0().flex().flex_col().gap(px(GAP)))).collect();
+        for &(book, mark) in cards {
+            let id = self.marked[book].id;
+            let paper = slip(self.home.update(cx, |home, _| home.light(id, colors, scale)), colors);
+            let (book, mark) = (&self.marked[book], &self.marked[book].annotations[mark]);
+            let lines = |text: &str, size: f32| (text.chars().count() as f32 * size * 0.48 / wide).ceil();
+            let size = letters(&mark.quote);
+            let tall = lines(&mark.quote, size) * size * 1.5 + lines(&mark.note, 14.0) * 22.0 + 120.0;
+            let card = self.card(book, mark, paper, colors, cx);
+            let shortest = (0..count).min_by(|a, b| columns[*a].0.total_cmp(&columns[*b].0)).unwrap_or(0);
+            let (height, column) = columns.swap_remove(shortest);
+            columns.push((height + tall + GAP, column.child(card)));
+            let last = columns.len() - 1;
+            columns.swap(shortest, last);
+        }
+        div().flex().items_start().gap(px(GAP)).children(columns.into_iter().map(|(_, column)| column))
+    }
+
+    fn card(&self, book: &MarkedBook, mark: &Annotation, paper: u32, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let id = mark.id;
         let is_bookmark = mark.is_bookmark();
         let quote = mark.quote.replace('\u{fffc}', "").trim().to_owned();
         let word = |name: &'static str, text: &'static str| {
             div().id((name, id as u64)).press(text, colors).px(px(8.0)).h(px(26.0)).flex().items_center().rounded(px(6.0)).text_size(px(12.0)).text_color(color(colors.muted))
-                .cursor(CursorStyle::PointingHand).hover(|word| word.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.7))).child(text)
+                .cursor(CursorStyle::PointingHand).hover(|word| word.text_color(color(colors.ink)).bg(color(colors.ink).opacity(0.07))).child(text)
         };
         let when = crate::dates::of(mark.created_at);
         let when = when.strftime(if when.year() == crate::dates::today().year() { "%-d %B" } else { "%-d %B %Y" }).to_string();
@@ -417,40 +403,52 @@ impl Study {
         let open = (book.id, (mark.chapter as usize, mark.start));
         let is_sure = self.sure == Some(id);
         let shows: SharedString = format!("mark {id}").into();
-        line(id as usize, colors).pt(px(16.0)).pb(px(10.0)).my(px(4.0)).group(shows.clone()).max_w(px(MEASURE + 28.0))
-            .when(!is_present, |row| row.cursor(CursorStyle::Arrow))
+        div().id(("card", id as u64)).group(shows.clone()).relative().p(px(PAD)).rounded(px(14.0)).bg(color(paper))
             .child(match is_bookmark {
-                true => div().flex().items_center().gap(px(10.0)).child(sign("note", 15.0, color(colors.muted), color(colors.muted), ""))
+                true => div().flex().items_center().gap(px(10.0)).child(sign("note", 16.0, color(colors.muted), color(colors.muted), ""))
                     .child(div().min_w_0().truncate().font_family(FAMILIES[0].1).text_size(px(16.0)).child(quote.replace('\n', " "))),
-                false => div().font_family(FAMILIES[0].1).text_size(px(19.0)).line_height(relative(1.55)).child(quote),
+                false => div().font_family(FAMILIES[0].1).text_size(px(letters(&quote))).line_height(relative(1.5)).line_clamp(16).child(quote),
             })
-            .when(!mark.note.is_empty(), |row| row.child(div().mt(px(12.0)).mb(px(6.0)).flex().child(div().min_w_0().px(px(16.0)).py(px(11.0)).rounded(px(10.0)).bg(color(colors.surface)).text_size(px(14.0)).line_height(relative(1.55)).child(mark.note.clone()))))
+            .when(!mark.note.is_empty(), |card| card.child(div().mt(px(16.0)).pt(px(14.0)).border_t_1().border_color(color(colors.ink).opacity(0.1)).text_size(px(14.0)).line_height(relative(1.55)).child(mark.note.clone())))
+            .child(div().mt(px(20.0)).text_size(px(13.0)).truncate().child(shown_title(&book.title)))
+            .child(div().mt(px(1.0)).h(px(18.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(place))
+            // Quiet until one comes near.
             .child(
-                div().mt(px(4.0)).h(px(26.0)).flex().items_center()
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(color(colors.muted)).child(place))
-                    // Quiet until one comes near.
-                    .child(div().flex().when(!is_sure, |acts| acts.opacity(0.0).group_hover(shows, |acts| acts.opacity(1.0)))
-                        .child(word("copy", if self.copied == Some(id) { "Copied" } else { "Copy" }).on_click(cx.listener(move |this, _, _, cx| {
+                div().absolute().right(px(PAD - 8.0)).bottom(px(PAD - 6.0)).pl(px(10.0)).flex().bg(color(paper)).when(!is_sure, |acts| acts.opacity(0.0).group_hover(shows, |acts| acts.opacity(1.0)))
+                    .child(word("copy", if self.copied == Some(id) { "Copied" } else { "Copy" }).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        this.copied = Some(id);
+                        cx.notify();
+                    })))
+                    .child(word("remove", if is_sure { "Remove?" } else { "Remove" }).when(is_sure, |word| word.text_color(color(colors.accent)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
-                            this.copied = Some(id);
+                            if this.sure == Some(id) {
+                                this.sure = None;
+                                _ = this.errands.send(Errand::Unmark(id));
+                            } else {
+                                this.sure = Some(id);
+                            }
                             cx.notify();
-                        })))
-                        .child(word("remove", if is_sure { "Remove?" } else { "Remove" }).when(is_sure, |word| word.text_color(color(colors.accent)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                if this.sure == Some(id) {
-                                    this.sure = None;
-                                    _ = this.errands.send(Errand::Unmark(id));
-                                } else {
-                                    this.sure = Some(id);
-                                }
-                                cx.notify();
-                            })))),
+                        }))),
             )
-            .when(is_present, |row| {
-                row.press(name, colors).on_click(cx.listener(move |_, _, _, cx| cx.emit(Turn::Open { book: open.0, place: open.1, text: String::new() })))
+            .when(is_present, |card| {
+                card.press(name, colors).cursor(CursorStyle::PointingHand).hover(|card| card.shadow_md()).on_click(cx.listener(move |_, _, _, cx| cx.emit(Turn::Open { book: open.0, place: open.1, text: String::new() })))
             })
+    }
+}
+
+/// Between the cards, and around what is on one.
+const GAP: f32 = 20.0;
+const PAD: f32 = 24.0;
+
+/// A few words are written large, a long passage as in a book.
+fn letters(quote: &str) -> f32 {
+    match quote.chars().count() {
+        0..=70 => 23.0,
+        71..=180 => 19.0,
+        _ => 17.0,
     }
 }
 
@@ -473,7 +471,6 @@ impl Render for Study {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let frame = frame(window);
         let (content, scale) = (page::content(window), window.scale_factor());
-        let has_room = f32::from(window.viewport_size().height) >= 680.0 && content >= 560.0;
         let nothing = (self.subject == Subject::Notes && self.rows.is_empty()).then_some(match self.marked.is_empty() {
             true => "What you highlight, note and bookmark in your books comes together here.",
             false => "Nothing like that among your notes.",
@@ -482,7 +479,7 @@ impl Render for Study {
         div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("study-page").role(Role::Group).aria_label("Notes and search").on_key_down(cx.listener(Self::key)).child(
             div().id("study").size_full().overflow_hidden().flex().flex_col()
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Turn::Leave)))
-                .child(page::centered(content, self.head(colors, content, has_room, cx)).flex_none().pt(px(48.0)).pb(px(22.0)))
+                .child(page::centered(content, self.head(colors, content, cx)).flex_none().pt(px(48.0)).pb(px(22.0)))
                 .child(
                     page::sheet(colors, window).flex_1().min_h_0().overflow_hidden().flex().flex_col()
                         .children(nothing.map(|text| {

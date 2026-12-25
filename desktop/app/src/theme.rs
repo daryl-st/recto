@@ -160,6 +160,11 @@ pub fn ribbon(light: Light, dark: bool) -> u32 {
     tint(if dark { 0xA89F94 } else { 0x7A7067 }, light, 0.75)
 }
 
+/// Paper with a little of a cover's color in it.
+pub fn slip(light: Option<Light>, colors: Palette) -> u32 {
+    light.map_or(colors.surface, |light| tint(colors.surface, light, if colors.dark { 0.24 } else { 0.09 }))
+}
+
 /// The color a cover is remembered by, from its pixels as blue, green, red
 /// and alpha. Nothing if it is gray.
 pub fn light_of(pixels: &[u8]) -> Option<Light> {

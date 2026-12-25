@@ -1468,17 +1468,16 @@ impl Reader {
     pub fn look(&self, has_room: bool, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let controls = Controls { reader: cx.entity(), settings: self.settings.clone(), colors, is_large: false };
         let is_docked = looks();
-        let crown = div().flex_none().h(px(34.0)).mx(px(10.0)).mt(px(8.0)).flex().items_center()
-            .child(div().flex_1().pl(px(14.0)).font_family(FAMILIES[0].1).text_size(px(19.0)).child("Look"))
+        let crown = div().flex_none().h(px(34.0)).mx(px(10.0)).mt(px(12.0)).flex().items_center()
+            .child(div().flex_1().pl(px(18.0)).font_family(FAMILIES[0].1).text_size(px(20.0)).child("Look"))
             .when(has_room, |crown| crown.child(page::icon("dock look", "sidebar-right", if is_docked { "Let this hide" } else { "Keep this here" }, false, colors).on_click(cx.listener(|this, _, _, cx| this.dock_look(cx)))))
             .child(page::icon("close look", "close", "Close", false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))));
-        let shows_dark = self.shows_dark.unwrap_or(colors.dark);
-        let inside = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(24.0)).pt(px(12.0)).pb(px(12.0)).child(controls.papers(shows_dark));
+        let inside = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(28.0)).pt(px(20.0)).pb(px(28.0)).child(controls.papers(self.shows_dark));
         let inside = if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
             let step = |id: &'static str, sign: &'static str| div().id(id).press(id, colors).size(px(32.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(17.0)).text_color(color(colors.muted))
                 .cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.line).opacity(0.5)).text_color(color(colors.ink))).child(sign);
-            inside.child(heading("Page", colors).mt(px(18.0))).when(!fixed.is_long, |look| look.child(controls.turning()))
+            inside.child(heading("Page", colors).mt(px(34.0))).when(!fixed.is_long, |look| look.child(controls.turns()))
                 .child(div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child("Size")).child(step("Smaller", "−").on_click(resize(1.0 / 1.2)))
                     .child(div().w(px(48.0)).text_center().text_size(px(13.0)).child(format!("{:.0}%", self.zoom() * 100.0))).child(step("Larger", "+").on_click(resize(1.2))))
                 .when(!fixed.kind.is_comic, |look| look.child(controls.print()))
@@ -1488,11 +1487,11 @@ impl Reader {
                         .child(controls.switch("Read from right to left", is, move |s| _ = s.right_to_left.insert(book, !is)))
                 })
         } else {
-            inside.child(heading("Text", colors).mt(px(18.0)).mb(px(2.0))).child(controls.sizes())
-                .child(heading("Font", colors).mt(px(18.0))).child(controls.fonts())
-                .child(heading("Page", colors).mt(px(18.0))).child(controls.turning())
+            inside.child(heading("Text", colors).mt(px(38.0)).mb(px(-4.0))).child(controls.sizes())
+                .child(heading("Font", colors).mt(px(34.0))).child(controls.fonts())
+                .child(heading("Page", colors).mt(px(34.0))).child(controls.turns())
         };
-        let foot = div().flex_none().px(px(12.0)).pb(px(8.0)).flex()
+        let foot = div().flex_none().px(px(16.0)).py(px(10.0)).flex()
             .child(page::choice("all settings", "All settings", Some("gear"), false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowSettings))));
         div().id("look side").flex().flex_col().on_key_down(cx.listener(Self::key)).child(crown).child(inside).child(foot)
     }

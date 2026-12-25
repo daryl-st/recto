@@ -1,6 +1,6 @@
 //! `Ctrl+K`: any book, chapter or command, by typing a little of its name.
 
-use gpui::{Context, CursorStyle, Entity, EventEmitter, KeyDownEvent, MouseButton, Render, Window, div, prelude::*, px, relative};
+use gpui::{Role, Context, CursorStyle, Entity, EventEmitter, KeyDownEvent, MouseButton, Render, Window, div, prelude::*, px, relative};
 use recto_core::{ShelfBook, TocEntry};
 
 use crate::field::{Field, Typed};
@@ -132,7 +132,7 @@ impl Render for Finder {
             let entry = &self.entries[index];
             let action = entry.action.clone();
             rows = rows.child(
-                div().id(("found", row)).h(px(42.0)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                div().id(("found", row)).role(Role::Button).aria_label(format!("{}, {}", entry.name, entry.note)).aria_selected(row == self.at).h(px(42.0)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .when(row == self.at, |row| row.bg(color(colors.line).opacity(0.7)))
                     .hover(|row| row.bg(color(colors.line).opacity(0.45)))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).when(matches!(entry.action, Action::Book(..)), |name| name.font_family(FAMILIES[0].1)).child(entry.name.clone()))

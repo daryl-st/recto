@@ -13,6 +13,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use gpui::{
+    Role, 
     App, Context, CursorStyle, Entity, FocusHandle, ListAlignment, ListState, KeyDownEvent, MouseButton, MouseMoveEvent,
     Render, ScrollDelta, ScrollEvent, ScrollHandle, Stateful, TouchPhase, Window, canvas, div, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative,
@@ -31,6 +32,7 @@ use crate::scholar::{Anchors, Question, Reply};
 use crate::settings::{FAMILIES, Settings};
 use crate::strip;
 use crate::tiles::Drawing;
+use crate::press::{Button, scroller};
 use crate::theme::{PALETTES, Palette, color, palette};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
@@ -54,7 +56,8 @@ const ROLL: Duration = Duration::from_millis(650);
 /// A panel over the sheet, as far in as `part` of the way.
 pub fn panel(inside: Stateful<gpui::Div>, is_left: bool, part: f32, top: f32, colors: Palette) -> Stateful<gpui::Div> {
     let away = px(FRAME - (PANEL + 2.0 * FRAME) * (1.0 - part));
-    inside.absolute().top(px(top.max(FRAME))).bottom(px(FRAME)).w(px(PANEL)).max_w(relative(0.92)).rounded(px(12.0)).occlude()
+    // Tab comes here before what lies behind.
+    inside.tab_group().tab_index(-1).tab_stop(false).absolute().top(px(top.max(FRAME))).bottom(px(FRAME)).w(px(PANEL)).max_w(relative(0.92)).rounded(px(12.0)).occlude()
         .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
         .map(|panel| if is_left { panel.left(away) } else { panel.right(away) })
 }
@@ -208,6 +211,8 @@ pub struct Reader {
     contents: Panel,
     look: Panel,
     toc_scroll: ScrollHandle,
+    marks_scroll: ScrollHandle,
+    look_scroll: ScrollHandle,
     note: Option<Note>,
     clicked: (f32, f32),
     over_link: bool,
@@ -292,6 +297,8 @@ impl Reader {
             contents: panel(),
             look: panel(),
             toc_scroll: ScrollHandle::new(),
+            marks_scroll: ScrollHandle::new(),
+            look_scroll: ScrollHandle::new(),
             note: None,
             clicked: (0.0, 0.0),
             over_link: false,
@@ -419,6 +426,20 @@ impl Reader {
     /// Letters go into a field now.
     pub fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
         [&self.typing, &self.writing].iter().any(|field| field.read(cx).focus.is_focused(window))
+    }
+
+    pub fn is_writing(&self) -> bool {
+        self.card == Some(Card::Writing)
+    }
+
+    /// The text on the page, for a screen reader. A new page is a new element,
+    /// so that it is read out.
+    fn spoken(&self, window: &Window) -> Option<Stateful<gpui::Div>> {
+        let shown = self.shown.as_ref().filter(|_| window.is_a11y_active())?;
+        let pieces = self.pieces(shown, false);
+        let start = pieces.first().map(|piece| (piece.laid.chapter as u64) << 32 | u64::from(piece.page().start))?;
+        let text: Vec<String> = pieces.iter().map(|piece| words::slice(&piece.laid.text, piece.page().start..piece.page().end)).collect();
+        Some(div().id(("page", start)).role(Role::Paragraph).aria_label(text.join("\n")).aria_active_descendant().absolute().size_full())
     }
 
     pub fn toc(&self) -> &[TocEntry] {
@@ -1295,12 +1316,12 @@ impl Reader {
     fn contents_list(&self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let book = self.book.as_ref()?;
         let current = self.entry();
-        let mut list = div().id("toc").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.toc_scroll).px(px(12.0)).pb(px(12.0));
+        let mut list = scroller("toc", &self.toc_scroll).flex_1().min_h_0().px(px(12.0)).pb(px(12.0));
         for (index, entry) in book.toc.iter().enumerate() {
             let is_current = index == current;
             let (chapter, anchor) = (entry.chapter, entry.anchor.clone());
             list = list.child(
-                div().id(("entry", index)).flex().items_center().min_h(px(36.0)).py(px(7.0)).pr(px(10.0))
+                div().id(("entry", index)).press(entry.title.clone(), colors).aria_selected(is_current).flex().items_center().min_h(px(36.0)).py(px(7.0)).pr(px(10.0))
                     .pl(px(12.0 + 14.0 * entry.depth.min(4) as f32)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .text_size(px(14.0)).line_height(relative(1.35))
                     .text_color(color(if is_current { colors.accent } else { colors.ink }))
@@ -1322,7 +1343,7 @@ impl Reader {
         let head = div().px(px(24.0)).pt(px(26.0)).pb(px(12.0))
             .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).line_height(relative(1.25)).child(book.title.clone()))
             .child(div().mt(px(6.0)).text_size(px(13.0)).text_color(color(colors.muted)).child(book.author.clone()));
-        let open = div().id("open").mx(px(12.0)).mb(px(12.0)).px(px(12.0)).h(px(40.0)).flex().items_center().justify_between()
+        let open = div().id("open").press("All books", colors).mx(px(12.0)).mb(px(12.0)).px(px(12.0)).h(px(40.0)).flex().items_center().justify_between()
             .rounded(px(8.0)).cursor(CursorStyle::PointingHand).text_size(px(14.0)).text_color(color(colors.muted))
             .hover(|row| row.bg(color(colors.line).opacity(0.55)))
             .child("All books")
@@ -1349,7 +1370,7 @@ impl Reader {
         for theme in std::iter::once(Palette { name: "Auto", ..auto }).chain(PALETTES) {
             let is_chosen = settings.theme == theme.name;
             themes = themes.child(
-                div().id(theme.name).w(px(62.0)).h(px(48.0)).rounded(px(8.0)).border_1().cursor(CursorStyle::PointingHand)
+                div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).w(px(62.0)).h(px(48.0)).rounded(px(8.0)).border_1().cursor(CursorStyle::PointingHand)
                     .border_color(color(if is_chosen { colors.accent } else { colors.line }))
                     .when(is_chosen, |swatch| swatch.border_2())
                     .bg(color(theme.paper)).text_color(color(theme.ink)).text_size(px(12.0))
@@ -1361,14 +1382,14 @@ impl Reader {
         for (index, (name, family)) in FAMILIES.into_iter().enumerate() {
             let is_chosen = settings.family == index;
             fonts = fonts.child(
-                div().id(name).flex_1().h(px(44.0)).rounded(px(8.0)).border_1().cursor(CursorStyle::PointingHand)
+                div().id(name).press(name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).flex_1().h(px(44.0)).rounded(px(8.0)).border_1().cursor(CursorStyle::PointingHand)
                     .border_color(color(if is_chosen { colors.accent } else { colors.line }))
                     .flex().items_center().justify_center().font_family(family).text_size(px(15.0)).child(name)
                     .on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| s.family = index))),
             );
         }
         let button = |id: (&'static str, usize), sign: &'static str| {
-            div().id(id).size(px(40.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(18.0))
+            div().id(id).press(format!("{}, {}", id.0, if id.1 == 0 { "less" } else { "more" }), colors).size(px(40.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(18.0))
                 .cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.line).opacity(0.55))).child(sign)
         };
         let row = |label: &'static str| div().h(px(44.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child(label));
@@ -1379,7 +1400,7 @@ impl Reader {
                 .child(button((label, 1), "+").on_click(cx.listener(move |this, _, _, cx| this.change(cx, |s| step(s, 1)))))
         };
         let switch = |label: &'static str, on: bool, flip: fn(&mut Settings)| {
-            row(label).id(label).cursor(CursorStyle::PointingHand)
+            row(label).id(label).press(label, colors).role(Role::Switch).aria_toggled(on.into()).cursor(CursorStyle::PointingHand)
                 .child(
                     div().w(px(38.0)).h(px(22.0)).rounded_full().p(px(3.0)).flex()
                         .bg(color(if on { colors.accent } else { colors.line })).when(on, |s| s.justify_end())
@@ -1387,9 +1408,9 @@ impl Reader {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.change(cx, flip)))
         };
-        let panel = div().id("look").overflow_y_scroll().px(px(22.0)).pb(px(20.0)).child(heading("Theme")).child(themes);
+        let panel = scroller("look", &self.look_scroll).px(px(22.0)).pb(px(20.0)).child(heading("Theme")).child(themes);
         let hint = settings.keys.get(Command::Shortcuts).first().map(|key| shown(key));
-        let shortcuts = row("Keyboard shortcuts").id("shortcuts").mt(px(14.0)).border_t_1().border_color(color(colors.line)).cursor(CursorStyle::PointingHand)
+        let shortcuts = row("Keyboard shortcuts").id("shortcuts").press("Keyboard shortcuts", colors).mt(px(14.0)).border_t_1().border_color(color(colors.line)).cursor(CursorStyle::PointingHand)
             .children(hint.map(|key| div().text_color(color(colors.muted)).child(key))).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowKeys)));
         if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
@@ -1457,7 +1478,7 @@ impl Reader {
                 ),
             )
             .child(
-                div().id("note-go").px(px(24.0)).h(px(40.0)).flex().items_center().text_size(px(13.0))
+                div().id("note-go").press("Go to the note", colors).px(px(24.0)).h(px(40.0)).flex().items_center().text_size(px(13.0))
                     .text_color(color(colors.accent)).cursor(CursorStyle::PointingHand).child("Go to the note")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.note = None;
@@ -1527,6 +1548,7 @@ impl Render for Reader {
 
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .p(px(frame)).pt(px(top)).track_focus(&self.focus)
+            .id("reader").role(Role::Document).aria_label(self.book.as_ref().map(|book| book.title.clone()).unwrap_or_default())
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))
             .child(
@@ -1546,6 +1568,7 @@ impl Render for Reader {
                         let fade = linear_gradient(0.0, linear_color_stop(paper, 0.0), linear_color_stop(paper.opacity(0.0), 1.0));
                         sheet.child(div().absolute().bottom(px(FOOT)).left_0().right_0().h(px(28.0)).bg(fade))
                     })
+                    .children(self.spoken(window))
                     .children(margin)
                     .children(self.ribbon(colors))
                     .children(self.footer(colors))

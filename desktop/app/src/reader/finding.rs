@@ -7,6 +7,7 @@ use super::marking::marker;
 use super::{Reader, Side};
 use crate::scholar::{LIMIT, Question};
 use crate::settings::FAMILIES;
+use crate::press::{Button, scroller};
 use crate::theme::{Palette, color};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -141,7 +142,7 @@ impl Reader {
         for (part, name) in [(Part::Contents, "Contents"), (Part::Marks, "Notes"), (Part::Search, "Search")] {
             let is_chosen = part == self.part;
             words = words.child(
-                div().id(name).h(px(34.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
+                div().id(name).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).h(px(34.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
                     .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
                     .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))),
@@ -159,7 +160,7 @@ impl Reader {
     }
 
     fn marks_list(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let mut all = div().id("marks").flex_1().min_h_0().overflow_y_scroll().px(px(12.0)).pb(px(12.0));
+        let mut all = scroller("marks", &self.marks_scroll).flex_1().min_h_0().px(px(12.0)).pb(px(12.0));
         if self.marks.is_empty() {
             return all.child(div().px(px(12.0)).pt(px(6.0)).text_size(px(14.0)).line_height(relative(1.5)).text_color(color(colors.muted))
                 .child("Select text to highlight it or write a note. B puts a bookmark on the page."));
@@ -174,8 +175,9 @@ impl Reader {
             let is_bookmark = mark.is_bookmark();
             let quote = mark.quote.replace(['\n', '\u{fffc}'], " ").trim().to_owned();
             let tone = color(if is_bookmark { colors.accent } else { marker(mark) });
+            let name = [if is_bookmark { "Bookmark" } else { "" }, quote.as_str(), mark.note.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
             all = all.child(
-                div().id(("mark", mark.id as u64)).px(px(12.0)).py(px(8.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                div().id(("mark", mark.id as u64)).press(name, colors).px(px(12.0)).py(px(8.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .hover(|row| row.bg(color(colors.line).opacity(0.55)))
                     .child(
                         div().pl(px(11.0)).border_l_2().border_color(tone)
@@ -216,7 +218,7 @@ impl Reader {
                     row.child(div().px(px(12.0)).pt(px(12.0)).pb(px(4.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(section))
                 })
                 .child(
-                    div().id(("hit", index)).px(px(12.0)).py(px(7.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                    div().id(("hit", index)).press(format!("{}{}{}", hit.before, hit.found, hit.after), colors).px(px(12.0)).py(px(7.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                         .when(is_current, |row| row.bg(color(colors.line).opacity(0.7)))
                         .hover(|row| row.bg(color(colors.line).opacity(0.55)))
                         .child(snippet(hit, colors))

@@ -6,6 +6,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use gpui::{
+    Role, ScrollHandle, 
     AnyElement, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, ListAlignment, ListOffset, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Render, RenderImage, SharedString, Stateful, Window, canvas, div,
     img, linear_color_stop, linear_gradient, list, prelude::*, px, relative,
@@ -24,6 +25,7 @@ use crate::reader::{EDGE, PANEL, Panel, Reader, panel};
 use crate::settings::FAMILIES;
 use crate::shelf::{Show, Sort, arrange};
 use crate::study::Subject;
+use crate::press::{Button, scroller};
 use crate::theme::{Palette, color, palette};
 use crate::worker::Place;
 
@@ -100,6 +102,8 @@ pub struct Home {
     /// How long the book in the details was read.
     stats: Option<(i64, BookStats)>,
     first_frame: bool,
+    shelves_scroll: ScrollHandle,
+    details_scroll: ScrollHandle,
 }
 
 impl EventEmitter<Wish> for Home {}
@@ -144,6 +148,8 @@ impl Home {
             synced: Synced::default(),
             stats: None,
             first_frame: true,
+            shelves_scroll: ScrollHandle::new(),
+            details_scroll: ScrollHandle::new(),
         }
     }
 
@@ -436,7 +442,8 @@ impl Home {
         let state = if book.finished { "Finished".to_owned() } else { format!("{:.0}% read", book.progress * 100.0) };
         let cover = self.cover(index, cover_width, colors, window.scale_factor());
         let id = book.id;
-        div().id("current").flex().gap(px(space)).pb(px(64.0)).cursor(CursorStyle::PointingHand)
+        let name = [if book.finished { "Read again" } else { "Go on reading" }, &shown_title(&book.title), &book.author, &state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
+        div().id("current").press(name, colors).flex().gap(px(space)).pb(px(64.0)).cursor(CursorStyle::PointingHand)
             .child(cover)
             .child(
                 div().flex_1().min_w_0().flex().flex_col()
@@ -467,7 +474,7 @@ impl Home {
     /// What to show, in what order, and the way to the folders.
     fn bar(&self, colors: Palette, cx: &mut Context<Self>) -> AnyElement {
         let word = |id: SharedString, text: SharedString, is_chosen: bool| {
-            div().id(id).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
+            div().id(id).press(text.clone(), colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
                 .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
                 .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(text))
         };
@@ -515,12 +522,18 @@ impl Home {
         let book = &self.library.books[index];
         let id = book.id;
         let is_selected = self.selected == Some(id);
+        let state = match (book.finished, book.opened_at > 0) {
+            (true, _) => "finished".to_owned(),
+            (_, true) => format!("{:.0}% read", book.progress * 100.0),
+            _ => "not started".to_owned(),
+        };
+        let name = [shown_title(&book.title), book.author.clone(), state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
         let part = if book.finished { 1.0 } else { book.progress.clamp(0.02, 1.0) };
         let cover = cover.when(book.finished || book.opened_at > 0, |cover| {
             cover.child(div().absolute().bottom_0().left_0().right_0().h(px(4.0)).bg(gpui::black().opacity(0.35))
                 .child(div().h_full().w(relative(part)).bg(color(colors.accent))))
         });
-        div().id(("book", id as u64)).w(px(width)).flex_none().cursor(CursorStyle::PointingHand)
+        div().id(("book", id as u64)).press(name, colors).when(is_selected, |book| book.aria_active_descendant()).w(px(width)).flex_none().cursor(CursorStyle::PointingHand)
             .child(
                 div().rounded(px(6.0)).border_2().m(px(-4.0)).p(px(2.0))
                     .border_color(if is_selected { color(colors.accent) } else { gpui::transparent_black() })
@@ -539,17 +552,18 @@ impl Home {
 
     /// Folders and collections.
     fn shelves_panel(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let mut inside = div().id("shelves").overflow_y_scroll().px(px(12.0)).pt(px(26.0)).pb(px(16.0)).child(heading("Folders", colors));
+        let mut inside = scroller("shelves", &self.shelves_scroll).px(px(12.0)).pt(px(26.0)).pb(px(16.0)).child(heading("Folders", colors));
         let keys = self.reader.read(cx).settings.keys.clone();
         let hint = |command: Command| div().text_size(px(12.0)).text_color(color(colors.muted)).children(keys.get(command).first().map(|key| shown(key)));
         let removal = |what: Remove, name: String, note: String, cx: &mut Context<Self>| {
             let is_sure = self.sure == Some(what);
             let key = match what { Remove::Folder(id) => format!("folder {id}"), Remove::Collection(id) => format!("collection {id}"), Remove::Sync => "sync".into() };
+            let label = if is_sure { format!("Remove {name}, press again to do it") } else { format!("Remove {name}") };
             line(SharedString::from(key.clone()), colors).cursor(CursorStyle::Arrow)
                 .child(div().flex_1().min_w_0().truncate().child(name))
                 .child(div().flex_none().text_size(px(12.0)).text_color(color(colors.muted)).child(note))
                 .child(
-                    div().id(SharedString::from(key + " remove")).flex_none().px(px(6.0)).text_size(px(12.0)).cursor(CursorStyle::PointingHand)
+                    div().id(SharedString::from(key + " remove")).press(label, colors).flex_none().px(px(6.0)).text_size(px(12.0)).cursor(CursorStyle::PointingHand)
                         .text_color(color(if is_sure { colors.accent } else { colors.muted })).child(if is_sure { "Remove?" } else { "×" })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.sure == Some(what) {
@@ -567,11 +581,11 @@ impl Home {
             inside = inside.child(removal(Remove::Folder(folder.id), folder.name.clone(), note, cx));
         }
         inside = inside
-            .child(line("add folder", colors).text_color(color(colors.accent)).child("Add a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFolder))))
+            .child(line("add folder", colors).press("Add a folder", colors).text_color(color(colors.accent)).child("Add a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFolder))))
             .when(!self.library.folders.is_empty(), |inside| {
-                inside.child(line("look", colors).child("Look for new books").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Scan))))
+                inside.child(line("look", colors).press("Look for new books", colors).child("Look for new books").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Scan))))
             })
-            .child(line("open file", colors).child(div().flex_1().child("Open a file")).child(hint(Command::OpenFile))
+            .child(line("open file", colors).press("Open a file", colors).child(div().flex_1().child("Open a file")).child(hint(Command::OpenFile))
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::PickFile))));
         if !self.library.collections.is_empty() {
             inside = inside.child(div().h(px(18.0))).child(heading("Collections", colors));
@@ -586,17 +600,17 @@ impl Home {
                 let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let state = self.synced.problem.clone().unwrap_or_else(|| synced_when(self.synced.at));
                 inside.child(removal(Remove::Sync, name, String::new(), cx)).child(said(state))
-                    .child(line("sync now", colors).child("Sync now").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Sync))))
+                    .child(line("sync now", colors).press("Sync now", colors).child("Sync now").on_click(cx.listener(|this, _, _, _| this.ask(Errand::Sync))))
             }
             None => inside
-                .child(line("sync folder", colors).text_color(color(colors.accent)).child("Sync through a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::SyncFolder))))
+                .child(line("sync folder", colors).press("Sync through a folder", colors).text_color(color(colors.accent)).child("Sync through a folder").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::SyncFolder))))
                 .child(said("Places and notes go to your phone and back through a folder that Syncthing or a similar app keeps the same on both.".into())),
         };
         inside.child(div().h(px(18.0))).child(heading("Backup", colors))
-            .child(line("backup", colors).child("Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
-            .child(line("restore", colors).child("Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))))
+            .child(line("backup", colors).press("Back up everything", colors).child("Back up everything").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Backup))))
+            .child(line("restore", colors).press("Restore a backup", colors).child("Restore a backup").on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Restore))))
             .child(div().h(px(18.0)))
-            .child(line("shortcuts", colors).child(div().flex_1().child("Keyboard shortcuts")).child(hint(Command::Shortcuts)).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Shortcuts))))
+            .child(line("shortcuts", colors).press("Keyboard shortcuts", colors).child(div().flex_1().child("Keyboard shortcuts")).child(hint(Command::Shortcuts)).on_click(cx.listener(|_, _, _, cx| cx.emit(Wish::Shortcuts))))
     }
 
     fn details_panel(&mut self, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
@@ -614,7 +628,7 @@ impl Home {
             _ => "Not started".to_owned(),
         };
         let small = |text: String| div().mt(px(5.0)).text_size(px(13.0)).text_color(color(colors.muted)).child(text);
-        let mut inside = div().id("details").overflow_y_scroll().px(px(12.0)).pt(px(24.0)).pb(px(16.0))
+        let mut inside = scroller("details", &self.details_scroll).px(px(12.0)).pt(px(24.0)).pb(px(16.0))
             .child(
                 div().px(px(12.0)).pb(px(20.0)).flex().gap(px(16.0)).child(cover).child(
                     div().flex_1().min_w_0()
@@ -625,22 +639,22 @@ impl Home {
                 ),
             )
             .children(self.stats.as_ref().filter(|(of, stats)| *of == id && stats.totals.seconds >= 60).map(|(_, stats)| about(stats, colors)))
-            .child(line("read", colors).text_color(color(colors.accent)).child("Read").on_click(cx.listener({
+            .child(line("read", colors).press("Read", colors).text_color(color(colors.accent)).child("Read").on_click(cx.listener({
                 let book = book.clone();
                 move |this, _, _, cx| {
                     this.close_all(cx);
                     cx.emit(Wish::Open(book.clone()));
                 }
             })))
-            .child(line("finished", colors).child(if book.finished { "Mark as not finished" } else { "Mark as finished" })
+            .child(line("finished", colors).press(if book.finished { "Mark as not finished" } else { "Mark as finished" }, colors).child(if book.finished { "Mark as not finished" } else { "Mark as finished" })
                 .on_click(cx.listener(move |this, _, _, _| this.ask(Errand::Finished(id, !book.finished)))))
-            .child(line("reveal", colors).child("Show in its folder").on_click(cx.listener({
+            .child(line("reveal", colors).press("Show in its folder", colors).child("Show in its folder").on_click(cx.listener({
                 let uri = book.uri.clone();
                 move |_, _, _, cx| cx.reveal_path(uri.as_ref())
             })))
             // Books in a folder come and go with their files.
             .when(!book.in_folder, |inside| {
-                inside.child(line("forget", colors).child("Take off the shelf").on_click(cx.listener(move |this, _, _, cx| {
+                inside.child(line("forget", colors).press("Take off the shelf", colors).child("Take off the shelf").on_click(cx.listener(move |this, _, _, cx| {
                     this.ask(Errand::Forget(id));
                     this.slide_details(false, cx);
                 })))
@@ -649,7 +663,7 @@ impl Home {
         for collection in &self.library.collections {
             let (shelf, member) = (collection.id, collection.books.contains(&id));
             inside = inside.child(
-                line(SharedString::from(format!("member {shelf}")), colors)
+                line(SharedString::from(format!("member {shelf}")), colors).press(collection.name.clone(), colors).role(Role::CheckBox).aria_toggled(member.into())
                     .child(div().flex_1().min_w_0().truncate().child(collection.name.clone()))
                     .when(member, |line| line.child(div().text_color(color(colors.accent)).child("✓")))
                     .on_click(cx.listener(move |this, _, _, _| this.ask(Errand::Member { collection: shelf, book: id, member: !member }))),
@@ -671,7 +685,7 @@ impl Home {
 
     fn welcome(&self, colors: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let button = |id: &'static str, text: &'static str, is_first: bool| {
-            div().id(id).h(px(44.0)).px(px(22.0)).rounded(px(8.0)).border_1().flex().items_center().text_size(px(15.0)).cursor(CursorStyle::PointingHand)
+            div().id(id).press(text, colors).h(px(44.0)).px(px(22.0)).rounded(px(8.0)).border_1().flex().items_center().text_size(px(15.0)).cursor(CursorStyle::PointingHand)
                 .border_color(color(if is_first { colors.accent } else { colors.line }))
                 .when(is_first, |button| button.bg(color(colors.accent)).text_color(color(colors.on_accent))).child(text)
         };
@@ -761,6 +775,7 @@ impl Render for Home {
         let (frame, top) = (frame(window), top(window));
         let shelf = list(self.list.clone(), cx.processor(|this, index, window, cx| this.row(index, window, cx))).size_full();
         div().size_full().relative().p(px(frame)).pt(px(top)).track_focus(&self.focus)
+            .id("home").role(Role::Group).aria_label("Your books")
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))
             .child(

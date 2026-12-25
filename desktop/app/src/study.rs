@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use gpui::{
+    Role, 
     ClipboardItem, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, ListAlignment, ListState, MouseButton, Render,
     SharedString, Stateful, Window, div, list, prelude::*, px, relative,
 };
@@ -19,6 +20,7 @@ use crate::reader::{Reader, marker, snippet};
 use crate::scholar::Question;
 use crate::settings::FAMILIES;
 use crate::shelf::plain;
+use crate::press::Button;
 use crate::theme::{Palette, color, palette};
 use crate::worker::Place;
 
@@ -261,7 +263,7 @@ impl Study {
 
     fn head(&self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let word = |id: SharedString, name: &'static str, is_chosen: bool| {
-            div().id(id).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
+            div().id(id).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
                 .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
                 .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
         };
@@ -269,8 +271,8 @@ impl Study {
         for (subject, name) in [(Subject::Notes, "Notes"), (Subject::Search, "Search")] {
             let is_chosen = subject == self.subject;
             subjects = subjects.child(
-                div().id(name).font_family(FAMILIES[0].1).text_size(px(28.0)).line_height(relative(1.2)).cursor(CursorStyle::PointingHand)
-                    .text_color(color(if is_chosen { colors.ink } else { colors.muted })).when(!is_chosen, |name| name.opacity(0.6).hover(|name| name.opacity(1.0)))
+                div().id(name).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).font_family(FAMILIES[0].1).text_size(px(28.0)).line_height(relative(1.2)).cursor(CursorStyle::PointingHand)
+                    .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|name| name.text_color(color(colors.ink)))
                     .child(name).on_click(cx.listener(move |this, _, window, cx| this.turn_to(subject, window, cx))),
             );
         }
@@ -343,13 +345,13 @@ impl Study {
             }
             Some(Row::Hit(book, hit)) => {
                 let (book, place) = (*book, (hit.chapter as usize, hit.start));
-                line(index, colors).child(snippet(hit, colors)).on_click(cx.listener(move |this, _, _, cx| {
+                line(index, colors).press(format!("{}{}{}", hit.before, hit.found, hit.after), colors).child(snippet(hit, colors)).on_click(cx.listener(move |this, _, _, cx| {
                     cx.emit(Turn::Open { book, place, text: this.text.clone() });
                 })).into_any_element()
             }
             Some(Row::More(book, count, place)) => {
                 let (book, place) = (*book, *place);
-                line(index, colors).text_size(px(13.0)).text_color(color(colors.accent)).child(format!("{count} more in this book"))
+                line(index, colors).press(format!("{count} more in this book"), colors).text_size(px(13.0)).text_color(color(colors.accent)).child(format!("{count} more in this book"))
                     .on_click(cx.listener(move |this, _, _, cx| cx.emit(Turn::Open { book, place, text: this.text.clone() }))).into_any_element()
             }
             None => div().into_any_element(),
@@ -364,12 +366,13 @@ impl Study {
         let quote = quote.trim().to_owned();
         let tone = color(if is_bookmark { colors.accent } else { marker(mark) });
         let word = |name: &'static str, text: &'static str| {
-            div().id((name, id as u64)).px(px(8.0)).h(px(28.0)).flex().items_center().rounded(px(6.0)).text_size(px(12.0)).text_color(color(colors.muted))
+            div().id((name, id as u64)).press(text, colors).px(px(8.0)).h(px(28.0)).flex().items_center().rounded(px(6.0)).text_size(px(12.0)).text_color(color(colors.muted))
                 .cursor(CursorStyle::PointingHand).hover(|word| word.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.7))).child(text)
         };
         let place = [mark.section.clone(), format!("{:.0}%", mark.progress * 100.0)].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
         let copied = if mark.note.is_empty() { quote.clone() } else { format!("{quote}\n\n{}", mark.note) };
         let copied = format!("{copied}\n\n{}{}", book.title, if book.author.is_empty() { String::new() } else { format!(", {}", book.author) });
+        let name = [if is_bookmark { "Bookmark" } else { "" }, quote.as_str(), mark.note.as_str(), place.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
         let is_present = self.present.contains(&book.id);
         let open = (book.id, (mark.chapter as usize, mark.start));
         let is_sure = self.sure == Some(id);
@@ -406,7 +409,7 @@ impl Study {
                     ),
             )
             .when(is_present, |row| {
-                row.on_click(cx.listener(move |_, _, _, cx| cx.emit(Turn::Open { book: open.0, place: open.1, text: String::new() })))
+                row.press(name, colors).on_click(cx.listener(move |_, _, _, cx| cx.emit(Turn::Open { book: open.0, place: open.1, text: String::new() })))
             })
     }
 }
@@ -434,7 +437,7 @@ impl Render for Study {
             false => "Nothing like that among your notes.",
         });
         let rows = cx.processor(move |this: &mut Self, index: usize, _, cx| this.row(index, colors, content, cx));
-        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
+        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).id("study-page").role(Role::Group).aria_label("Notes and search").on_key_down(cx.listener(Self::key)).child(
             div().id("study").size_full().overflow_hidden().flex().flex_col().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Turn::Leave)))

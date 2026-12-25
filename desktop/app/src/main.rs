@@ -13,6 +13,7 @@ mod keys;
 mod librarian;
 mod motion;
 mod plates;
+mod press;
 mod reader;
 mod reading;
 mod scholar;
@@ -197,7 +198,11 @@ fn drive(window: &mut gpui::Window, cx: &mut gpui::Context<Recto>) {
                     }
                     _ => {
                         if let Ok(key) = gpui::Keystroke::parse(step.clone().leak()) {
-                            window.defer(cx, move |window, cx| _ = window.dispatch_keystroke(key, cx));
+                            window.defer(cx, move |window, cx| {
+                                window.dispatch_keystroke(key.clone(), cx);
+                                // A button is pressed when the key is let go.
+                                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key }), cx);
+                            });
                         }
                     }
                 }

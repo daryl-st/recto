@@ -1,12 +1,13 @@
 //! The page with every shortcut. Touching a key and pressing another one
 //! changes it.
 
-use gpui::{Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString, Stateful, Window, div, prelude::*, px, relative};
+use gpui::{Role, ScrollHandle, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString, Stateful, Window, div, prelude::*, px, relative};
 
 use crate::bar::{frame, top};
 use crate::keys::{Command, Group, name, of, shown};
 use crate::reader::Reader;
 use crate::settings::FAMILIES;
+use crate::press::{Button, scroller};
 use crate::theme::{Palette, color, palette};
 
 pub struct Done;
@@ -18,13 +19,14 @@ pub struct Shortcuts {
     waiting: Option<(Command, usize)>,
     /// What a key meant before it was given away.
     said: Option<String>,
+    scroll: ScrollHandle,
 }
 
 impl EventEmitter<Done> for Shortcuts {}
 
 impl Shortcuts {
     pub fn new(reader: Entity<Reader>, cx: &mut Context<Self>) -> Self {
-        Self { focus: cx.focus_handle(), reader, waiting: None, said: None }
+        Self { focus: cx.focus_handle(), reader, waiting: None, said: None, scroll: ScrollHandle::new() }
     }
 
     pub fn come(&mut self, cx: &mut Context<Self>) {
@@ -74,7 +76,7 @@ impl Shortcuts {
         let (has, is_changed) = (keys.get(command), keys.is_changed(command));
         let id = |what: &str, at: usize| SharedString::from(format!("{command:?} {what} {at}"));
         let small = |id: SharedString, sign: &'static str| -> Stateful<gpui::Div> {
-            div().id(id).h(px(28.0)).min_w(px(24.0)).px(px(5.0)).rounded(px(6.0)).flex().items_center().justify_center().text_size(px(13.0)).cursor(CursorStyle::PointingHand)
+            div().id(id).press(format!("{}, {name}", if sign == "+" { "Add a key" } else { sign }), colors).h(px(28.0)).min_w(px(24.0)).px(px(5.0)).rounded(px(6.0)).flex().items_center().justify_center().text_size(px(13.0)).cursor(CursorStyle::PointingHand)
                 .text_color(color(colors.muted)).hover(|sign| sign.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.6))).child(sign)
         };
         let mut caps = div().flex().flex_wrap().justify_end().items_center().gap(px(6.0));
@@ -82,7 +84,7 @@ impl Shortcuts {
             let is_waiting = self.waiting == Some((command, at));
             let Some(text) = has.get(at).map(|key| shown(key)).or_else(|| is_waiting.then(String::new)) else { continue };
             caps = caps.child(
-                div().id(id("key", at)).h(px(28.0)).min_w(px(30.0)).px(px(9.0)).rounded(px(6.0)).border_1().flex().items_center().justify_center().text_size(px(13.0))
+                div().id(id("key", at)).press(format!("{name}, {}", if is_waiting { "press a key" } else { &text }), colors).h(px(28.0)).min_w(px(30.0)).px(px(9.0)).rounded(px(6.0)).border_1().flex().items_center().justify_center().text_size(px(13.0))
                     .cursor(CursorStyle::PointingHand).border_color(color(if is_waiting { colors.accent } else { colors.line }))
                     .when(is_waiting, |cap| cap.text_color(color(colors.accent)))
                     .when(!is_waiting, |cap| cap.bg(color(colors.surface)).hover(|cap| cap.border_color(color(colors.muted))))
@@ -128,7 +130,7 @@ impl Render for Shortcuts {
         let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1120.0).floor();
         let is_wide = content >= 860.0;
         let word = |id: &'static str| -> Stateful<gpui::Div> {
-            div().id(id).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand).text_color(color(colors.muted))
+            div().id(id).press(id, colors).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand).text_color(color(colors.muted))
                 .hover(|word| word.text_color(color(colors.ink))).child(id)
         };
         let column = |cx: &mut Context<Self>, some: &[(Group, &'static str)]| {
@@ -149,8 +151,8 @@ impl Render for Shortcuts {
                 div().mt(px(34.0)).flex().gap(px(if is_wide { 72.0 } else { 38.0 })).when(!is_wide, |both| both.flex_col())
                     .child(if is_wide { first.flex_1() } else { first }).child(if is_wide { second.flex_1() } else { second }),
             );
-        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).child(
-            div().id("shortcuts").size_full().overflow_y_scroll().bg(color(colors.paper))
+        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).id("shortcuts-page").role(Role::Group).aria_label("Keyboard shortcuts").on_key_down(cx.listener(Self::key)).child(
+            scroller("shortcuts", &self.scroll).size_full().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Done)))
                 .child(div().w_full().flex().justify_center().child(page)),

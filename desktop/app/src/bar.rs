@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use gpui::{App, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Stateful, Tiling, Window, WindowButton, WindowButtonLayout, div, prelude::*, px};
+use gpui::{Role, App, CursorStyle, Decorations, Div, MouseButton, ResizeEdge, Stateful, Tiling, Window, WindowButton, WindowButtonLayout, div, prelude::*, px};
 
 use crate::reader::FRAME;
 use crate::theme::{Palette, color};
@@ -49,7 +49,7 @@ fn button(button: WindowButton, colors: Palette) -> Stateful<Div> {
         WindowButton::Maximize => div().size(px(9.0)).rounded(px(2.0)).border_1().border_color(color(colors.muted)),
         WindowButton::Close => div().text_size(px(17.0)).line_height(px(17.0)).text_color(color(colors.muted)).child("×"),
     };
-    div().id(button.id()).size(px(26.0)).rounded_full().flex().items_center().justify_center().hover(|button| button.bg(color(colors.line)))
+    div().id(button.id()).role(Role::Button).aria_label(match button { WindowButton::Minimize => "Minimize", WindowButton::Maximize => "Maximize", WindowButton::Close => "Close" }).size(px(26.0)).rounded_full().flex().items_center().justify_center().hover(|button| button.bg(color(colors.line)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, _| match button {
             WindowButton::Minimize => window.minimize_window(),

@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use gpui::{
+    Role, ScrollHandle, 
     Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, Pixels, Render, SharedString,
     Stateful, Window, canvas, div, fill, point, prelude::*, px, relative, size,
 };
@@ -20,6 +21,7 @@ use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::Reader;
 use crate::settings::{FAMILIES, Goals};
+use crate::press::{Button, scroller};
 use crate::theme::{Palette, color, palette};
 
 /// Height of the longest day.
@@ -41,6 +43,7 @@ pub struct Reading {
     errands: Sender<Errand>,
     diary: Option<Box<Diary>>,
     sets_goals: bool,
+    scroll: ScrollHandle,
     /// The day under the pointer.
     over: Option<Date>,
     edge: Rc<Cell<Bounds<Pixels>>>,
@@ -52,7 +55,7 @@ impl Reading {
     pub fn new(reader: Entity<Reader>, home: Entity<Home>, errands: Sender<Errand>, cx: &mut Context<Self>) -> Self {
         // Covers come to the desk.
         cx.observe(&home, |_, _, cx| cx.notify()).detach();
-        Self { focus: cx.focus_handle(), reader, home, errands, diary: None, sets_goals: false, over: None, edge: Rc::default() }
+        Self { focus: cx.focus_handle(), reader, home, errands, diary: None, sets_goals: false, over: None, edge: Rc::default(), scroll: ScrollHandle::new() }
     }
 
     pub fn come(&mut self, cx: &mut Context<Self>) {
@@ -157,7 +160,7 @@ impl Reading {
 
     fn year(&self, diary: &Diary, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let arrow = |id: &'static str, sign: &'static str, by: i16, works: bool| {
-            div().id(id).size(px(36.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(20.0)).text_color(color(colors.muted))
+            div().id(id).when(works, |arrow| arrow.press(if by < 0 { "Year before" } else { "Year after" }, colors)).size(px(36.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(20.0)).text_color(color(colors.muted))
                 .when(!works, |arrow| arrow.opacity(0.25))
                 .when(works, |arrow| arrow.cursor(CursorStyle::PointingHand).hover(|arrow| arrow.text_color(color(colors.ink))))
                 .child(sign).on_click(cx.listener(move |this, _, _, cx| this.turn_year(by, cx)))
@@ -251,7 +254,7 @@ impl Reading {
         for (id, title, seconds) in finished {
             let cover = self.home.update(cx, |home, _| home.cover_of(id, &title, 84.0, colors, scale));
             covers = covers.child(
-                div().id(("finished", id as u64)).w(px(84.0)).cursor(CursorStyle::PointingHand).child(cover)
+                div().id(("finished", id as u64)).press(title, colors).w(px(84.0)).cursor(CursorStyle::PointingHand).child(cover)
                     .child(div().mt(px(6.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(if seconds >= 60 { duration(seconds) } else { " ".into() }))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Leaf::Open(id)))),
             );
@@ -268,7 +271,7 @@ impl Reading {
         for book in diary.shown.books.iter().filter(|book| book.seconds >= 60).take(7) {
             let id = book.id;
             rows = rows.child(
-                div().id(("read", id as u64)).py(px(8.0)).cursor(CursorStyle::PointingHand)
+                div().id(("read", id as u64)).press(format!("{}, {}", book.title, duration(book.seconds)), colors).py(px(8.0)).cursor(CursorStyle::PointingHand)
                     .child(
                         div().flex().items_baseline().gap(px(14.0))
                             .child(div().flex_1().min_w_0().truncate().font_family(FAMILIES[0].1).text_size(px(15.0)).child(book.title.clone()))
@@ -339,7 +342,7 @@ impl Reading {
             ("Books each year", goals.year_books.to_string(), goals.year_books > 0, |goals, by| goals.year_books = step(goals.year_books, by, 10_000)),
         ];
         let button = |id: SharedString, sign: &'static str| {
-            div().id(id).size(px(40.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(18.0)).cursor(CursorStyle::PointingHand)
+            div().id(id.clone()).press(id, colors).size(px(40.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(18.0)).cursor(CursorStyle::PointingHand)
                 .hover(|button| button.bg(color(colors.line).opacity(0.55))).child(sign)
         };
         let mut all = div().flex().flex_wrap().gap_x(px(48.0));
@@ -394,7 +397,7 @@ impl Render for Reading {
         let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1080.0).floor();
         let is_narrow = content < 720.0;
         let word = |id: &'static str, is_chosen: bool| -> Stateful<gpui::Div> {
-            div().id(id).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
+            div().id(id).press(id, colors).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
                 .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
                 .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(id))
         };
@@ -423,8 +426,8 @@ impl Render for Reading {
                     );
             }
         }
-        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).on_key_down(cx.listener(Self::key)).on_mouse_move(cx.listener(Self::moved)).child(
-            div().id("reading").size_full().overflow_y_scroll().bg(color(colors.paper))
+        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).id("reading-page").role(Role::Group).aria_label("Reading").on_key_down(cx.listener(Self::key)).on_mouse_move(cx.listener(Self::moved)).child(
+            scroller("reading", &self.scroll).size_full().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Leaf::Leave)))
                 .child(div().w_full().flex().justify_center().child(page)),

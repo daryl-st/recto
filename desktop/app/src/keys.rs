@@ -56,7 +56,7 @@ commands! {
     Start Book "start" "Start of the chapter" ["home"];
     End Book "end" "End of the chapter" ["end"];
     Return Book "return" "Back to where a link was followed" ["backspace", "alt-left"];
-    Contents Book "contents" "Contents" ["c", "tab"];
+    Contents Book "contents" "Contents" ["c"];
     Marks Book "marks" "Notes in this book" ["m"];
     Search Book "search" "Search in this book" ["/", "ctrl-f"];
     NextHit Book "nextHit" "Next place found" ["n"];
@@ -88,7 +88,7 @@ commands! {
     ShelfUp Desk "shelfUp" "A row up" ["up", "k"];
     Read Desk "read" "Read the chosen book, or go on" ["enter", "space"];
     About Desk "about" "About the book" ["i"];
-    Folders Desk "folders" "Folders, syncing and backup" ["c", "tab"];
+    Folders Desk "folders" "Folders, syncing and backup" ["c"];
     GoNotes Desk "goNotes" "Notes" ["n"];
     GoReading Desk "goReading" "Reading" ["r"];
     GoSearch Desk "goSearch" "Search all books" ["/"];

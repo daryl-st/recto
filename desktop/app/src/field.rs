@@ -4,6 +4,7 @@
 use std::ops::Range;
 
 use gpui::{
+    Role, 
     Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, KeyDownEvent, MouseButton,
     MouseDownEvent, Pixels, Point, Render, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine, canvas, div, fill,
     point, prelude::*, px, size,
@@ -70,7 +71,7 @@ impl gpui::Focusable for Field {
 
 impl Field {
     pub fn new(hint: &'static str, colors: Palette, cx: &mut Context<Self>) -> Self {
-        Self { focus: cx.focus_handle(), text: String::new(), hint, colors, selected: 0..0, marked: None, many: false, secret: false, set: None, rows: 1 }
+        Self { focus: cx.focus_handle().tab_stop(true), text: String::new(), hint, colors, selected: 0..0, marked: None, many: false, secret: false, set: None, rows: 1 }
     }
 
     pub fn many(mut self) -> Self {
@@ -335,7 +336,8 @@ impl Render for Field {
                 }
             });
         };
-        div().id("field").w_full().h(pitch * self.rows as f32).overflow_hidden().cursor(gpui::CursorStyle::IBeam).track_focus(&self.focus)
+        div().id("field").role(if self.secret { Role::PasswordInput } else { Role::TextInput }).aria_label(self.hint)
+            .when(!self.secret, |field| field.aria_value(self.text.clone())).w_full().h(pitch * self.rows as f32).overflow_hidden().cursor(gpui::CursorStyle::IBeam).track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .child(canvas(shape, paint).size_full())

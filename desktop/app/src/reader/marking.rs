@@ -14,6 +14,7 @@ use super::{EDGE, Piece, Reader, words};
 use crate::bar::{frame, top};
 use crate::scholar::{Question, is_name};
 use crate::settings::FAMILIES;
+use crate::press::Button;
 use crate::theme::{Palette, color};
 use crate::worker::{Ask, Place};
 
@@ -419,7 +420,7 @@ impl Reader {
                         cx.notify();
                     }
                 });
-                let slot = div().id(("margin", mark.id as u64)).absolute().cursor(CursorStyle::PointingHand)
+                let slot = div().id(("margin", mark.id as u64)).press(format!("Note: {}", mark.note), colors).absolute().cursor(CursorStyle::PointingHand)
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.close_all(cx);
@@ -514,19 +515,19 @@ impl Reader {
     fn menu(&self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let old = self.edited();
         let word = |id: &'static str, text: &'static str| {
-            div().id(id).h(px(38.0)).px(px(12.0)).flex().items_center().rounded(px(8.0)).text_size(px(14.0)).cursor(CursorStyle::PointingHand)
+            div().id(id).press(text, colors).h(px(38.0)).px(px(12.0)).flex().items_center().rounded(px(8.0)).text_size(px(14.0)).cursor(CursorStyle::PointingHand)
                 .hover(|word| word.bg(color(colors.line).opacity(0.55))).child(text)
         };
         let known = self.about(colors, cx);
         let note = old.filter(|mark| !mark.note.is_empty()).map(|mark| {
-            div().id("note").px(px(18.0)).pt(px(14.0)).pb(px(4.0)).text_size(px(14.0)).line_height(relative(1.45)).cursor(CursorStyle::PointingHand)
+            div().id("note").press(format!("Edit note: {}", mark.note), colors).px(px(18.0)).pt(px(14.0)).pb(px(4.0)).text_size(px(14.0)).line_height(relative(1.45)).cursor(CursorStyle::PointingHand)
                 .child(mark.note.clone()).on_click(cx.listener(|this, _, window, cx| this.write(window, cx)))
         });
         let mut dots = div().px(px(10.0)).pt(px(8.0)).flex().items_center();
         for (index, tone) in MARKERS.into_iter().enumerate() {
             let is_chosen = old.is_some_and(|mark| mark.color as usize == index);
             dots = dots.child(
-                div().id(("marker", index)).size(px(40.0)).flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                div().id(("marker", index)).press(format!("Highlight, color {}", index + 1), colors).aria_selected(is_chosen).size(px(40.0)).flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .hover(|dot| dot.bg(color(colors.line).opacity(0.55)))
                     .child(div().size(px(22.0)).rounded_full().bg(color(tone)).when(is_chosen, |dot| dot.border_2().border_color(color(colors.ink))))
                     .on_click(cx.listener(move |this, _, _, cx| this.highlight(index as u32, cx))),
@@ -573,7 +574,7 @@ impl Reader {
             (entry.word.clone(), text, Card::Meaning)
         };
         Some(
-            div().id("about").mx(px(8.0)).mt(px(8.0)).px(px(10.0)).py(px(8.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+            div().id("about").press(format!("{title}, {text}"), colors).mx(px(8.0)).mt(px(8.0)).px(px(10.0)).py(px(8.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                 .hover(|about| about.bg(color(colors.line).opacity(0.55)))
                 .child(div().font_family(FAMILIES[0].1).text_size(px(17.0)).truncate().child(title))
                 .child(div().mt(px(3.0)).text_size(px(13.0)).line_height(relative(1.4)).text_color(color(colors.muted)).line_clamp(2).child(text))
@@ -610,7 +611,7 @@ impl Reader {
         let small = |text: String| div().mt(px(14.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(text);
         let row = |id: usize, hit: &Hit, cx: &mut Context<Self>| {
             let place = (hit.chapter as usize, hit.start);
-            div().id(("mention", id)).mx(px(-8.0)).px(px(8.0)).py(px(7.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+            div().id(("mention", id)).press(format!("{}{}{}", hit.before, hit.found, hit.after), colors).mx(px(-8.0)).px(px(8.0)).py(px(7.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                 .hover(|row| row.bg(color(colors.line).opacity(0.55)))
                 .child(super::finding::snippet(hit, colors))
                 .on_click(cx.listener(move |this, _, _, cx| {

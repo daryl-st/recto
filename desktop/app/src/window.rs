@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
+use gpui::{Role, FocusHandle, Context, Entity, ExternalPaths, KeyDownEvent, PathPromptOptions, Render, Window, WindowBackgroundAppearance, div, prelude::*, px, relative};
 
 use crate::field::{Field, Typed};
 use crate::finder::{Action, Finder};
@@ -19,6 +19,7 @@ use crate::scholar::{Question, Reply};
 use crate::settings::FAMILIES;
 use crate::shortcuts::{Done, Shortcuts};
 use crate::study::{self, Study, Subject, Turn};
+use crate::press::{self, Button};
 use crate::theme::{color, palette};
 use crate::worker::{Answer, Ask, Place};
 
@@ -128,6 +129,12 @@ impl Recto {
             }
         })
         .detach();
+        // A button went away with its panel.
+        cx.on_focus_lost(window, |this, window, cx| {
+            let ground = this.ground(cx);
+            window.focus(&ground, cx);
+        })
+        .detach();
         // The window may stay in front long after reading went on elsewhere.
         cx.spawn(async move |this, cx| {
             loop {
@@ -175,15 +182,65 @@ impl Recto {
         _ = self.errands.send(Errand::Scan);
     }
 
-    fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = match self.view {
+    /// What has the keys when no field and no button does.
+    fn ground(&self, cx: &gpui::App) -> FocusHandle {
+        match self.view {
             View::Book => self.reader.read(cx).focus.clone(),
             View::Desk => self.home.read(cx).focus.clone(),
             View::Reading => self.reading.read(cx).focus.clone(),
             View::Shortcuts => self.shortcuts.read(cx).focus.clone(),
-            View::Study => return self.study.update(cx, |study, cx| study.focus(window, cx)),
+            View::Study => self.study.read(cx).focus.clone(),
+        }
+    }
+
+    fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.finder.is_some() || self.locked.is_some() || match self.view {
+            View::Book => self.reader.read(cx).is_typing(window, cx),
+            View::Desk => self.home.read(cx).is_typing(window, cx),
+            View::Study => self.study.read(cx).is_typing(window, cx),
+            View::Reading | View::Shortcuts => false,
+        }
+    }
+
+    /// Goes to the next button with Tab, unless Tab was given to a command.
+    /// Any other key than those that press a button leaves it again.
+    fn move_on(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.finder.is_some() || self.locked.is_some() {
+            return false;
+        }
+        let (stroke, ground) = (&event.keystroke, self.ground(cx));
+        let keys = &self.reader.read(cx).settings.keys;
+        let groups: &[Group] = match self.view {
+            View::Book => &[Group::Selection, Group::Book],
+            View::Desk => &[Group::Desk],
+            _ => &[Group::Pages],
         };
-        window.focus(&focus, cx);
+        let is_free = groups.iter().chain(&[Group::Everywhere]).all(|&group| keys.command(group, stroke).is_none());
+        let is_bare = !(stroke.modifiers.control || stroke.modifiers.alt || stroke.modifiers.platform);
+        if stroke.key == "tab" && is_bare && is_free && !self.reader.read(cx).is_writing() {
+            // From the page itself it goes to the first of all, which is in the panel if one is open.
+            if ground.is_focused(window) {
+                window.blur(cx);
+            }
+            press::follow();
+            if stroke.modifiers.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
+            if window.focused(cx).is_none() {
+                window.focus(&ground, cx);
+            }
+            cx.notify();
+            return true;
+        }
+        if !matches!(stroke.key.as_str(), "tab" | "enter" | "space") && !self.is_typing(window, cx) && !ground.is_focused(window) {
+            window.focus(&ground, cx);
+        }
+        false
+    }
+
+    fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == View::Study {
+            return self.study.update(cx, |study, cx| study.focus(window, cx));
+        }
+        window.focus(&self.ground(cx), cx);
     }
 
     fn turn_to(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
@@ -572,19 +629,18 @@ impl Recto {
             return cx.stop_propagation();
         }
         if self.view == View::Shortcuts && self.shortcuts.read(cx).is_waiting() {
+            // The key is given away, and presses nothing.
+            window.prevent_default();
             return;
+        }
+        if self.move_on(event, window, cx) {
+            return cx.stop_propagation();
         }
         let Some(command) = self.reader.read(cx).settings.keys.command(Group::Everywhere, &event.keystroke) else { return };
         // Letters and signs that go into a field are not commands.
         let keys = event.keystroke.modifiers;
         let is_letter = !(keys.control || keys.alt || keys.platform) && (key == "space" || key.chars().count() == 1);
-        let is_typing = self.finder.is_some() || self.locked.is_some() || match self.view {
-            View::Book => self.reader.read(cx).is_typing(window, cx),
-            View::Desk => self.home.read(cx).is_typing(window, cx),
-            View::Study => self.study.read(cx).is_typing(window, cx),
-            View::Reading | View::Shortcuts => false,
-        };
-        if is_letter && is_typing || self.locked.is_some() {
+        if is_letter && self.is_typing(window, cx) || self.locked.is_some() {
             return;
         }
         match command {
@@ -625,12 +681,22 @@ impl Render for Recto {
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
             .when(is_free, |all| all.rounded(px(bar::ROUND)))
             .capture_key_down(cx.listener(Self::key))
+            // A click presses a button but does not leave the keys with it, so
+            // that Space still turns the page.
+            .capture_any_mouse_down(cx.listener(|_, _, window, cx| {
+                cx.defer_in(window, |this, window, cx| {
+                    if !this.is_typing(window, cx) {
+                        let ground = this.ground(cx);
+                        window.focus(&ground, cx);
+                    }
+                });
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 paths.paths().first().cloned().into_iter().for_each(|path| this.open(path, cx));
             }))
             .child(div().size_full().opacity(self.coming.at(now)).child(view))
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
-                let word = |id: &'static str| div().id(id).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
+                let word = |id: &'static str| div().id(id).press(id, colors).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
                     .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);
                 div().absolute().bottom(px(10.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
                     div().id("elsewhere").occlude().max_w(px(520.0)).pl(px(18.0)).pr(px(8.0)).py(px(6.0)).rounded(px(8.0)).bg(color(colors.surface)).border_1()
@@ -649,7 +715,7 @@ impl Render for Recto {
             }))
             .children(self.message.clone().map(|text| {
                 div().absolute().bottom(px(48.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
-                    div().id("message").max_w(px(520.0)).px(px(18.0)).py(px(12.0)).rounded(px(8.0)).bg(color(colors.ink))
+                    div().id("message").role(Role::Alert).aria_label(text.clone()).max_w(px(520.0)).px(px(18.0)).py(px(12.0)).rounded(px(8.0)).bg(color(colors.ink))
                         .text_color(color(colors.paper)).text_size(px(14.0)).child(text)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.message = None;

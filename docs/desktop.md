@@ -249,3 +249,9 @@ Two books side by side, tabs, editing details and covers in bulk, reading aloud,
 - Reading aloud was built and taken out again, as the user does not need it now (December 25). It is in commit e7eb18f. The sleep timer stays, for auto-scroll.
 - [x] A month and a year to look back on, from Reading time, with a picture to save.
 - Left out on purpose: volume keys, one-handed taps, brightness edge, turn lock.
+
+### Concluded for now (December 25)
+
+Full-speed version with all of the above, at 2f7eac9, while other programs kept the computer busy: 900 page turns with a median of 16.7 ms and 14 over 25 ms, 110 MB, no work at rest. Opening to the first page took 140-180 ms in one round and 280-360 ms in a busier one; started in turns, the new version took about 330 ms and the one before the new design 360 ms. Time it on a quiet computer before calling the 150 ms target met or missed.
+
+Package: `recto-0.1.0.r100-1`. Merged into `main`. Put off: KDE and GNOME, Flatpak, Windows, a real screen reader.

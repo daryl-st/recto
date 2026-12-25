@@ -206,10 +206,10 @@ After Stage 6: every shortcut is in one table (`app/src/keys.rs`) and on one pag
 
 ### The new design: a desk with a rail (finished December 25)
 
-Asked for by the user: keep the calm, but go beyond the phone's design. Not decided yet; `desktop` keeps the design as it was.
+Asked for by the user: keep the calm, but go beyond the phone's design. The user chose it on December 25.
 
 - [x] A rail at the left (`app/src/rail.rs`): the books being read, at most five and always in the same order, then the shelves, collections and pages. Every row has the same height; a book has a thin ribbon in the color of its cover, its title and how far it is read. One mark glides to where one is. In a book its contents, notes and search stand there instead, and nothing else. Tried before and turned down by the user: small covers ("not looking good") and a pile of colored spines ("heavy and unorganized")
-- [x] The rail stays beside the desk and folds away in a book, where the edge or C brings it over the page. Ctrl+B slides it in or out, apart for the desk and for books. Meanwhile the sheet is only pushed aside, and laid out anew once. Under 960 px the rail folds away by itself
+- [x] The rail stays beside the desk and folds away in a book, where the edge or C brings it over the page. Ctrl+B slides it in or out, apart for the desk and for books. Meanwhile a book is only pushed aside, and laid out anew once; other pages flow with it. Under 960 px the rail folds away by itself
 - [x] The frame, the panels and the lines take on some of the main color of the cover (`tint` in `app/src/theme.rs`). They stay as bright as before, so contrast is the same; the paper does not change
 - [x] The top of the desk has the color of the room, with a larger cover, title and a button to go on; the shelf is a sheet that lies below it
 - [x] Notes, Search, Reading and the shortcuts look like the desk (`app/src/page.rs`): the title stands in the color of the room, what it holds lies below on a sheet, and the left edge is the same on all of them. What the rail already leads to is not repeated there
@@ -229,6 +229,7 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] Books stand on a board, each as tall as its cover
 - [x] Measured December 25, release build on mains power: first page 80–110 ms (180 ms the first time), 101 MB after 900 page turns, none of 900 frames over 25 ms, nothing used at rest. A second book adds 2–7 MB
 - [x] The user's judgment: finished and merged into `desktop` on December 25
+- [x] Measured with the new movement (December 25, while the PC was busy with other work): 0 of 900 frames over 25 ms, 109 MB while reading, no work at rest, program 60 MB. The first page took 210 to 280 ms, the same as the version before it in the same minutes; to be timed again on a quiet PC
 
 ### Later, the bigger things
 

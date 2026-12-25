@@ -13,6 +13,8 @@ path = "src/main.rs"
 [features]
 # Plays the keys and clicks in RECTO_DRIVE, for trying the app from a script.
 drive = []
+# Recto test: another name, and a library of its own.
+test = []
 
 [dependencies]
 async-channel = "2.5"

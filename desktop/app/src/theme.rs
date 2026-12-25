@@ -47,7 +47,7 @@ pub fn palette(name: &str, appearance: WindowAppearance) -> Palette {
     let palette = PALETTES.into_iter().find(|p| p.name == name).unwrap_or(PALETTES[0]);
     match LIGHT.get() {
         Some((light, part)) => {
-            let strength = if palette.dark { 0.42 } else { 0.32 } * part;
+            let strength = if palette.dark { 0.42 } else { 0.2 } * part;
             Palette { surface: tint(palette.surface, light, strength), line: tint(palette.line, light, strength), ..palette }
         }
         None => palette,

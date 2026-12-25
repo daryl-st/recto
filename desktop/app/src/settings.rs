@@ -171,6 +171,22 @@ impl Settings {
     }
 }
 
+/// Recto test is an app beside the real one, with a library of its own, so
+/// that trying things never touches anyone's books.
+#[cfg(not(feature = "test"))]
+mod which {
+    pub const NAME: &str = "Recto";
+    pub const ID: &str = "com.ryuk.recto";
+    pub const FOLDER: &str = "recto";
+}
+#[cfg(feature = "test")]
+mod which {
+    pub const NAME: &str = "Recto test";
+    pub const ID: &str = "com.ryuk.recto.test";
+    pub const FOLDER: &str = "recto-test";
+}
+pub use which::{ID, NAME};
+
 /// Where the library and the settings are. `RECTO_DATA` puts them elsewhere,
 /// so that trying things out never touches the reader's own library.
 pub fn data_folder() -> PathBuf {
@@ -178,7 +194,7 @@ pub fn data_folder() -> PathBuf {
     let folder = var("RECTO_DATA").unwrap_or_else(|| {
         let shared = if cfg!(windows) { var("LOCALAPPDATA") } else { var("XDG_DATA_HOME") };
         let home = || var("HOME").or_else(|| var("USERPROFILE")).unwrap_or_default().join(".local/share");
-        shared.unwrap_or_else(home).join("recto")
+        shared.unwrap_or_else(home).join(which::FOLDER)
     });
     _ = std::fs::create_dir_all(&folder);
     folder

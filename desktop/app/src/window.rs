@@ -295,14 +295,14 @@ impl Recto {
             if subject == Subject::Notes {
                 return self.go_study(subject, None, window, cx);
             }
-            window.set_window_title("Recto");
+            window.set_window_title(crate::settings::NAME);
             return self.turn_to(View::Study, window, cx);
         }
         self.show_desk(window, cx);
     }
 
     pub fn show_desk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.set_window_title("Recto");
+        window.set_window_title(crate::settings::NAME);
         self.home.update(cx, Home::come);
         self.turn_to(View::Desk, window, cx);
     }
@@ -322,7 +322,7 @@ impl Recto {
     }
 
     fn go_reading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.set_window_title("Recto");
+        window.set_window_title(crate::settings::NAME);
         self.turn_to(View::Reading, window, cx);
         self.reading.update(cx, Reading::come);
     }
@@ -386,7 +386,7 @@ impl Recto {
     }
 
     fn go_study(&mut self, subject: Subject, text: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        window.set_window_title("Recto");
+        window.set_window_title(crate::settings::NAME);
         // A mark made a moment ago is saved before the notes are read.
         self.turn_to(View::Study, window, cx);
         let books = self.home.read(cx).library.books.clone();

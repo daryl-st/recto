@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use gpui::{
     Role, ScrollHandle, 
     Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, Pixels, Render, SharedString,
-    Stateful, Window, canvas, div, fill, point, prelude::*, px, relative, size,
+    Window, canvas, div, fill, point, prelude::*, px, relative, size,
 };
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -16,7 +16,8 @@ use jiff::civil::Date;
 use crate::dates::{duration, number, of, spoken};
 use crate::diary::Diary;
 use crate::home::Home;
-use crate::bar::{frame, left, top};
+use crate::bar::{frame, is_docked, left, top};
+use crate::page;
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::Reader;
@@ -121,7 +122,7 @@ impl Reading {
     // Drawing.
 
     /// Today in a sentence, and what it is part of.
-    fn today(&self, diary: &Diary, goals: Goals, colors: Palette, is_narrow: bool) -> gpui::Div {
+    fn today(&self, diary: &Diary, goals: Goals, colors: Palette, content: f32) -> gpui::Div {
         let seconds = diary.seconds_today();
         let goal = i64::from(goals.day_minutes) * 60;
         let sentence = match (seconds >= 60, goal > 0) {
@@ -154,7 +155,7 @@ impl Reading {
         let more = [run, week].into_iter().flatten().collect::<Vec<_>>().join(" ");
         let more = if more.is_empty() { "What you read here is counted while the book is in front of you, and stays on this computer.".to_owned() } else { more };
         div()
-            .child(div().font_family(FAMILIES[0].1).text_size(px(if is_narrow { 27.0 } else { 38.0 })).line_height(relative(1.2)).child(sentence))
+            .child(page::title(sentence, content))
             .child(div().mt(px(12.0)).max_w(px(640.0)).text_size(px(15.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(more))
     }
 
@@ -393,44 +394,44 @@ impl Render for Reading {
         let settings = &self.reader.read(cx).settings;
         let (colors, goals) = (palette(&settings.theme, window.appearance()), settings.goals);
         let frame = frame(window);
-        let width = f32::from(window.viewport_size().width) - frame - left(window);
-        let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1080.0).floor();
+        let content = page::content(window);
         let is_narrow = content < 720.0;
-        let word = |id: &'static str, is_chosen: bool| -> Stateful<gpui::Div> {
-            div().id(id).press(id, colors).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
-                .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
-                .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(id))
-        };
-        let head = div().flex().justify_end().gap(px(24.0))
-            .child(word("Goals", self.sets_goals).on_click(cx.listener(|this, _, _, cx| {
+        let head = div().flex_none().pt(px(4.0)).flex().gap(px(24.0))
+            .child(page::word("Goals", "Goals", self.sets_goals, colors).on_click(cx.listener(|this, _, _, cx| {
                 this.sets_goals = !this.sets_goals;
                 cx.notify();
             })))
-            .child(word("All books", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Leaf::Leave))));
-        let mut page = div().w(px(content)).pt(px(34.0)).pb(px(64.0)).child(head);
+            .when(!is_docked(), |head| head.child(page::word("All books", "All books", false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(Leaf::Leave)))));
+        let mut above = div();
+        let mut below = div();
         if self.diary.is_some() {
             let books = self.books(colors, goals, window.scale_factor(), cx);
             if let Some(diary) = &self.diary {
+                let has_books = !diary.shown.finished.is_empty() || (goals.year_books > 0 && diary.year == diary.today.year());
                 let aside: Vec<gpui::Div> = [self.most(diary, colors, cx), self.pace(diary, colors)].into_iter().flatten().collect();
-                let rule = || div().h(px(1.0)).bg(color(colors.line));
-                page = page.child(self.today(diary, goals, colors, is_narrow).mt(px(18.0)))
+                above = above
+                    .child(div().flex().items_start().gap(px(24.0)).when(is_narrow, |top| top.flex_col_reverse().gap(px(6.0)))
+                        .child(self.today(diary, goals, colors, content).map(|today| if is_narrow { today } else { today.flex_1().min_w_0() })).child(head))
                     .children(self.progress(diary, goals, colors).map(|goals| goals.mt(px(30.0))))
-                    .when(self.sets_goals, |page| page.child(div().mt(px(26.0)).child(rule()).child(self.goals(goals, colors, cx).py(px(14.0))).child(rule())))
-                    .child(self.year(diary, colors, cx).mt(px(52.0)))
+                    .when(self.sets_goals, |above| above.child(self.goals(goals, colors, cx).mt(px(26.0))));
+                below = below.child(self.year(diary, colors, cx))
                     .child(
                         div().mt(px(48.0)).flex().gap(px(if is_narrow { 44.0 } else { 72.0 })).when(is_narrow, |below| below.flex_col())
-                            .child(books.map(|books| if is_narrow { books } else { books.flex_1().min_w_0() }))
-                            .when(!aside.is_empty(), |below| {
-                                below.child(div().flex().flex_col().gap(px(44.0)).map(|side| if is_narrow { side } else { side.w(relative(0.36)).flex_none() }).children(aside))
+                            .when(has_books, |below| below.child(books.map(|books| if is_narrow { books } else { books.flex_1().min_w_0() })))
+                            .map(|below| match (aside.is_empty(), has_books) {
+                                (true, _) => below,
+                                (_, true) => below.child(div().flex().flex_col().gap(px(44.0)).map(|side| if is_narrow { side } else { side.w(relative(0.36)).flex_none() }).children(aside)),
+                                // With no books beside them they share the width.
+                                _ => below.children(aside.into_iter().map(|part| if is_narrow { part } else { part.flex_1().min_w_0() })),
                             }),
                     );
             }
         }
         div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("reading-page").role(Role::Group).aria_label("Reading").on_key_down(cx.listener(Self::key)).on_mouse_move(cx.listener(Self::moved)).child(
-            scroller("reading", &self.scroll).size_full().bg(color(colors.paper))
-                .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
+            scroller("reading", &self.scroll).size_full().flex().flex_col()
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Leaf::Leave)))
-                .child(div().w_full().flex().justify_center().child(page)),
+                .child(page::centered(content, above).flex_none().pt(px(52.0)).pb(px(40.0)))
+                .child(page::sheet(colors, window).flex_grow(1.0).flex_shrink_0().pt(px(34.0)).pb(px(64.0)).child(page::centered(content, below))),
         )
     }
 }

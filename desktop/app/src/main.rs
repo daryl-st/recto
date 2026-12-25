@@ -13,6 +13,7 @@ mod keys;
 mod librarian;
 mod motion;
 mod plates;
+mod page;
 mod press;
 mod rail;
 mod reader;
@@ -237,13 +238,13 @@ fn main() {
     gpui_platform::application().run(move |cx: &mut App| {
         cx.text_system().add_fonts(FONTS.iter().map(|font| (*font).into()).collect()).expect("the bundled fonts are sound");
         let options = WindowOptions {
-            app_id: Some("com.ryuk.recto".into()),
+            app_id: Some(settings::ID.into()),
             window_bounds: Some(WindowBounds::Windowed(gpui::Bounds::centered(None, size(px(1180.0), px(820.0)), cx))),
             window_min_size: Some(size(px(320.0), px(280.0))),
             ..WindowOptions::default()
         };
         let opening = cx.open_window(options, move |window, cx| {
-            window.set_window_title("Recto");
+            window.set_window_title(settings::NAME);
             window.observe_window_appearance(|window, _| window.refresh()).detach();
             let reader = cx.new(|cx| Reader::new(asks, drawing, questions.clone(), settings, settings_path, cx));
             cx.new(|cx| {

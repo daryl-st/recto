@@ -13,7 +13,8 @@ use gpui::{
 use recto_core::{Annotation, Hit, MarkedBook, ShelfBook};
 
 use crate::field::{Field, Typed};
-use crate::bar::{frame, left, top};
+use crate::bar::{frame, is_docked, left, top};
+use crate::page::{self, LINE};
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::{Reader, marker, snippet};
@@ -261,29 +262,30 @@ impl Study {
 
     // Drawing.
 
-    fn head(&self, colors: Palette, cx: &mut Context<Self>) -> gpui::Div {
-        let word = |id: SharedString, name: &'static str, is_chosen: bool| {
-            div().id(id).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
-                .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
-                .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
-        };
-        let mut subjects = div().flex().items_end().gap(px(26.0)).pb(px(18.0));
+    fn head(&self, colors: Palette, content: f32, cx: &mut Context<Self>) -> gpui::Div {
+        let word = |id: SharedString, name: &'static str, is_chosen: bool| page::word(id, name, is_chosen, colors);
+        let mut subjects = div().flex().items_end().gap(px(26.0)).pb(px(20.0));
+        // The rail leads from one to the other, where there is one.
         for (subject, name) in [(Subject::Notes, "Notes"), (Subject::Search, "Search")] {
             let is_chosen = subject == self.subject;
-            subjects = subjects.child(
-                div().id(name).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).font_family(FAMILIES[0].1).text_size(px(28.0)).line_height(relative(1.2)).cursor(CursorStyle::PointingHand)
-                    .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|name| name.text_color(color(colors.ink)))
-                    .child(name).on_click(cx.listener(move |this, _, window, cx| this.turn_to(subject, window, cx))),
-            );
+            if is_chosen && is_docked() {
+                subjects = subjects.child(page::title(name, content));
+            } else if !is_docked() {
+                subjects = subjects.child(
+                    page::title(name, content).id(name).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).cursor(CursorStyle::PointingHand)
+                        .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|name| name.text_color(color(colors.ink)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.turn_to(subject, window, cx))),
+                );
+            }
         }
         let subjects = subjects.child(div().flex_1())
-            .child(word("shelf".into(), "All books", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Turn::Leave))));
+            .when(!is_docked(), |row| row.child(word("shelf".into(), "All books", false).on_click(cx.listener(|_, _, _, cx| cx.emit(Turn::Leave)))));
         let field = match self.subject {
             Subject::Notes => &self.filter,
             Subject::Search => &self.typing,
         };
         field.update(cx, |field, _| field.colors = colors);
-        let line = div().pb(px(6.0)).border_b_1().border_color(color(colors.line)).text_size(px(17.0)).child(field.clone());
+        let line = div().h(px(44.0)).px(px(14.0)).flex().items_center().rounded(px(8.0)).bg(color(colors.paper)).text_size(px(16.0)).child(div().flex_1().min_w_0().child(field.clone()));
         let below = match self.subject {
             Subject::Notes => {
                 let mut kinds = div().flex_1().flex().flex_wrap().gap_x(px(22.0));
@@ -313,7 +315,7 @@ impl Study {
                 div().h(px(36.0)).flex().items_center().text_size(px(13.0)).text_color(color(colors.muted)).child(said)
             }
         };
-        div().child(subjects).child(line).child(below.mt(px(8.0)))
+        div().child(subjects).child(line).child(below.mt(px(10.0))).max_w(px(LINE))
     }
 
     /// What is shown now, as Markdown.
@@ -334,7 +336,7 @@ impl Study {
 
     fn row(&self, index: usize, colors: Palette, content: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
         let inside = match self.rows.get(index) {
-            Some(Row::Book(title, author, count)) => div().pt(px(if index == 0 { 14.0 } else { 38.0 })).pb(px(10.0)).flex().items_baseline().gap(px(12.0))
+            Some(Row::Book(title, author, count)) => div().pt(px(if index == 0 { 30.0 } else { 38.0 })).pb(px(10.0)).flex().items_baseline().gap(px(12.0))
                 .child(div().min_w_0().truncate().font_family(FAMILIES[0].1).text_size(px(20.0)).child(title.clone()))
                 .child(div().flex_1().min_w(px(40.0)).truncate().text_size(px(13.0)).text_color(color(colors.muted)).child(author.clone()))
                 .child(div().flex_none().text_size(px(13.0)).text_color(color(colors.muted)).child(count.to_string()))
@@ -356,7 +358,7 @@ impl Study {
             }
             None => div().into_any_element(),
         };
-        div().w_full().flex().justify_center().child(div().w(px(content)).child(inside)).into_any_element()
+        page::centered(content, div().max_w(px(LINE)).child(inside)).into_any_element()
     }
 
     fn mark(&self, book: &MarkedBook, mark: &Annotation, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
@@ -379,7 +381,8 @@ impl Study {
         line(id as usize, colors)
             .when(!is_present, |row| row.cursor(CursorStyle::Arrow))
             .child(
-                div().pl(px(16.0)).border_l_2().border_color(tone)
+                div().relative().pl(px(18.0))
+                    .child(div().absolute().left_0().top(px(5.0)).bottom(px(7.0)).w(px(3.0)).rounded(px(1.5)).bg(tone))
                     .child(
                         div().font_family(FAMILIES[0].1).text_size(px(if is_bookmark { 14.0 } else { 16.0 })).line_height(relative(1.55))
                             .when(is_bookmark, |quote| quote.line_clamp(1).text_color(color(colors.muted)))
@@ -429,24 +432,23 @@ impl Render for Study {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let frame = frame(window);
-        let width = f32::from(window.viewport_size().width) - frame - left(window);
-        // A column that reads well, whatever the window.
-        let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 720.0).floor();
+        let content = page::content(window);
         let nothing = (self.subject == Subject::Notes && self.rows.is_empty()).then_some(match self.marked.is_empty() {
             true => "What you highlight, note and bookmark in your books comes together here.",
             false => "Nothing like that among your notes.",
         });
         let rows = cx.processor(move |this: &mut Self, index: usize, _, cx| this.row(index, colors, content, cx));
         div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("study-page").role(Role::Group).aria_label("Notes and search").on_key_down(cx.listener(Self::key)).child(
-            div().id("study").size_full().overflow_hidden().flex().flex_col().bg(color(colors.paper))
-                .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
+            div().id("study").size_full().overflow_hidden().flex().flex_col()
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Turn::Leave)))
-                .child(div().flex_none().w_full().flex().justify_center().pt(px(48.0)).pb(px(6.0)).child(div().w(px(content)).child(self.head(colors, cx))))
-                .children(nothing.map(|text| {
-                    div().w_full().flex().justify_center().pt(px(24.0))
-                        .child(div().w(px(content)).text_size(px(15.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(text))
-                }))
-                .child(list(self.list.clone(), rows).flex_1().min_h_0()),
+                .child(page::centered(content, self.head(colors, content, cx)).flex_none().pt(px(52.0)).pb(px(18.0)))
+                .child(
+                    page::sheet(colors, window).flex_1().min_h_0().overflow_hidden().flex().flex_col()
+                        .children(nothing.map(|text| {
+                            page::centered(content, div().max_w(px(LINE)).text_size(px(15.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(text)).pt(px(34.0))
+                        }))
+                        .child(list(self.list.clone(), rows).flex_1().min_h_0()),
+                ),
         )
     }
 }

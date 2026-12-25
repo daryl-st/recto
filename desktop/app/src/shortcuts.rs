@@ -3,7 +3,8 @@
 
 use gpui::{Role, ScrollHandle, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString, Stateful, Window, div, prelude::*, px, relative};
 
-use crate::bar::{frame, left, top};
+use crate::bar::{frame, is_docked, left, top};
+use crate::page;
 use crate::keys::{Command, Group, name, of, shown};
 use crate::reader::Reader;
 use crate::settings::FAMILIES;
@@ -126,36 +127,28 @@ impl Render for Shortcuts {
         let settings = &self.reader.read(cx).settings;
         let (colors, is_usual) = (palette(&settings.theme, window.appearance()), settings.keys.is_usual());
         let frame = frame(window);
-        let width = f32::from(window.viewport_size().width) - frame - left(window);
-        let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1120.0).floor();
+        let content = page::content(window);
         let is_wide = content >= 860.0;
-        let word = |id: &'static str| -> Stateful<gpui::Div> {
-            div().id(id).press(id, colors).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand).text_color(color(colors.muted))
-                .hover(|word| word.text_color(color(colors.ink))).child(id)
-        };
         let column = |cx: &mut Context<Self>, some: &[(Group, &'static str)]| {
             some.iter().fold(div().min_w_0().flex().flex_col().gap(px(38.0)), |column, &(group, title)| column.child(self.group(group, title, colors, cx)))
         };
         let first = column(cx, &Group::ALL[..1]);
         let second = column(cx, &Group::ALL[1..]);
         let said = self.said.clone().unwrap_or_else(|| "Click a key to change it. Esc always leads back.".into());
-        let page = div().w(px(content)).pt(px(34.0)).pb(px(64.0))
+        let above = div()
             .child(
-                div().flex().justify_end().gap(px(24.0))
-                    .when(!is_usual, |head| head.child(word("Reset all").on_click(cx.listener(|this, _, _, cx| this.change(cx, |keys| *keys = Default::default())))))
-                    .child(word("Close").on_click(cx.listener(|_, _, _, cx| cx.emit(Done)))),
+                div().flex().items_center().gap(px(24.0)).child(page::title("Keyboard", content).flex_1())
+                    .when(!is_usual, |head| head.child(page::word("Reset all", "Reset all", false, colors).on_click(cx.listener(|this, _, _, cx| this.change(cx, |keys| *keys = Default::default())))))
+                    .when(!is_docked(), |head| head.child(page::word("Close", "Close", false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(Done))))),
             )
-            .child(div().mt(px(6.0)).font_family(FAMILIES[0].1).text_size(px(34.0)).line_height(relative(1.2)).child("Keyboard"))
-            .child(div().mt(px(8.0)).text_size(px(14.0)).text_color(color(if self.said.is_some() { colors.accent } else { colors.muted })).child(said))
-            .child(
-                div().mt(px(34.0)).flex().gap(px(if is_wide { 72.0 } else { 38.0 })).when(!is_wide, |both| both.flex_col())
-                    .child(if is_wide { first.flex_1() } else { first }).child(if is_wide { second.flex_1() } else { second }),
-            );
+            .child(div().mt(px(8.0)).text_size(px(14.0)).text_color(color(if self.said.is_some() { colors.accent } else { colors.muted })).child(said));
+        let below = div().flex().gap(px(if is_wide { 72.0 } else { 38.0 })).when(!is_wide, |both| both.flex_col())
+            .child(if is_wide { first.flex_1() } else { first }).child(if is_wide { second.flex_1() } else { second });
         div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("shortcuts-page").role(Role::Group).aria_label("Keyboard shortcuts").on_key_down(cx.listener(Self::key)).child(
-            scroller("shortcuts", &self.scroll).size_full().bg(color(colors.paper))
-                .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
+            scroller("shortcuts", &self.scroll).size_full().flex().flex_col()
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Done)))
-                .child(div().w_full().flex().justify_center().child(page)),
+                .child(page::centered(content, above).flex_none().pt(px(52.0)).pb(px(30.0)))
+                .child(page::sheet(colors, window).flex_grow(1.0).flex_shrink_0().pt(px(34.0)).pb(px(64.0)).child(page::centered(content, below))),
         )
     }
 }

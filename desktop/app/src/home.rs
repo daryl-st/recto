@@ -18,7 +18,7 @@ use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
 use crate::dates;
 use crate::librarian::{Errand, Library, Synced};
-use crate::bar::{frame, is_docked, left, top};
+use crate::bar::{frame, is_docked, top};
 use crate::keys::{Command, Group, Keys, shown};
 use crate::motion::Glide;
 use crate::reader::{EDGE, PANEL, Panel, Reader, panel};
@@ -739,8 +739,7 @@ impl Home {
 
     /// How wide the shelf is.
     fn content(&self, window: &Window) -> f32 {
-        let width = f32::from(window.viewport_size().width) - frame(window) - left(window);
-        (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1180.0).floor()
+        crate::page::content(window)
     }
 
     fn welcome(&self, colors: Palette, cx: &mut Context<Self>) -> impl IntoElement + use<> {

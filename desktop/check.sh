@@ -13,5 +13,5 @@ run() {
     fi
 }
 run cargo test --profile try --offline -p recto-desktop -p recto-typeset --lib --bins
-run cargo clippy --profile try --offline -p recto-desktop -p recto-typeset --all-targets --features recto-desktop/drive -- -D warnings
+run cargo clippy --profile try --offline -p recto-desktop -p recto-typeset --all-targets --features recto-desktop/drive,recto-desktop/test -- -D warnings
 echo "all good"

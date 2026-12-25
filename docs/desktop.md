@@ -212,6 +212,8 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] The rail stays beside the desk and folds away in a book, where the edge or C brings it over the page. Ctrl+B slides it in or out, apart for the desk and for books. Meanwhile the sheet is only pushed aside, and laid out anew once. Under 960 px the rail folds away by itself
 - [x] The frame, the panels and the lines take on some of the main color of the cover (`tint` in `app/src/theme.rs`). They stay as bright as before, so contrast is the same; the paper does not change
 - [x] The top of the desk has the color of the room, with a larger cover, title and a button to go on; the shelf is a sheet that lies below it
+- [x] Notes, Search, Reading and the shortcuts look like the desk (`app/src/page.rs`): the title stands in the color of the room, what it holds lies below on a sheet, and the left edge is the same on all of them. What the rail already leads to is not repeated there
+- [x] Recto test, asked for by the user (December 25): `try.sh` builds an app of its own, with its own name, ID and library (`~/.local/share/recto-test`), so that trying things cannot touch the real one. `linux/install-test.sh` puts it in the launcher, in green
 - [x] Books stand on a board, each as tall as its cover
 - [ ] The user's judgment, then the next step
 

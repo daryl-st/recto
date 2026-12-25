@@ -14,6 +14,7 @@ mod librarian;
 mod motion;
 mod plates;
 mod press;
+mod rail;
 mod reader;
 mod reading;
 mod scholar;

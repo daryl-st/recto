@@ -11,7 +11,7 @@ use recto_core::dictionary::{Entry, Part as Speech};
 use recto_core::{Annotation, Hit, Mentions};
 
 use super::{EDGE, Piece, Reader, words};
-use crate::bar::{frame, top};
+use crate::bar::{frame, left, top};
 use crate::scholar::{Question, is_name};
 use crate::settings::FAMILIES;
 use crate::press::Button;
@@ -118,7 +118,7 @@ impl Reader {
     }
 
     pub(super) fn pressed(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let edge = frame(window);
+        let edge = left(window);
         let (x, y) = (f32::from(event.position.x) - edge, f32::from(event.position.y) - top(window));
         window.focus(&self.focus, cx);
         cx.notify();
@@ -196,7 +196,7 @@ impl Reader {
             return;
         }
         let (x, y) = press.at;
-        let width = f32::from(window.viewport_size().width) - 2.0 * frame(window);
+        let width = f32::from(window.viewport_size().width) - frame(window) - left(window);
         if self.is_on_ribbon(x, y, width) {
             return self.toggle_bookmark(cx);
         }

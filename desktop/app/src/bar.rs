@@ -15,6 +15,8 @@ const BAR: f32 = 34.0;
 const GRIP: f32 = 5.0;
 const CORNER: f32 = 14.0;
 pub const ROUND: f32 = 12.0;
+/// How wide the rail is.
+pub const RAIL: f32 = 256.0;
 
 /// These leave it to the app too, but their windows are moved and closed with
 /// keys, and a bar would only take room.
@@ -36,6 +38,24 @@ pub fn needed(window: &Window) -> Option<Tiling> {
 /// Around the sheet, at its sides and below.
 pub fn frame(window: &Window) -> f32 {
     if window.is_fullscreen() { 0.0 } else { FRAME }
+}
+
+thread_local! {
+    static DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the rail stands beside the sheet, rather than over it.
+pub fn is_docked() -> bool {
+    DOCKED.get()
+}
+
+pub fn dock(is_docked: bool) {
+    DOCKED.set(is_docked);
+}
+
+/// Where the sheet begins.
+pub fn left(window: &Window) -> f32 {
+    if is_docked() { RAIL } else { frame(window) }
 }
 
 /// Above the sheet.

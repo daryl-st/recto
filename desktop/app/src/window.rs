@@ -20,11 +20,14 @@ use crate::settings::FAMILIES;
 use crate::shortcuts::{Done, Shortcuts};
 use crate::study::{self, Study, Subject, Turn};
 use crate::press::{self, Button};
-use crate::theme::{color, palette};
+use crate::rail::Spot;
+use crate::theme::{self, Light, color, palette};
 use crate::worker::{Answer, Ask, Place};
 
 /// Folders are looked through again when the window is come back to.
 const STALE: Duration = Duration::from_secs(30);
+/// Narrower than this, the rail would take too much of the page.
+const ROOMY: f32 = 960.0;
 /// With a sync folder, while Recto is open.
 const SYNCED_EVERY: Duration = Duration::from_secs(60);
 
@@ -79,11 +82,16 @@ pub struct Recto {
     coming: Glide,
     message: Option<String>,
     looked: Instant,
+    rail: gpui::ScrollHandle,
+    /// The light in the room: which one, and how far it has come.
+    light: Option<Light>,
+    dawn: Glide,
 }
 
 impl Recto {
     pub fn new(reader: Entity<Reader>, errands: Sender<Errand>, questions: Sender<Question>, enters: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = cx.new(|cx| Home::new(reader.clone(), errands.clone(), cx));
+        reader.update(cx, |reader, _| reader.home = Some(home.downgrade()));
         cx.subscribe_in(&reader, window, |this, _, _: &Leave, window, cx| this.leave_book(window, cx)).detach();
         cx.subscribe_in(&home, window, |this, _, wish: &Wish, window, cx| match wish {
             Wish::Open(book) => this.open_known(book.id, book.uri.clone().into(), window, cx),
@@ -91,6 +99,12 @@ impl Recto {
             Wish::Study(subject) => this.go_study(*subject, None, window, cx),
             Wish::Shortcuts => this.go_shortcuts(window, cx),
             Wish::Reading => this.go_reading(window, cx),
+            Wish::Desk => {
+                if this.view != View::Desk {
+                    this.show_desk(window, cx);
+                }
+            }
+            Wish::Find => this.find(window, cx),
             Wish::PickFile => this.pick(Pick::File, cx),
             Wish::PickFolder => this.pick(Pick::Folder, cx),
             Wish::SyncFolder => this.pick(Pick::Sync, cx),
@@ -168,7 +182,7 @@ impl Recto {
             view: if enters { View::Book } else { View::Desk },
             came_from: View::Desk,
             enters,
-            coming: Glide::still(1.0), message: None, looked: Instant::now() };
+            coming: Glide::still(1.0), message: None, looked: Instant::now(), rail: gpui::ScrollHandle::new(), light: None, dawn: Glide::still(1.0) };
         this.look();
         this.focus(window, cx);
         if enters {
@@ -650,6 +664,13 @@ impl Recto {
             Command::Quit => window.remove_window(),
             Command::Fullscreen => window.toggle_fullscreen(),
             Command::Shortcuts => self.go_shortcuts(window, cx),
+            Command::Rail => {
+                let in_book = self.view == View::Book;
+                self.reader.update(cx, |reader, cx| {
+                    reader.change(cx, |own| if in_book { own.rail_in_book = !own.rail_in_book } else { own.rail = !own.rail });
+                    reader.close_all(cx);
+                });
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -679,9 +700,25 @@ fn listen(this: gpui::WeakEntity<Recto>, window: &mut Window) {
 
 impl Render for Recto {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let now = Instant::now();
-        if !self.coming.is_done(now) {
+        let scale = window.scale_factor();
+        let settings = &self.reader.read(cx).settings;
+        let (theme, rail) = (settings.theme.clone(), if self.view == View::Book { settings.rail_in_book } else { settings.rail });
+        let is_empty = self.home.read(cx).library.books.is_empty();
+        bar::dock(rail && !is_empty && f32::from(window.viewport_size().width) >= ROOMY);
+        let plain = palette(&theme, window.appearance());
+        let light = self.home.update(cx, |home, cx| {
+            let book = home.current(cx).map(|index| home.library.books[index].id)?;
+            home.light(book, plain, scale)
+        });
+        if light != self.light {
+            self.light = light;
+            self.dawn = Glide::still(0.0);
+            self.dawn.toward(1.0, !cx.reduce_motion());
+        }
+        theme::shine(self.light.map(|light| (light, self.dawn.at(now))));
+        let colors = palette(&theme, window.appearance());
+        if !self.coming.is_done(now) || !self.dawn.is_done(now) {
             window.request_animation_frame();
         }
         let view = match self.view {
@@ -691,6 +728,19 @@ impl Render for Recto {
             View::Reading => self.reading.clone().into_any_element(),
             View::Shortcuts => self.shortcuts.clone().into_any_element(),
         };
+        // In a book the reader draws the rail, as its keys go there.
+        let places = (bar::is_docked() && self.view != View::Book).then(|| {
+            let spot = match self.view {
+                View::Desk => Spot::Desk,
+                View::Reading => Spot::Reading,
+                View::Study if self.study.read(cx).subject == Subject::Notes => Spot::Notes,
+                View::Study => Spot::Search,
+                View::Book | View::Shortcuts => Spot::Elsewhere,
+            };
+            let open = self.home.read(cx).current_id(cx);
+            let (top, scroll) = (bar::top(window), self.rail.clone());
+            self.home.update(cx, |home, cx| home.places(spot, open, &scroll, colors, scale, cx)).absolute().left_0().top(px(top.max(14.0))).bottom(px(10.0)).w(px(bar::RAIL))
+        });
         let this = cx.weak_entity();
         let own = bar::needed(window);
         if self.is_round != own.is_some() {
@@ -707,6 +757,7 @@ impl Render for Recto {
             }))
             .child(canvas(|_, _, _| (), move |_, _, window, _| listen(this, window)).absolute().size_0())
             .child(div().size_full().opacity(self.coming.at(now)).child(view))
+            .children(places)
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
                 let word = |id: &'static str| div().id(id).press(id, colors).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
                     .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);

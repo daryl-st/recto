@@ -25,7 +25,7 @@ use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
-use crate::bar::{frame, top};
+use crate::bar::{RAIL, frame, is_docked, left, top};
 use crate::keys::{Command, Group, shown};
 use crate::motion::Glide;
 use crate::scholar::{Anchors, Question, Reply};
@@ -211,6 +211,10 @@ pub struct Reader {
     contents: Panel,
     look: Panel,
     toc_scroll: ScrollHandle,
+    /// The entry the rail shows.
+    toc_at: usize,
+    /// Has the covers of the other books.
+    pub home: Option<gpui::WeakEntity<crate::home::Home>>,
     marks_scroll: ScrollHandle,
     look_scroll: ScrollHandle,
     note: Option<Note>,
@@ -297,6 +301,8 @@ impl Reader {
             contents: panel(),
             look: panel(),
             toc_scroll: ScrollHandle::new(),
+            toc_at: 0,
+            home: None,
             marks_scroll: ScrollHandle::new(),
             look_scroll: ScrollHandle::new(),
             note: None,
@@ -923,6 +929,9 @@ impl Reader {
 
     fn slide(&mut self, side: Side, open: bool, by_edge: bool, cx: &mut Context<Self>) {
         let moves = !cx.reduce_motion();
+        if open && side == Side::Contents && is_docked() {
+            return;
+        }
         if open && side == Side::Contents && !self.contents.is_open() {
             self.toc_scroll.scroll_to_top_of_item(self.entry().saturating_sub(4));
         }
@@ -934,7 +943,7 @@ impl Reader {
         }
     }
 
-    fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
         let any = self.contents.is_open() || self.look.is_open() || self.note.is_some();
         let any = self.put_away(cx) || any;
         self.slide(Side::Contents, false, false, cx);
@@ -1071,7 +1080,7 @@ impl Reader {
         let frame = frame(window);
         if self.press.is_some() {
             if event.pressed_button == Some(MouseButton::Left) {
-                return self.dragged(x - frame, y - top(window), cx);
+                return self.dragged(x - left(window), y - top(window), cx);
             }
             // Let go outside the window.
             self.press = None;
@@ -1093,8 +1102,8 @@ impl Reader {
         if self.look.by_edge && x < width - PANEL - 60.0 {
             self.slide(Side::Look, false, false, cx);
         }
-        let (x, y) = (x - frame, y - top(window));
-        let over = (self.link_at(x, y).is_some(), self.is_on_text(x, y), self.is_on_ribbon(x, y, width - 2.0 * frame));
+        let (x, y) = (x - left(window), y - top(window));
+        let over = (self.link_at(x, y).is_some(), self.is_on_text(x, y), self.is_on_ribbon(x, y, width - frame - left(window)));
         if over != (self.over_link, self.over_text, self.over_ribbon) {
             (self.over_link, self.over_text, self.over_ribbon) = over;
             cx.notify();
@@ -1338,7 +1347,7 @@ impl Reader {
     }
 
     /// The panel on the left, around the part of it that is open.
-    fn around_parts(&self, words: gpui::Div, body: gpui::AnyElement, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+    fn around_parts(&self, words: gpui::Div, body: gpui::AnyElement, colors: Palette, scale: f32, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let book = self.book.as_ref()?;
         let head = div().px(px(24.0)).pt(px(26.0)).pb(px(12.0))
             .child(div().font_family(FAMILIES[0].1).text_size(px(20.0)).line_height(relative(1.25)).child(book.title.clone()))
@@ -1352,7 +1361,9 @@ impl Reader {
                 this.close_all(cx);
                 cx.emit(Leave);
             }));
-        Some(div().id("contents").flex().flex_col().child(head).child(words).child(body).child(open))
+        let id = book.id;
+        let strip = self.home.as_ref().and_then(|home| home.update(cx, |home, cx| home.strip(Some(id), colors, scale, cx)).ok().flatten());
+        Some(div().id("contents").flex().flex_col().children(strip.map(|strip| strip.px(px(12.0)).pt(px(16.0)))).child(head).child(words).child(body).child(open))
     }
 
     pub fn jump_to_entry(&mut self, chapter: usize, anchor: Option<&str>, cx: &mut Context<Self>) {
@@ -1512,7 +1523,7 @@ impl Render for Reader {
         }
         let (frame, top) = (frame(window), top(window));
         let size = window.viewport_size();
-        let (width, height) = (f32::from(size.width) - 2.0 * frame, f32::from(size.height) - frame - top);
+        let (width, height) = (f32::from(size.width) - frame - left(window), f32::from(size.height) - frame - top);
         let now = Instant::now();
         self.fit(width, height, now, cx);
         self.roll_on(now, cx);
@@ -1533,7 +1544,12 @@ impl Render for Reader {
             window.on_next_frame(|_, _| crate::report("first page"));
         }
         let is_slid = |panel: &Panel| panel.is_open() || !panel.glide.is_done(now);
-        let contents = if is_slid(&self.contents) { self.parts(colors, cx) } else { None };
+        let docked = is_docked();
+        if docked && self.toc_at != self.entry() {
+            self.toc_at = self.entry();
+            self.toc_scroll.scroll_to_top_of_item(self.toc_at.saturating_sub(5));
+        }
+        let contents = if docked || is_slid(&self.contents) { self.parts(colors, window.scale_factor(), cx) } else { None };
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
@@ -1547,7 +1563,7 @@ impl Render for Reader {
         let look = is_slid(&self.look).then(|| self.look(colors, cx));
 
         div().size_full().relative().bg(color(colors.surface)).text_color(color(colors.ink)).font_family(FAMILIES[1].1)
-            .p(px(frame)).pt(px(top)).track_focus(&self.focus)
+            .p(px(frame)).pl(px(left(window))).pt(px(top)).track_focus(&self.focus)
             .id("reader").role(Role::Document).aria_label(self.book.as_ref().map(|book| book.title.clone()).unwrap_or_default())
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))
@@ -1575,7 +1591,13 @@ impl Render for Reader {
                     .children(card)
                     .children(self.note.as_ref().map(|note| self.note(note, colors, width, height, cx))),
             )
-            .children(contents.map(|inside| self.slid(Side::Contents, inside, top, colors, now)))
+            .children(contents.map(|inside| {
+                if docked {
+                    inside.tab_group().tab_index(-1).tab_stop(false).absolute().left_0().top(px(top - frame)).bottom(px(frame)).w(px(RAIL)).into_any_element()
+                } else {
+                    self.slid(Side::Contents, inside, top, colors, now).into_any_element()
+                }
+            }))
             .children(look.map(|inside| self.slid(Side::Look, inside, top, colors, now)))
     }
 }

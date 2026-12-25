@@ -44,9 +44,112 @@ pub const PALETTES: [Palette; 12] = [
 pub fn palette(name: &str, appearance: WindowAppearance) -> Palette {
     let is_dark = matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
     let name = if name == "Auto" { if is_dark { "Dusk" } else { "Paper" } } else { name };
-    PALETTES.into_iter().find(|p| p.name == name).unwrap_or(PALETTES[0])
+    let palette = PALETTES.into_iter().find(|p| p.name == name).unwrap_or(PALETTES[0]);
+    match LIGHT.get() {
+        Some((light, part)) => {
+            let strength = if palette.dark { 0.42 } else { 0.85 } * part;
+            Palette { surface: tint(palette.surface, light, strength), line: tint(palette.line, light, strength), ..palette }
+        }
+        None => palette,
+    }
+}
+
+/// A color as amounts of red, green and blue light.
+pub type Light = [f32; 3];
+
+thread_local! {
+    /// What falls from the cover of the book at hand on all that is around it.
+    static LIGHT: std::cell::Cell<Option<(Light, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn shine(light: Option<(Light, f32)>) {
+    LIGHT.set(light);
+}
+
+fn linear(value: u8) -> f32 {
+    let part = f32::from(value) / 255.0;
+    if part <= 0.04045 { part / 12.92 } else { ((part + 0.055) / 1.055).powf(2.4) }
+}
+
+fn brightness(light: Light) -> f32 {
+    0.2126 * light[0] + 0.7152 * light[1] + 0.0722 * light[2]
+}
+
+/// Mixes some of a light into a color, which stays as bright as it was, so
+/// that text on it reads as well as before.
+fn tint(value: u32, light: Light, strength: f32) -> u32 {
+    let base = [16, 8, 0].map(|shift| linear((value >> shift) as u8));
+    let (wanted, has) = (brightness(base), brightness(light).max(0.001));
+    let same = if has >= wanted {
+        light.map(|part| part * wanted / has)
+    } else {
+        let white = (wanted - has) / (1.0 - has);
+        light.map(|part| part + (1.0 - part) * white)
+    };
+    let mixed = [0, 1, 2].map(|i| base[i] + (same[i] - base[i]) * strength);
+    mixed.into_iter().fold(0, |all, part| {
+        let part = part.clamp(0.0, 1.0);
+        let part = if part <= 0.0031308 { part * 12.92 } else { 1.055 * part.powf(1.0 / 2.4) - 0.055 };
+        all << 8 | (part * 255.0).round() as u32
+    })
+}
+
+/// The color a cover is remembered by, from its pixels as blue, green, red
+/// and alpha. Nothing if it is gray.
+pub fn light_of(pixels: &[u8]) -> Option<Light> {
+    const HUES: usize = 24;
+    let mut bins = [(0.0_f32, [0.0_f32; 3]); HUES];
+    let step = (pixels.len() / 4 / 4000).max(1);
+    let mut seen = 0.0;
+    for pixel in pixels.as_chunks::<4>().0.iter().step_by(step) {
+        let [blue, green, red] = [pixel[0], pixel[1], pixel[2]].map(f32::from);
+        let (most, least) = (red.max(green).max(blue), red.min(green).min(blue));
+        seen += 1.0;
+        let vivid = most - least;
+        if vivid < 24.0 {
+            continue;
+        }
+        let hue = if most == red { ((green - blue) / vivid).rem_euclid(6.0) } else if most == green { (blue - red) / vivid + 2.0 } else { (red - green) / vivid + 4.0 };
+        let bin = &mut bins[(hue / 6.0 * HUES as f32) as usize % HUES];
+        let weight = vivid / 255.0;
+        bin.0 += weight;
+        for (sum, part) in bin.1.iter_mut().zip([pixel[2], pixel[1], pixel[0]]) {
+            *sum += linear(part) * weight;
+        }
+    }
+    let (weight, sum) = bins.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    (weight > seen * 0.02).then(|| sum.map(|part| part / weight))
 }
 
 pub fn color(value: u32) -> Hsla {
     rgb(value).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn light_changes_the_hue_and_not_the_brightness() {
+        let bright = |value: u32| brightness([16, 8, 0].map(|shift| linear((value >> shift) as u8)));
+        for palette in PALETTES {
+            for light in [[0.02, 0.05, 0.4], [0.6, 0.1, 0.02], [0.1, 0.5, 0.1]] {
+                for value in [palette.surface, palette.line] {
+                    let after = tint(value, light, 0.5);
+                    assert!((bright(after) - bright(value)).abs() < 0.012, "{} {value:06x} {after:06x}", palette.name);
+                }
+            }
+        }
+        assert_eq!(tint(0x26201B, [0.1, 0.5, 0.1], 0.0), 0x26201B);
+    }
+
+    #[test]
+    fn a_cover_gives_its_main_color() {
+        let blue: Vec<u8> = [200, 60, 20, 255].repeat(600);
+        let red: Vec<u8> = [20, 20, 210, 255].repeat(200);
+        let light = light_of(&[blue, red].concat()).unwrap_or_default();
+        assert!(light[2] > light[1] && light[1] > light[0]);
+        assert_eq!(light_of(&[90, 92, 88, 255].repeat(500)), None);
+        assert_eq!(light_of(&[]), None);
+    }
 }

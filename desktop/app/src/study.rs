@@ -13,7 +13,7 @@ use gpui::{
 use recto_core::{Annotation, Hit, MarkedBook, ShelfBook};
 
 use crate::field::{Field, Typed};
-use crate::bar::{frame, top};
+use crate::bar::{frame, left, top};
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::{Reader, marker, snippet};
@@ -429,7 +429,7 @@ impl Render for Study {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let frame = frame(window);
-        let width = f32::from(window.viewport_size().width) - 2.0 * frame;
+        let width = f32::from(window.viewport_size().width) - frame - left(window);
         // A column that reads well, whatever the window.
         let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 720.0).floor();
         let nothing = (self.subject == Subject::Notes && self.rows.is_empty()).then_some(match self.marked.is_empty() {
@@ -437,7 +437,7 @@ impl Render for Study {
             false => "Nothing like that among your notes.",
         });
         let rows = cx.processor(move |this: &mut Self, index: usize, _, cx| this.row(index, colors, content, cx));
-        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).id("study-page").role(Role::Group).aria_label("Notes and search").on_key_down(cx.listener(Self::key)).child(
+        div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("study-page").role(Role::Group).aria_label("Notes and search").on_key_down(cx.listener(Self::key)).child(
             div().id("study").size_full().overflow_hidden().flex().flex_col().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Turn::Leave)))

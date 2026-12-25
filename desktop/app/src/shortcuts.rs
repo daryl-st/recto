@@ -3,7 +3,7 @@
 
 use gpui::{Role, ScrollHandle, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, MouseButton, Render, SharedString, Stateful, Window, div, prelude::*, px, relative};
 
-use crate::bar::{frame, top};
+use crate::bar::{frame, left, top};
 use crate::keys::{Command, Group, name, of, shown};
 use crate::reader::Reader;
 use crate::settings::FAMILIES;
@@ -126,7 +126,7 @@ impl Render for Shortcuts {
         let settings = &self.reader.read(cx).settings;
         let (colors, is_usual) = (palette(&settings.theme, window.appearance()), settings.keys.is_usual());
         let frame = frame(window);
-        let width = f32::from(window.viewport_size().width) - 2.0 * frame;
+        let width = f32::from(window.viewport_size().width) - frame - left(window);
         let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1120.0).floor();
         let is_wide = content >= 860.0;
         let word = |id: &'static str| -> Stateful<gpui::Div> {
@@ -151,7 +151,7 @@ impl Render for Shortcuts {
                 div().mt(px(34.0)).flex().gap(px(if is_wide { 72.0 } else { 38.0 })).when(!is_wide, |both| both.flex_col())
                     .child(if is_wide { first.flex_1() } else { first }).child(if is_wide { second.flex_1() } else { second }),
             );
-        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).id("shortcuts-page").role(Role::Group).aria_label("Keyboard shortcuts").on_key_down(cx.listener(Self::key)).child(
+        div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("shortcuts-page").role(Role::Group).aria_label("Keyboard shortcuts").on_key_down(cx.listener(Self::key)).child(
             scroller("shortcuts", &self.scroll).size_full().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Done)))

@@ -71,6 +71,7 @@ commands! {
 
     Find Everywhere "find" "Go to a book or chapter, or do something" ["ctrl-k"];
     Shortcuts Everywhere "shortcuts" "These shortcuts" ["?", "f1"];
+    Rail Everywhere "rail" "Rail at the side" ["ctrl-b"];
     OpenFile Everywhere "openFile" "Open a file" ["ctrl-o"];
     Fullscreen Everywhere "fullscreen" "Full screen" ["f11", "f"];
     Quit Everywhere "quit" "Quit" ["ctrl-q", "ctrl-w"];

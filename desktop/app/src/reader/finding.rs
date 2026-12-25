@@ -5,6 +5,7 @@ use recto_core::Hit;
 
 use super::marking::marker;
 use super::{Reader, Side};
+use crate::bar::is_docked;
 use crate::scholar::{LIMIT, Question};
 use crate::settings::FAMILIES;
 use crate::press::{Button, scroller};
@@ -61,7 +62,8 @@ impl Reader {
     /// Opens the panel at a part of it, or closes it if that is there already.
     pub(super) fn toggle_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
         self.put_away(cx);
-        let closes = self.contents.is_open() && self.part == part;
+        // Beside the page it stays.
+        let closes = !is_docked() && self.contents.is_open() && self.part == part;
         self.show_part(part, window, cx);
         self.slide(Side::Contents, !closes, false, cx);
         if closes {
@@ -137,7 +139,7 @@ impl Reader {
     }
 
     /// Opened again, the list is where reading is.
-    pub(super) fn parts(&mut self, colors: Palette, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+    pub(super) fn parts(&mut self, colors: Palette, scale: f32, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let mut words = div().px(px(24.0)).pb(px(12.0)).flex().gap(px(20.0));
         for (part, name) in [(Part::Contents, "Contents"), (Part::Marks, "Notes"), (Part::Search, "Search")] {
             let is_chosen = part == self.part;
@@ -156,7 +158,7 @@ impl Reader {
             Part::Marks => self.marks_list(colors, cx).into_any_element(),
             Part::Search => self.hits_list(colors, cx).into_any_element(),
         };
-        self.around_parts(words, body, colors, cx)
+        self.around_parts(words, body, colors, scale, cx)
     }
 
     fn marks_list(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {

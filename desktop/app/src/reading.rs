@@ -16,7 +16,7 @@ use jiff::civil::Date;
 use crate::dates::{duration, number, of, spoken};
 use crate::diary::Diary;
 use crate::home::Home;
-use crate::bar::{frame, top};
+use crate::bar::{frame, left, top};
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::Reader;
@@ -393,7 +393,7 @@ impl Render for Reading {
         let settings = &self.reader.read(cx).settings;
         let (colors, goals) = (palette(&settings.theme, window.appearance()), settings.goals);
         let frame = frame(window);
-        let width = f32::from(window.viewport_size().width) - 2.0 * frame;
+        let width = f32::from(window.viewport_size().width) - frame - left(window);
         let content = (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1080.0).floor();
         let is_narrow = content < 720.0;
         let word = |id: &'static str, is_chosen: bool| -> Stateful<gpui::Div> {
@@ -426,7 +426,7 @@ impl Render for Reading {
                     );
             }
         }
-        div().size_full().p(px(frame)).pt(px(top(window))).track_focus(&self.focus).id("reading-page").role(Role::Group).aria_label("Reading").on_key_down(cx.listener(Self::key)).on_mouse_move(cx.listener(Self::moved)).child(
+        div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("reading-page").role(Role::Group).aria_label("Reading").on_key_down(cx.listener(Self::key)).on_mouse_move(cx.listener(Self::moved)).child(
             scroller("reading", &self.scroll).size_full().bg(color(colors.paper))
                 .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Leaf::Leave)))

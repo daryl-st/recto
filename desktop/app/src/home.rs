@@ -18,19 +18,21 @@ use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
 use crate::dates;
 use crate::librarian::{Errand, Library, Synced};
-use crate::bar::{frame, top};
-use crate::keys::{Command, Group, shown};
+use crate::bar::{frame, is_docked, left, top};
+use crate::keys::{Command, Group, Keys, shown};
 use crate::motion::Glide;
 use crate::reader::{EDGE, PANEL, Panel, Reader, panel};
 use crate::settings::FAMILIES;
 use crate::shelf::{Show, Sort, arrange};
 use crate::study::Subject;
 use crate::press::{Button, scroller};
-use crate::theme::{Palette, color, palette};
+use crate::theme::{Light, Palette, color, light_of, palette};
 use crate::worker::Place;
 
 /// Width over height.
 const COVER: f32 = 0.68;
+/// The slimmest a book on the shelf gets, which is also how high a board is.
+const SLIM: f32 = 0.62;
 /// Covers kept in memory, more than fit on a large screen.
 const KEPT: usize = 72;
 const LINES: usize = 6;
@@ -50,6 +52,9 @@ pub enum Wish {
     SyncFolder,
     Backup,
     Restore,
+    Desk,
+    /// The window that goes anywhere.
+    Find,
 }
 
 enum Row {
@@ -79,7 +84,7 @@ pub struct Home {
     pub library: Library,
     /// The library was read at least once.
     pub is_known: bool,
-    show: Show,
+    pub show: Show,
     rows: Vec<Row>,
     list: ListState,
     columns: usize,
@@ -88,6 +93,8 @@ pub struct Home {
     /// Covers by book and width, and when they were last seen.
     covers: HashMap<(i64, u32), Seen>,
     frames: u64,
+    /// The color of each cover that was seen, if it has one.
+    lights: HashMap<i64, Option<Light>>,
     passage: Option<Page>,
     passage_of: Option<(i64, Place, Format)>,
     selected: Option<i64>,
@@ -135,6 +142,7 @@ impl Home {
             cell: 0.0,
             covers: HashMap::new(),
             frames: 0,
+            lights: HashMap::new(),
             passage: None,
             passage_of: None,
             selected: None,
@@ -178,6 +186,7 @@ impl Home {
     }
 
     pub fn cover_came(&mut self, book: i64, width: u32, cover: Option<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) {
+        self.lights.entry(book).or_insert_with(|| cover.as_ref().and_then(|cover| light_of(cover.as_bytes(0)?)));
         let before = self.covers.insert((book, width), (cover, self.frames));
         if let Some((Some(old), _)) = before {
             _ = window.drop_image(old);
@@ -201,15 +210,41 @@ impl Home {
         cx.notify();
     }
 
+    pub fn keys(&self, cx: &gpui::App) -> Keys {
+        self.reader.read(cx).settings.keys.clone()
+    }
+
+    pub fn show_shelf(&mut self, show: Show, cx: &mut Context<Self>) {
+        self.show = show;
+        self.selected = None;
+        self.arrange(cx);
+    }
+
+    pub fn open_folders(&mut self, cx: &mut Context<Self>) {
+        self.slide_shelves(true, false, cx);
+    }
+
+    /// The light that falls from the cover of a book. It is looked at if it was not yet.
+    pub fn light(&mut self, book: i64, colors: Palette, scale: f32) -> Option<Light> {
+        if !self.lights.contains_key(&book) {
+            _ = self.cover_of(book, "", 46.0, colors, scale);
+        }
+        self.lights.get(&book).copied().flatten()
+    }
+
     fn sort(&self, cx: &Context<Self>) -> usize {
         self.reader.read(cx).settings.sort.min(Sort::ALL.len() - 1)
     }
 
     /// The book on top: the one that is open, or else the one read last.
-    pub fn current(&self, cx: &Context<Self>) -> Option<usize> {
+    pub fn current(&self, cx: &gpui::App) -> Option<usize> {
         let books = &self.library.books;
         let open = self.reader.read(cx).reading().and_then(|(id, _)| books.iter().position(|book| book.id == id));
         open.or_else(|| books.iter().position(|book| book.opened_at > 0 && !book.finished))
+    }
+
+    pub fn current_id(&self, cx: &gpui::App) -> Option<i64> {
+        self.current(cx).map(|index| self.library.books[index].id)
     }
 
     /// Fills the rows anew, as after a change of the library, order or width.
@@ -340,7 +375,7 @@ impl Home {
 
     fn moved(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let x = f32::from(event.position.x);
-        if event.pressed_button.is_none() && x < EDGE {
+        if event.pressed_button.is_none() && x < EDGE && !is_docked() {
             self.slide_shelves(true, true, cx);
         } else if self.shelves.by_edge && x > PANEL + 60.0 {
             self.slide_shelves(false, false, cx);
@@ -354,6 +389,15 @@ impl Home {
         let book = &self.library.books[index];
         let (id, uri, title) = (book.id, book.uri.clone(), book.title.clone());
         self.cover_from(id, Some(uri), &title, width, colors, scale)
+    }
+
+    /// The same as tall as the book really is.
+    fn standing(&mut self, index: usize, width: f32, colors: Palette, scale: f32) -> gpui::Div {
+        let id = self.library.books[index].id;
+        let cover = self.cover(index, width, colors, scale);
+        let size = self.covers.get(&(id, (width * scale).ceil() as u32)).and_then(|(cover, _)| Some(cover.as_ref()?.size(0)));
+        let shape = size.map_or(COVER, |size| size.width.0 as f32 / size.height.0.max(1) as f32).clamp(SLIM, 1.0);
+        cover.h(px((width / shape).round()))
     }
 
     /// The same of a book that may not be on the shelf any more.
@@ -399,7 +443,8 @@ impl Home {
                 .text_color(color(colors.muted)).child(title.clone()).into_any_element(),
             Some(Row::Books(books)) => {
                 let books = books.clone();
-                let mut row = div().flex().gap(px(GAP)).pb(px(26.0));
+                let board = div().absolute().top(px((self.cell / SLIM).round())).left(px(-16.0)).right(px(-16.0)).h(px(4.0)).rounded(px(2.0)).bg(color(colors.line)).shadow_sm();
+                let mut row = div().relative().flex().gap(px(GAP)).pb(px(30.0)).child(board);
                 for book in books {
                     row = row.child(self.book(book, colors, window, cx));
                 }
@@ -486,9 +531,7 @@ impl Home {
                 continue;
             }
             shows = shows.child(word(format!("show {show:?}").into(), name.into(), show == self.show).on_click(cx.listener(move |this, _, _, cx| {
-                this.show = show;
-                this.selected = None;
-                this.arrange(cx);
+                this.show_shelf(show, cx);
             })));
         }
         let sort = self.sort(cx);
@@ -510,6 +553,15 @@ impl Home {
             })));
         }
         let is_first = !matches!(self.rows.first(), Some(Row::Current(_)));
+        if is_docked() {
+            // The rail has the rest.
+            let fixed = Show::FIXED.into_iter().find(|(show, _)| *show == self.show).map(|(_, name)| name.to_owned());
+            let name = fixed.or_else(|| self.library.collections.iter().find(|c| self.show == Show::Collection(c.id)).map(|c| c.name.clone())).unwrap_or_default();
+            return div().pb(px(26.0))
+                .child(div().flex().items_center().child(div().flex_1().font_family(FAMILIES[0].1).text_size(px(22.0)).child(name)).child(order))
+                .when(self.sorting, |bar| bar.child(orders))
+                .into_any_element();
+        }
         div().pb(px(22.0)).when(!is_first, |bar| bar.border_t_1().border_color(color(colors.line)).pt(px(14.0)))
             .child(div().flex().flex_wrap().justify_end().gap_x(px(28.0)).child(shows.min_w(px(180.0))).child(div().flex().flex_none().gap(px(22.0)).child(order).child(notes).child(reading).child(search).child(folders)))
             .when(self.sorting, |bar| bar.child(orders))
@@ -518,7 +570,7 @@ impl Home {
 
     fn book(&mut self, index: usize, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let width = self.cell;
-        let cover = self.cover(index, width, colors, window.scale_factor());
+        let cover = self.standing(index, width, colors, window.scale_factor());
         let book = &self.library.books[index];
         let id = book.id;
         let is_selected = self.selected == Some(id);
@@ -535,12 +587,12 @@ impl Home {
         });
         div().id(("book", id as u64)).press(name, colors).when(is_selected, |book| book.aria_active_descendant()).w(px(width)).flex_none().cursor(CursorStyle::PointingHand)
             .child(
-                div().rounded(px(6.0)).border_2().m(px(-4.0)).p(px(2.0))
+                div().h(px((width / SLIM).round())).flex().flex_col().justify_end().child(div().rounded(px(6.0)).border_2().m(px(-4.0)).p(px(2.0))
                     .border_color(if is_selected { color(colors.accent) } else { gpui::transparent_black() })
-                    .when(!is_selected, |ring| ring.hover(|ring| ring.border_color(color(colors.line))))
-                    .child(cover),
+                    .when(!is_selected, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.5))))
+                    .child(cover)),
             )
-            .child(div().mt(px(12.0)).text_size(px(14.0)).line_height(relative(1.3)).font_family(FAMILIES[0].1).line_clamp(2).child(shown_title(&book.title)))
+            .child(div().mt(px(16.0)).text_size(px(14.0)).line_height(relative(1.3)).font_family(FAMILIES[0].1).line_clamp(2).child(shown_title(&book.title)))
             .child(div().mt(px(2.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(book.author.clone()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.close_all(cx) && let Some(book) = this.library.books.iter().find(|book| book.id == id) {
@@ -679,7 +731,7 @@ impl Home {
 
     /// How wide the shelf is.
     fn content(&self, window: &Window) -> f32 {
-        let width = f32::from(window.viewport_size().width) - 2.0 * frame(window);
+        let width = f32::from(window.viewport_size().width) - frame(window) - left(window);
         (width - 2.0 * (width * 0.07).clamp(20.0, 96.0)).clamp(200.0, 1180.0).floor()
     }
 
@@ -774,7 +826,7 @@ impl Render for Home {
         let is_empty = self.is_known && self.library.books.is_empty() && self.library.folders.is_empty();
         let (frame, top) = (frame(window), top(window));
         let shelf = list(self.list.clone(), cx.processor(|this, index, window, cx| this.row(index, window, cx))).size_full();
-        div().size_full().relative().p(px(frame)).pt(px(top)).track_focus(&self.focus)
+        div().size_full().relative().p(px(frame)).pl(px(crate::bar::left(window))).pt(px(top)).track_focus(&self.focus)
             .id("home").role(Role::Group).aria_label("Your books")
             .on_key_down(cx.listener(Self::key))
             .on_mouse_move(cx.listener(Self::moved))

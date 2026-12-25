@@ -61,11 +61,15 @@ pub struct Settings {
     pub keys: Keys,
     /// Order of the shelf, one of [`crate::shelf::Sort::ALL`].
     pub sort: usize,
+    /// The rail stays beside the shelf and the other pages.
+    pub rail: bool,
+    /// It also stays while a book is open.
+    pub rail_in_book: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), keys: Keys::default(), sort: 0 }
+        Self { theme: "Auto".into(), family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false }
     }
 }
 
@@ -115,6 +119,8 @@ impl Settings {
             goals: Goals::from_json(value),
             keys: Keys::from_json(&value["keys"]),
             sort: number("sort", 0).min(4),
+            rail: flag("rail", default.rail),
+            rail_in_book: flag("railInBook", default.rail_in_book),
         }
     }
 
@@ -150,6 +156,7 @@ impl Settings {
             "measure": self.measure, "justify": self.justify, "bookStyle": self.book_style, "spread": self.spread,
             "scroll": self.scroll, "print": self.print,
             "rightToLeft": self.right_to_left.iter().map(|(id, is)| (id.to_string(), json!(is))).collect::<serde_json::Map<_, _>>(), "sort": self.sort,
+            "rail": self.rail, "railInBook": self.rail_in_book,
         });
         self.goals.write(&mut value);
         value["keys"] = self.keys.to_json();

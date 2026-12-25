@@ -204,6 +204,15 @@ After Stage 6: every shortcut is in one table (`app/src/keys.rs`) and on one pag
 - [ ] Heard with a real screen reader (Orca)
 - [x] Budgets measured again (December 25, mains power): first page 90 to 100 ms, 106 MB while reading, no work at rest, 3 of 900 frames over 25 ms (1 of 900 before the names and the ring), program 56 MB
 
+### Experiment: a desk with a rail (branch `desktop-ui`, December 25)
+
+Asked for by the user: keep the calm, but go beyond the phone's design. Not decided yet; `desktop` keeps the design as it was.
+
+- [x] A rail at the left (`app/src/rail.rs`). On top the covers of the books that were begun, always in the same order; below them the shelves, collections and pages, or in a book its contents, notes and search. It stays beside the desk and folds away in a book, where the edge or C brings it over the page. Ctrl+B keeps it or hides it, apart for the desk and for books. Under 960 px it folds away by itself
+- [x] The frame, the panels and the lines take on some of the main color of the cover (`tint` in `app/src/theme.rs`). They stay as bright as before, so contrast is the same; the paper does not change
+- [x] Books stand on a board, each as tall as its cover
+- [ ] The user's judgment, then the next step
+
 ### Later, the bigger things
 
 Two books side by side, tabs, editing details and covers in bulk, reading aloud, look backs, importing from other apps, more dictionaries.

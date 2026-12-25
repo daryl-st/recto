@@ -38,7 +38,7 @@ const KEPT: usize = 72;
 const LINES: usize = 6;
 /// Book cloth for books without a cover, and the thread of their titles.
 const CLOTH: [u32; 6] = [0x7C3B26, 0x5B5A34, 0x2F5350, 0x6B4A2B, 0x5E3347, 0x3D4A63];
-const THREAD: u32 = 0xFFF6E9;
+pub const THREAD: u32 = 0xFFF6E9;
 
 pub enum Wish {
     Open(ShelfBook),
@@ -218,6 +218,11 @@ impl Home {
         self.show = show;
         self.selected = None;
         self.arrange(cx);
+    }
+
+    /// Whether the panel with the folders is where the rail is.
+    pub fn covers_rail(&self, now: Instant) -> bool {
+        self.shelves.is_open() || !self.shelves.glide.is_done(now)
     }
 
     pub fn open_folders(&mut self, cx: &mut Context<Self>) {
@@ -424,8 +429,7 @@ impl Home {
                 // White covers glare in the dark.
                 .when(colors.dark, |frame| frame.child(div().absolute().inset_0().rounded(px(4.0)).bg(gpui::black().opacity(0.18)))),
             None => {
-                let cloth = CLOTH[title.bytes().fold(7usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into())) % CLOTH.len()];
-                frame.bg(color(cloth)).p(px(width * 0.1)).child(
+                frame.bg(color(cloth(title))).p(px(width * 0.1)).child(
                     div().font_family(FAMILIES[0].1).text_size(px((width * 0.1).clamp(9.0, 20.0))).line_height(relative(1.4))
                         .text_color(color(THREAD)).line_clamp(6).child(shown_title(title)),
                 )
@@ -453,15 +457,19 @@ impl Home {
             Some(Row::Nothing(text)) => div().py(px(30.0)).text_size(px(15.0)).text_color(color(colors.muted)).child(*text).into_any_element(),
             None => div().into_any_element(),
         };
-        let top = if index == 0 { 56.0 } else { 0.0 };
-        div().w_full().flex().justify_center().pt(px(top)).child(div().w(px(content)).child(inside)).into_any_element()
+        let top = if index == 0 { 60.0 } else { 0.0 };
+        let is_current = matches!(self.rows.get(index), Some(Row::Current(_)));
+        // The shelf is a sheet that lies below the book, on the same desk.
+        let lies = index == 1 && matches!(self.rows.first(), Some(Row::Current(_)));
+        div().w_full().when(is_current || lies, |row| row.bg(color(colors.surface))).child(div().w_full().flex().justify_center().pt(px(top))
+            .when(lies, |row| row.pt(px(30.0)).bg(color(colors.paper)).rounded_t(px(16.0))).child(div().w(px(content)).child(inside))).into_any_element()
     }
 
     /// The passage where reading stopped, set as on the page.
     fn current_row(&mut self, index: usize, content: f32, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let is_narrow = content < 620.0;
-        let cover_width = if is_narrow { 96.0 } else { 208.0 };
-        let space = if is_narrow { 22.0 } else { 48.0 };
+        let cover_width = if is_narrow { 96.0 } else { 236.0 };
+        let space = if is_narrow { 22.0 } else { 56.0 };
         let width = (content - cover_width - space).min(600.0);
         let reader = self.reader.read(cx);
         let book = self.library.books[index].clone();
@@ -483,16 +491,17 @@ impl Home {
                 Paint { palette: colors, family, pictures: &pictures, opacity: 1.0 }.page(page, bounds.origin, window);
             }
         });
-        let paper = color(colors.paper);
+        let paper = color(colors.surface);
+        let part = reader.part_now().filter(|_| is_open);
         let state = if book.finished { "Finished".to_owned() } else { format!("{:.0}% read", book.progress * 100.0) };
-        let cover = self.cover(index, cover_width, colors, window.scale_factor());
+        let cover = self.standing(index, cover_width, colors, window.scale_factor()).shadow_lg();
         let id = book.id;
         let name = [if book.finished { "Read again" } else { "Go on reading" }, &shown_title(&book.title), &book.author, &state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
-        div().id("current").press(name, colors).flex().gap(px(space)).pb(px(64.0)).cursor(CursorStyle::PointingHand)
+        div().id("current").press(name, colors).flex().gap(px(space)).pb(px(52.0)).cursor(CursorStyle::PointingHand)
             .child(cover)
             .child(
                 div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().font_family(FAMILIES[0].1).text_size(px(if is_narrow { 22.0 } else { 32.0 })).line_height(relative(1.2)).line_clamp(3).child(shown_title(&book.title)))
+                    .child(div().font_family(FAMILIES[0].1).text_size(px(if is_narrow { 22.0 } else { 42.0 })).line_height(relative(1.15)).line_clamp(2).child(shown_title(&book.title)))
                     .child(div().mt(px(6.0)).text_size(px(14.0)).text_color(color(colors.muted)).truncate().child(book.author.clone()))
                     .child(
                         div().relative().mt(px(if is_narrow { 14.0 } else { 26.0 })).w(px(width)).h(px(height)).child(passage.size_full())
@@ -502,9 +511,10 @@ impl Home {
                             ))),
                     )
                     .child(
-                        div().mt(px(14.0)).flex().items_center().gap(px(16.0)).text_size(px(14.0))
-                            .child(div().text_color(color(colors.accent)).child(if book.finished { "Read again" } else { "Go on reading" }))
-                            .child(div().text_color(color(colors.muted)).child(state)),
+                        div().mt(px(20.0)).flex().items_center().gap(px(18.0)).text_size(px(14.0))
+                            .child(div().flex_none().h(px(40.0)).px(px(18.0)).rounded(px(8.0)).flex().items_center().bg(color(colors.accent)).text_color(color(colors.on_accent))
+                                .child(if book.finished { "Read again" } else { "Go on reading" }))
+                            .child(div().min_w_0().truncate().text_color(color(colors.muted)).child([Some(state), part].into_iter().flatten().collect::<Vec<_>>().join(" · "))),
                     ),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -562,7 +572,7 @@ impl Home {
                 .when(self.sorting, |bar| bar.child(orders))
                 .into_any_element();
         }
-        div().pb(px(22.0)).when(!is_first, |bar| bar.border_t_1().border_color(color(colors.line)).pt(px(14.0)))
+        div().pb(px(22.0)).when(is_first, |bar| bar.pt(px(14.0)))
             .child(div().flex().flex_wrap().justify_end().gap_x(px(28.0)).child(shows.min_w(px(180.0))).child(div().flex().flex_none().gap(px(22.0)).child(order).child(notes).child(reading).child(search).child(folders)))
             .when(self.sorting, |bar| bar.child(orders))
             .into_any_element()
@@ -795,8 +805,13 @@ fn about(stats: &BookStats, colors: Palette) -> gpui::Div {
         .child(when).children(speed)
 }
 
+/// The cloth of a book without a cover.
+pub fn cloth(title: &str) -> u32 {
+    CLOTH[title.bytes().fold(7usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(byte.into())) % CLOTH.len()]
+}
+
 /// A title as some files give it, less what only a catalog needs.
-fn shown_title(title: &str) -> String {
+pub fn shown_title(title: &str) -> String {
     let rest = title.strip_prefix("The Project Gutenberg eBook of ").or_else(|| title.strip_prefix("The Project Gutenberg EBook of "));
     rest.filter(|rest| !rest.trim().is_empty()).unwrap_or(title).to_owned()
 }
@@ -825,6 +840,8 @@ impl Render for Home {
         let details = if is_slid(&self.details) { self.details_panel(colors, window, cx) } else { None };
         let is_empty = self.is_known && self.library.books.is_empty() && self.library.folders.is_empty();
         let (frame, top) = (frame(window), top(window));
+        // The top of the desk has no edge of its own.
+        let has_book = matches!(self.rows.first(), Some(Row::Current(_)));
         let shelf = list(self.list.clone(), cx.processor(|this, index, window, cx| this.row(index, window, cx))).size_full();
         div().size_full().relative().p(px(frame)).pl(px(crate::bar::left(window))).pt(px(top)).track_focus(&self.focus)
             .id("home").role(Role::Group).aria_label("Your books")
@@ -832,7 +849,7 @@ impl Render for Home {
             .on_mouse_move(cx.listener(Self::moved))
             .child(
                 div().id("desk").size_full().relative().overflow_hidden().bg(color(colors.paper))
-                    .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).shadow_sm())
+                    .when(frame > 0.0, |sheet| sheet.rounded(px(10.0)).when(!has_book, |sheet| sheet.shadow_sm()))
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                         window.focus(&this.focus, cx);
                         if this.shelves.is_open() || this.details.is_open() {

@@ -47,7 +47,7 @@ pub fn palette(name: &str, appearance: WindowAppearance) -> Palette {
     let palette = PALETTES.into_iter().find(|p| p.name == name).unwrap_or(PALETTES[0]);
     match LIGHT.get() {
         Some((light, part)) => {
-            let strength = if palette.dark { 0.42 } else { 0.85 } * part;
+            let strength = if palette.dark { 0.42 } else { 0.45 } * part;
             Palette { surface: tint(palette.surface, light, strength), line: tint(palette.line, light, strength), ..palette }
         }
         None => palette,
@@ -83,8 +83,17 @@ fn tint(value: u32, light: Light, strength: f32) -> u32 {
     let same = if has >= wanted {
         light.map(|part| part * wanted / has)
     } else {
-        let white = (wanted - has) / (1.0 - has);
-        light.map(|part| part + (1.0 - part) * white)
+        // Its purest form, as white takes away most of the color.
+        let least = light[0].min(light[1]).min(light[2]) * 0.8;
+        let most = (light[0].max(light[1]).max(light[2]) - least).max(0.001);
+        let pure = light.map(|part| (part - least) / most);
+        let has = brightness(pure);
+        if has >= wanted {
+            pure.map(|part| part * wanted / has)
+        } else {
+            let white = (wanted - has) / (1.0 - has);
+            pure.map(|part| part + (1.0 - part) * white)
+        }
     };
     let mixed = [0, 1, 2].map(|i| base[i] + (same[i] - base[i]) * strength);
     mixed.into_iter().fold(0, |all, part| {
@@ -92,6 +101,11 @@ fn tint(value: u32, light: Light, strength: f32) -> u32 {
         let part = if part <= 0.0031308 { part * 12.92 } else { 1.055 * part.powf(1.0 / 2.4) - 0.055 };
         all << 8 | (part * 255.0).round() as u32
     })
+}
+
+/// Book cloth in the color of a cover, dark enough for the title on it.
+pub fn dyed(light: Light) -> u32 {
+    tint(0x4A4540, light, 0.62)
 }
 
 /// The color a cover is remembered by, from its pixels as blue, green, red
@@ -139,6 +153,10 @@ mod tests {
                     assert!((bright(after) - bright(value)).abs() < 0.012, "{} {value:06x} {after:06x}", palette.name);
                 }
             }
+        }
+        for light in [[0.02, 0.05, 0.4], [0.9, 0.8, 0.02], [0.1, 0.5, 0.1], [1.0, 1.0, 1.0]] {
+            let contrast = (bright(crate::home::THREAD) + 0.05) / (bright(dyed(light)) + 0.05);
+            assert!(contrast > 7.0, "{contrast}");
         }
         assert_eq!(tint(0x26201B, [0.1, 0.5, 0.1], 0.0), 0x26201B);
     }

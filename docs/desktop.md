@@ -208,8 +208,9 @@ After Stage 6: every shortcut is in one table (`app/src/keys.rs`) and on one pag
 
 Asked for by the user: keep the calm, but go beyond the phone's design. Not decided yet; `desktop` keeps the design as it was.
 
-- [x] A rail at the left (`app/src/rail.rs`). On top the covers of the books that were begun, always in the same order; below them the shelves, collections and pages, or in a book its contents, notes and search. It stays beside the desk and folds away in a book, where the edge or C brings it over the page. Ctrl+B keeps it or hides it, apart for the desk and for books. Under 960 px it folds away by itself
+- [x] A rail at the left (`app/src/rail.rs`). On top the shelves, collections and pages, or in a book its contents, notes and search. At the bottom lies a pile of the books that were begun, spines to the reader, in the color of their covers and always in the same order; the one being read is pulled out (small covers in their place were tried first, and the user did not like them). It stays beside the desk and folds away in a book, where the edge or C brings it over the page. Ctrl+B keeps it or hides it, apart for the desk and for books. Under 960 px it folds away by itself
 - [x] The frame, the panels and the lines take on some of the main color of the cover (`tint` in `app/src/theme.rs`). They stay as bright as before, so contrast is the same; the paper does not change
+- [x] The top of the desk has the color of the room, with a larger cover, title and a button to go on; the shelf is a sheet that lies below it
 - [x] Books stand on a board, each as tall as its cover
 - [ ] The user's judgment, then the next step
 

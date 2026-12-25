@@ -448,6 +448,11 @@ impl Reader {
         Some(div().id(("page", start)).role(Role::Paragraph).aria_label(text.join("\n")).aria_active_descendant().absolute().size_full())
     }
 
+    /// The part of the book that is being read.
+    pub fn part_now(&self) -> Option<String> {
+        self.toc().get(self.entry()).map(|entry| entry.title.trim().to_owned()).filter(|title| !title.is_empty())
+    }
+
     pub fn toc(&self) -> &[TocEntry] {
         self.book.as_ref().map_or(&[], |book| &book.toc)
     }
@@ -1362,8 +1367,9 @@ impl Reader {
                 cx.emit(Leave);
             }));
         let id = book.id;
-        let strip = self.home.as_ref().and_then(|home| home.update(cx, |home, cx| home.strip(Some(id), colors, scale, cx)).ok().flatten());
-        Some(div().id("contents").flex().flex_col().children(strip.map(|strip| strip.px(px(12.0)).pt(px(16.0)))).child(head).child(words).child(body).child(open))
+        let pile = self.home.as_ref().and_then(|home| home.update(cx, |home, cx| home.pile(Some(id), 5, colors, scale, cx)).ok().flatten());
+        Some(div().id("contents").flex().flex_col().child(head).child(words).child(body).child(open.mb_0())
+            .children(pile.map(|pile| pile.flex_none().pl(px(12.0)).pt(px(6.0)).pb(px(10.0)))))
     }
 
     pub fn jump_to_entry(&mut self, chapter: usize, anchor: Option<&str>, cx: &mut Context<Self>) {

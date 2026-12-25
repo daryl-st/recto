@@ -735,12 +735,13 @@ impl Render for Recto {
                 View::Reading => Spot::Reading,
                 View::Study if self.study.read(cx).subject == Subject::Notes => Spot::Notes,
                 View::Study => Spot::Search,
-                View::Book | View::Shortcuts => Spot::Elsewhere,
+                View::Book | View::Shortcuts => Spot::Shortcuts,
             };
             let open = self.home.read(cx).current_id(cx);
             let (top, scroll) = (bar::top(window), self.rail.clone());
             self.home.update(cx, |home, cx| home.places(spot, open, &scroll, colors, scale, cx)).absolute().left_0().top(px(top.max(14.0))).bottom(px(10.0)).w(px(bar::RAIL))
         });
+        let covers = self.view == View::Desk && self.home.read(cx).covers_rail(now);
         let this = cx.weak_entity();
         let own = bar::needed(window);
         if self.is_round != own.is_some() {
@@ -756,8 +757,11 @@ impl Render for Recto {
                 paths.paths().first().cloned().into_iter().for_each(|path| this.open(path, cx));
             }))
             .child(canvas(|_, _, _| (), move |_, _, window, _| listen(this, window)).absolute().size_0())
-            .child(div().size_full().opacity(self.coming.at(now)).child(view))
-            .children(places)
+            // The panel with the folders lies over the rail.
+            .map(|all| {
+                let view = div().absolute().inset_0().opacity(self.coming.at(now)).child(view);
+                if covers { all.children(places).child(view) } else { all.child(view).children(places) }
+            })
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
                 let word = |id: &'static str| div().id(id).press(id, colors).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
                     .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);

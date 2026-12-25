@@ -140,6 +140,30 @@ impl Controls {
             .child(div().flex().items_center().gap(px(12.0)).when(!self.is_large, |row| row.ml(px(-3.0))).child(self.card(PALETTES[0], "Auto", auto)).child(said("Light by day and dark at night, as your desktop is.")))
     }
 
+    /// The light themes or the dark ones, a few at a time.
+    pub fn papers(&self, shows_dark: bool) -> Div {
+        let colors = self.colors;
+        let kind = |name: &'static str, is_dark: bool| {
+            let reader = self.reader.clone();
+            page::word(name, name, shows_dark == is_dark, colors).h(px(30.0)).on_click(move |_, _, cx| reader.update(cx, |reader, cx| {
+                reader.shows_dark = Some(is_dark);
+                cx.notify();
+            }))
+        };
+        div().child(div().mb(px(8.0)).flex().items_center().gap(px(16.0)).child(kind("Light", false)).child(kind("Dark", true)).child(div().flex_1())
+                .child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(self.settings.theme.clone())))
+            .child(PALETTES.into_iter().filter(|theme| theme.dark == shows_dark).fold(div().flex().flex_wrap().gap(px(8.0)).ml(px(-2.0)), |row, theme| {
+                let is_chosen = self.settings.theme == theme.name;
+                row.child(
+                    div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).size(px(34.0)).p(px(2.0)).rounded_full().border_2().cursor(CursorStyle::PointingHand)
+                        .border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() })
+                        .when(!is_chosen, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.4))))
+                        .child(div().size_full().rounded_full().bg(color(theme.paper)).border_1().border_color(color(colors.muted).opacity(0.35)).flex().items_center().justify_center().font_family(FAMILIES[0].1).text_size(px(13.0)).text_color(color(theme.ink)).child("a"))
+                        .on_click(self.set(move |settings| settings.theme = theme.name.into())),
+                )
+            }))
+    }
+
     pub fn accents(&self) -> Div {
         let plain = PALETTES.iter().find(|theme| theme.name == self.colors.name).copied().unwrap_or(PALETTES[0]);
         ACCENTS.into_iter().enumerate().fold(div().flex().flex_wrap().gap(px(2.0)).ml(px(-4.0)), |row, (index, (name, _))| {
@@ -164,7 +188,7 @@ impl Controls {
     /// Every font written in itself.
     pub fn fonts(&self) -> Div {
         let colors = self.colors;
-        let all = if self.is_large { div().flex().flex_wrap().gap(px(10.0)).ml(px(-14.0)) } else { div().flex().flex_col().mx(px(-10.0)) };
+        let all = if self.is_large { div().flex().flex_wrap().gap(px(10.0)).ml(px(-14.0)) } else { div().flex().flex_wrap().mx(px(-10.0)) };
         FAMILIES.into_iter().enumerate().fold(all, |all, (index, (name, family, feel))| {
             let is_chosen = self.settings.family == index;
             let feels = div().text_size(px(12.0)).text_color(color(colors.muted)).font_family(FAMILIES[1].1).child(feel);
@@ -176,7 +200,7 @@ impl Controls {
                         true => row.w(px(250.0)).px(px(14.0)).py(px(10.0)).flex().items_center().gap(px(14.0))
                             .child(div().w(px(44.0)).text_size(px(30.0)).line_height(px(38.0)).child("Aa"))
                             .child(div().child(div().text_size(px(17.0)).child(name)).child(feels)),
-                        false => row.h(px(34.0)).px(px(10.0)).flex().items_center().text_size(px(16.0)).child(div().flex_1().child(name)).when(is_chosen, |row| row.child(div().size(px(7.0)).rounded_full().bg(color(colors.accent)))),
+                        false => row.w(gpui::relative(0.5)).h(px(36.0)).px(px(10.0)).flex().items_center().text_size(px(16.0)).child(name),
                     })
                     .on_click(self.set(move |settings| settings.family = index)),
             )

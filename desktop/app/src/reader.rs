@@ -25,7 +25,7 @@ use crate::clock::{Clock, Read, Words, words};
 use crate::desk::Desk;
 use crate::draw::{Paint, Pictures};
 use crate::field::{Field, Typed};
-use crate::bar::{frame, is_docked, left, top};
+use crate::bar::{frame, is_docked, left, looks, right, top};
 use crate::controls::{Controls, heading};
 use crate::keys::{Command, Group};
 use crate::motion::Glide;
@@ -39,7 +39,6 @@ use crate::theme::{Palette, color, palette};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
 pub use finding::{Part, snippet};
-pub use marking::marker;
 use finding::Search;
 use pages::Fixtures;
 use marking::{Card, Known, Press, Selection, Tint};
@@ -89,7 +88,7 @@ pub struct Room {
 impl Room {
     pub fn of(half: Half, window: &Window) -> Self {
         let width = f32::from(window.viewport_size().width);
-        let (left, right) = (left(window), width - frame(window));
+        let (left, right) = (left(window), width - right(window));
         let middle = ((left + right) / 2.0).round();
         match half {
             Half::Whole => Self { from: 0.0, to: width, left, right },
@@ -258,6 +257,9 @@ pub struct Reader {
     /// Where to go in the book that is being opened, and what to look for.
     then: Option<(Place, String)>,
     contents: Panel,
+    looks: Panel,
+    /// Whether the dark themes are the ones to choose from, once that was asked for.
+    pub shows_dark: Option<bool>,
     toc_scroll: ScrollHandle,
     /// The entry the rail shows.
     toc_at: usize,
@@ -348,6 +350,8 @@ impl Reader {
             then: None,
             wants_focus: false,
             contents: panel(),
+            looks: panel(),
+            shows_dark: None,
             toc_scroll: ScrollHandle::new(),
             toc_at: 0,
             marks_scroll: ScrollHandle::new(),
@@ -1013,15 +1017,43 @@ impl Reader {
         }
     }
 
+    /// The look of the text, over the page at the right.
+    pub fn look_floats(&mut self) -> &mut Panel {
+        &mut self.looks
+    }
+
+    fn slide_look(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.looks.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
+        cx.notify();
+    }
+
+    pub(super) fn toggle_look(&mut self, cx: &mut Context<Self>) {
+        self.put_away(cx);
+        if self.is_active && looks() {
+            return self.change(cx, |settings| settings.look_in_book = false);
+        }
+        // Two of them over one page would leave little of it.
+        self.slide(false, false, cx);
+        self.slide_look(!self.looks.is_open(), cx);
+    }
+
+    /// Keeps the look beside the page, or lets it go again.
+    fn dock_look(&mut self, cx: &mut Context<Self>) {
+        let docks = !looks();
+        self.looks.glide = Glide::still(if docks { 0.0 } else { 1.0 });
+        self.change(cx, |settings| settings.look_in_book = docks);
+    }
+
     /// The sidebar over the page.
     pub fn floats(&mut self) -> &mut Panel {
         &mut self.contents
     }
 
     pub fn close_all(&mut self, cx: &mut Context<Self>) -> bool {
-        let any = self.contents.is_open() || self.note.is_some();
+        let any = self.contents.is_open() || self.looks.is_open() || self.note.is_some();
         let any = self.put_away(cx) || any;
         self.slide(false, false, cx);
+        self.slide_look(false, cx);
         self.note = None;
         any
     }
@@ -1102,7 +1134,7 @@ impl Reader {
             Command::NextHit => self.next_hit(true, cx),
             Command::PreviousHit => self.next_hit(false, cx),
             Command::Bookmark => self.toggle_bookmark(cx),
-            Command::Look => self.toggle_part(Part::Look, window, cx),
+            Command::Look => self.toggle_look(cx),
             Command::Scroll => self.change(cx, |s| s.scroll = !s.scroll),
             Command::Larger if is_fixed => self.zoom_to(self.zoom() * 1.2, None, true, cx),
             Command::Smaller if is_fixed => self.zoom_to(self.zoom() / 1.2, None, true, cx),
@@ -1432,16 +1464,21 @@ impl Reader {
     }
 
     /// How it looks, right beside the page that shows it.
-    fn look(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    /// What is changed while reading. All else is on the settings page.
+    pub fn look(&self, has_room: bool, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let controls = Controls { reader: cx.entity(), settings: self.settings.clone(), colors, is_large: false };
-        let panel = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(20.0)).pb(px(20.0))
-            .child(heading(format!("Theme · {}", self.settings.theme), colors).mt(px(6.0))).child(controls.themes());
-        let more = page::choice("all settings", "All settings", Some("gear"), false, colors).mt(px(20.0)).mx(px(-10.0)).justify_start().on_click(cx.listener(|_, _, _, cx| cx.emit(ShowSettings)));
-        if let Some(fixed) = &self.fixed {
+        let is_docked = looks();
+        let crown = div().flex_none().h(px(34.0)).mx(px(10.0)).mt(px(8.0)).flex().items_center()
+            .child(div().flex_1().pl(px(14.0)).font_family(FAMILIES[0].1).text_size(px(19.0)).child("Look"))
+            .when(has_room, |crown| crown.child(page::icon("dock look", "sidebar-right", if is_docked { "Let this hide" } else { "Keep this here" }, false, colors).on_click(cx.listener(|this, _, _, cx| this.dock_look(cx)))))
+            .child(page::icon("close look", "close", "Close", false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))));
+        let shows_dark = self.shows_dark.unwrap_or(colors.dark);
+        let inside = scroller("look", &self.look_scroll).flex_1().min_h_0().px(px(24.0)).pt(px(12.0)).pb(px(12.0)).child(controls.papers(shows_dark));
+        let inside = if let Some(fixed) = &self.fixed {
             let resize = |to: f32| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.zoom_to(this.zoom() * to, None, true, cx));
             let step = |id: &'static str, sign: &'static str| div().id(id).press(id, colors).size(px(32.0)).rounded(px(8.0)).flex().items_center().justify_center().text_size(px(17.0)).text_color(color(colors.muted))
                 .cursor(CursorStyle::PointingHand).hover(|b| b.bg(color(colors.line).opacity(0.5)).text_color(color(colors.ink))).child(sign);
-            return panel.child(heading("Page", colors)).when(!fixed.is_long, |look| look.child(controls.turning()))
+            inside.child(heading("Page", colors).mt(px(30.0))).when(!fixed.is_long, |look| look.child(controls.turning()))
                 .child(div().h(px(42.0)).flex().items_center().text_size(px(14.0)).child(div().flex_1().child("Size")).child(step("Smaller", "−").on_click(resize(1.0 / 1.2)))
                     .child(div().w(px(48.0)).text_center().text_size(px(13.0)).child(format!("{:.0}%", self.zoom() * 100.0))).child(step("Larger", "+").on_click(resize(1.2))))
                 .when(!fixed.kind.is_comic, |look| look.child(controls.print()))
@@ -1450,13 +1487,14 @@ impl Reader {
                     look.child(controls.switch("Two pages if there is room", self.settings.spread, |s| s.spread = !s.spread))
                         .child(controls.switch("Read from right to left", is, move |s| _ = s.right_to_left.insert(book, !is)))
                 })
-                .child(more);
-        }
-        panel.child(heading("Text", colors).mb(px(0.0))).child(controls.sizes())
-            .child(heading("Font", colors)).child(controls.fonts())
-            .child(heading("Accent", colors)).child(controls.accents()).child(controls.glow())
-            .child(heading("Page", colors)).child(controls.turning()).child(controls.habits())
-            .child(more)
+        } else {
+            inside.child(heading("Text", colors).mt(px(30.0)).mb(px(0.0))).child(controls.sizes())
+                .child(heading("Font", colors).mt(px(26.0))).child(controls.fonts())
+                .child(heading("Page", colors).mt(px(26.0))).child(controls.turning())
+        };
+        let foot = div().flex_none().px(px(12.0)).pb(px(8.0)).flex()
+            .child(page::choice("all settings", "All settings", Some("gear"), false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(ShowSettings))));
+        div().id("look side").flex().flex_col().on_key_down(cx.listener(Self::key)).child(crown).child(inside).child(foot)
     }
 
     fn note(&self, note: &Note, colors: Palette, width: f32, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {

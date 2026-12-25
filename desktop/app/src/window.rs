@@ -155,7 +155,7 @@ impl Recto {
             Wish::Restore => this.pick(Pick::Restore, cx),
         })
         .detach();
-        let study = cx.new(|cx| Study::new(reader.clone(), home.clone(), errands.clone(), questions.clone(), cx));
+        let study = cx.new(|cx| Study::new(reader.clone(), errands.clone(), questions.clone(), cx));
         cx.subscribe_in(&study, window, |this, _, turn: &Turn, window, cx| match turn {
             Turn::Open { book, place, text } => this.open_place(*book, *place, text, window, cx),
             Turn::Export(text) => this.export(text.clone(), cx),
@@ -1040,6 +1040,10 @@ impl Render for Recto {
         }
         self.side.toward(goal, !cx.reduce_motion());
         bar::dock(docks && self.side.is_done(now), self.side.at(now));
+        // The look of the text stays at the right, if the page keeps enough.
+        let wide = f32::from(window.viewport_size().width) - if docks { bar::RAIL } else { 0.0 };
+        let (has_room, keeps) = (wide >= ROOMY - 60.0, self.reader.read(cx).settings.look_in_book);
+        bar::keep_look(self.view == View::Book && has_room && keeps);
         if bar::is_docked() && self.floats(cx).0 {
             // It stays where it was, now beside the page.
             self.hold(0.0, cx);
@@ -1119,6 +1123,21 @@ impl Render for Recto {
                 .opacity(if self.arrives { self.coming.at(now) } else { 1.0 })
                 .when(lies, |side| side.occlude().rounded(px(12.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line).opacity(1.0 - out)).when(out < 1.0, |side| side.shadow_lg()))
         });
+        let look = (self.view == View::Book).then(|| {
+            self.active().clone().update(cx, |reader, cx| {
+                let glide = reader.look_floats().glide;
+                let (over, is_docked) = (glide.at(now), bar::looks());
+                if !glide.is_done(now) {
+                    window.request_animation_frame();
+                }
+                (over > 0.0 || is_docked).then(|| {
+                    let away = if is_docked { 0.0 } else { FRAME + (over - 1.0) * (bar::RAIL + 2.0 * FRAME) };
+                    reader.look(has_room, colors, cx).tab_group().tab_index(-1).tab_stop(false).absolute().right(px(away)).top(px(bar::top(window).max(FRAME))).bottom(px(FRAME)).w(px(bar::RAIL))
+                        .when(!is_docked, |side| side.occlude().rounded(px(12.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg())
+                })
+            })
+        });
+        let look = look.flatten();
         // Where it can be called from, when it is away. A book keeps its page to itself.
         let calls = (self.view != View::Book && out == 0.0 && over == 0.0 && !is_empty).then(|| {
             page::icon("call sidebar", "sidebar", "Sidebar", false, colors).absolute().left(px(FRAME + 10.0)).top(px(bar::top(window) + 8.0)).on_click(cx.listener(|this, _, window, cx| this.dock(false, window, cx)))
@@ -1143,7 +1162,7 @@ impl Render for Recto {
             }))
             .child(canvas(|_, _, _| (), move |_, _, window, _| listen(this, window)).absolute().size_0())
             .child(div().absolute().top_0().left(px(bar::pushed(window))).size_full().opacity(self.coming.at(now)).child(view))
-            .children(calls).children(places)
+            .children(calls).children(places).children(look)
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
                 let word = |id: &'static str| div().id(id).press(id, colors).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
                     .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);

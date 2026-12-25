@@ -79,11 +79,13 @@ pub struct Settings {
     pub rail: bool,
     /// It also stays while a book is open.
     pub rail_in_book: bool,
+    /// The look of the text stays beside it.
+    pub look_in_book: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "Auto".into(), accent: 0, glow: 2, family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false }
+        Self { theme: "Auto".into(), accent: 0, glow: 2, family: 0, size: 19, spacing: 2, measure: 1, justify: true, book_style: true, spread: true, scroll: false, print: true, right_to_left: BTreeMap::new(), goals: Goals::default(), keys: Keys::default(), sort: 0, rail: true, rail_in_book: false, look_in_book: false }
     }
 }
 
@@ -129,6 +131,7 @@ impl Settings {
             sort: number("sort", 0).min(4),
             rail: flag("rail", default.rail),
             rail_in_book: flag("railInBook", default.rail_in_book),
+            look_in_book: flag("lookInBook", default.look_in_book),
         }
     }
 
@@ -164,7 +167,7 @@ impl Settings {
             "measure": self.measure, "justify": self.justify, "bookStyle": self.book_style, "spread": self.spread,
             "scroll": self.scroll, "print": self.print,
             "rightToLeft": self.right_to_left.iter().map(|(id, is)| (id.to_string(), json!(is))).collect::<serde_json::Map<_, _>>(), "sort": self.sort,
-            "rail": self.rail, "railInBook": self.rail_in_book,
+            "rail": self.rail, "railInBook": self.rail_in_book, "lookInBook": self.look_in_book,
         });
         self.goals.write(&mut value);
         value["keys"] = self.keys.to_json();

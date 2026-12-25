@@ -3,10 +3,10 @@
 use gpui::{Context, CursorStyle, Focusable as _, HighlightStyle, ListOffset, ListState, Stateful, StyledText, Window, div, list, prelude::*, px, relative};
 use recto_core::Hit;
 
-use super::marking::marker;
 use super::Reader;
 use crate::scholar::{LIMIT, Question};
 use crate::settings::FAMILIES;
+use crate::icons::sign;
 use crate::page;
 use crate::press::{Button, scroller};
 use crate::theme::{Palette, color};
@@ -16,7 +16,6 @@ pub enum Part {
     Contents,
     Marks,
     Search,
-    Look,
 }
 
 pub(super) struct Search {
@@ -65,7 +64,6 @@ impl Reader {
         self.put_away(cx);
         // Beside the page it stays.
         let closes = !self.is_docked() && self.contents.is_open() && self.part == part;
-        let part = if self.is_docked() && self.part == part && part == Part::Look { Part::Contents } else { part };
         self.show_part(part, window, cx);
         self.slide(!closes, false, cx);
         if closes {
@@ -147,12 +145,14 @@ impl Reader {
             self.toc_scroll.scroll_to_top_of_item(self.toc_at.saturating_sub(5));
         }
         let mut words = div().flex_none().flex().gap(px(2.0)).mx(px(12.0)).mb(px(10.0));
-        for (part, icon, name) in [(Part::Contents, "contents", "Contents"), (Part::Marks, "note", "Notes"), (Part::Search, "search", "Search"), (Part::Look, "type", "Look")] {
+        for (part, icon, name) in [(Part::Contents, "contents", "Contents"), (Part::Marks, "note", "Notes"), (Part::Search, "search", "Search")] {
             let is_chosen = part == self.part;
             // Only the one that is open says its name; the others keep out of the way.
             let tab = page::icon(name, icon, name, is_chosen, colors).when(is_chosen, |tab| tab.w_auto().px(px(10.0)).gap(px(7.0)).text_size(px(13.0)).child(name));
             words = words.child(tab.on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))));
         }
+        // This one opens at the other side of the page.
+        words = words.child(div().flex_1()).child(page::icon("open look", "type", "Look", false, colors).on_click(cx.listener(|this, _, _, cx| this.toggle_look(cx))));
         let body = match self.part {
             Part::Contents if self.toc().is_empty() => {
                 div().flex_1().px(px(24.0)).pt(px(6.0)).text_size(px(14.0)).text_color(color(colors.muted)).child("This book has no contents.").into_any_element()
@@ -160,13 +160,12 @@ impl Reader {
             Part::Contents => self.contents_list(colors, cx)?.into_any_element(),
             Part::Marks => self.marks_list(colors, cx).into_any_element(),
             Part::Search => self.hits_list(colors, cx).into_any_element(),
-            Part::Look => self.look(colors, cx).into_any_element(),
         };
         self.around_parts(words, body, colors, cx)
     }
 
     fn marks_list(&self, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
-        let mut all = scroller("marks", &self.marks_scroll).flex_1().min_h_0().px(px(12.0)).pb(px(12.0));
+        let mut all = scroller("marks", &self.marks_scroll).flex_1().min_h_0().px(px(12.0)).pb(px(20.0));
         if self.marks.is_empty() {
             return all.child(div().px(px(12.0)).pt(px(6.0)).text_size(px(14.0)).line_height(relative(1.5)).text_color(color(colors.muted))
                 .child("Select text to highlight it or write a note. B puts a bookmark on the page."));
@@ -175,24 +174,21 @@ impl Reader {
         for mark in &self.marks {
             if mark.section != section {
                 section = &mark.section;
-                all = all.child(div().px(px(12.0)).pt(px(14.0)).pb(px(4.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(mark.section.clone()));
+                all = all.child(div().px(px(12.0)).pt(px(18.0)).pb(px(4.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(mark.section.clone()));
             }
             let place = (mark.chapter as usize, mark.start);
             let is_bookmark = mark.is_bookmark();
             let quote = mark.quote.replace(['\n', '\u{fffc}'], " ").trim().to_owned();
-            let tone = color(if is_bookmark { colors.accent } else { marker(mark) });
             let name = [if is_bookmark { "Bookmark" } else { "" }, quote.as_str(), mark.note.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
             all = all.child(
-                div().id(("mark", mark.id as u64)).press(name, colors).px(px(12.0)).py(px(8.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
-                    .hover(|row| row.bg(color(colors.line).opacity(0.55)))
-                    .child(
-                        div().relative().pl(px(13.0)).child(div().absolute().left_0().top(px(3.0)).bottom(px(3.0)).w(px(3.0)).rounded(px(1.5)).bg(tone))
-                            .child(div().font_family(FAMILIES[0].1).text_size(px(14.0)).line_height(relative(1.4)).line_clamp(if is_bookmark { 1 } else { 3 })
-                                .when(is_bookmark, |quote| quote.text_color(color(colors.muted))).child(if is_bookmark { format!("{quote}…") } else { quote }))
-                            .when(!mark.note.is_empty(), |row| {
-                                row.child(div().mt(px(5.0)).text_size(px(13.0)).line_height(relative(1.4)).line_clamp(4).child(mark.note.clone()))
-                            }),
-                    )
+                div().id(("mark", mark.id as u64)).press(name, colors).px(px(12.0)).py(px(9.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                    .hover(|row| row.bg(color(colors.line).opacity(0.45)))
+                    .map(|row| match is_bookmark {
+                        true => row.flex().items_center().gap(px(9.0)).text_size(px(13.0)).text_color(color(colors.muted))
+                            .child(sign("note", 14.0, color(colors.muted), color(colors.muted), "")).child(div().flex_1().min_w_0().truncate().child(quote)),
+                        false => row.child(div().font_family(FAMILIES[0].1).text_size(px(15.0)).line_height(relative(1.5)).line_clamp(4).child(quote)),
+                    })
+                    .when(!mark.note.is_empty(), |row| row.child(div().mt(px(5.0)).text_size(px(13.0)).line_height(relative(1.45)).text_color(color(colors.muted)).line_clamp(4).child(mark.note.clone())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.slide(false, false, cx);
                         this.jump(place, cx);

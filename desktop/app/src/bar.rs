@@ -16,7 +16,7 @@ const GRIP: f32 = 5.0;
 const CORNER: f32 = 14.0;
 pub const ROUND: f32 = 12.0;
 /// How wide the rail is.
-pub const RAIL: f32 = 256.0;
+pub const RAIL: f32 = 292.0;
 
 /// These leave it to the app too, but their windows are moved and closed with
 /// keys, and a bar would only take room.
@@ -42,6 +42,7 @@ pub fn frame(window: &Window) -> f32 {
 
 thread_local! {
     static DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static LOOKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static OUT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
 
@@ -70,6 +71,20 @@ pub fn pushed(window: &Window) -> f32 {
 /// Where the sheet begins.
 pub fn left(window: &Window) -> f32 {
     if is_docked() { RAIL } else { frame(window) }
+}
+
+/// Whether the look of the text stands at the right of the sheet.
+pub fn looks() -> bool {
+    LOOKS.get()
+}
+
+pub fn keep_look(is_docked: bool) {
+    LOOKS.set(is_docked);
+}
+
+/// What is taken from the sheet at its right.
+pub fn right(window: &Window) -> f32 {
+    if looks() { RAIL } else { frame(window) }
 }
 
 /// Above the sheet.

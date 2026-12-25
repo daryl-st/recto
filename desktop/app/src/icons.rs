@@ -23,6 +23,8 @@ impl AssetSource for Icons {
             "note" => include_bytes!("../icons/note.svg"),
             "pages" => include_bytes!("../icons/pages.svg"),
             "plus" => include_bytes!("../icons/plus.svg"),
+            "close" => include_bytes!("../icons/close.svg"),
+            "sidebar-right" => include_bytes!("../icons/sidebar-right.svg"),
             "scroll" => include_bytes!("../icons/scroll.svg"),
             "search" => include_bytes!("../icons/search.svg"),
             "sidebar" => include_bytes!("../icons/sidebar.svg"),

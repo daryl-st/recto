@@ -27,6 +27,10 @@ recto-core = { path = "../../core" }
 recto-typeset = { path = "../typeset" }
 serde_json = "1"
 skrifa = "0.50"
+# As GPUI has it; for pictures to keep.
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+# As GPUI has it; for telling sentences apart.
+unicode-segmentation = "1"
 
 # What GPUI speaks to the desktop with; for keeping the screen on.
 [target.'cfg(target_os = "linux")'.dependencies]

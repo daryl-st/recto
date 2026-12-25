@@ -18,10 +18,11 @@ use crate::keys::{Command, Group};
 use crate::migration::App;
 use crate::page;
 use crate::preferences::{Choice, Preferences, Tab};
-use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, PickFonts, Reader, Room, SECOND, ShowSettings};
+use crate::reader::{Changed, Dock, EDGE, FRAME, Half, Leave, Panel, PickFonts, Reader, Share, Tell, Room, SECOND, ShowSettings};
 use crate::reading::{Leaf, Reading};
 use crate::scholar::{Question, Reply};
 use crate::fonts;
+use crate::quote::{Card, Quote, QuoteCard};
 use crate::settings::{FAMILIES, fonts_folder};
 use crate::shortcuts::{Done, Shortcuts};
 use crate::study::{self, Study, Subject, Turn};
@@ -76,7 +77,7 @@ struct Beside {
     reader: Entity<Reader>,
     /// How far it has come into view.
     joins: Glide,
-    _known: [Subscription; 4],
+    _known: [Subscription; 7],
     _hears: Task<()>,
 }
 
@@ -90,6 +91,7 @@ struct Locked {
 
 pub struct Recto {
     locked: Option<Locked>,
+    card: Option<(Entity<QuoteCard>, Subscription)>,
     pub reader: Entity<Reader>,
     beside: Option<Beside>,
     /// The keys go to the book beside.
@@ -182,6 +184,7 @@ impl Recto {
         cx.subscribe_in(&study, window, |this, _, turn: &Turn, window, cx| match turn {
             Turn::Open { book, place, text } => this.open_place(*book, *place, text, window, cx),
             Turn::Export(text) => this.export(text.clone(), cx),
+            Turn::Share(quote) => this.show_card(quote.clone(), window, cx),
             Turn::Leave => this.show_desk(window, cx),
         })
         .detach();
@@ -207,6 +210,8 @@ impl Recto {
         cx.subscribe_in(&reader, window, |this, _, _: &ShowSettings, window, cx| this.look_settings(window, cx)).detach();
         cx.subscribe_in(&reader, window, |this, _, _: &Dock, window, cx| this.dock(true, window, cx)).detach();
         cx.subscribe(&reader, |this, _, _: &PickFonts, cx| this.pick(Pick::Fonts, cx)).detach();
+        cx.subscribe(&reader, |this, _, tell: &Tell, cx| this.tell(tell, cx)).detach();
+        cx.subscribe_in(&reader, window, |this, _, share: &Share, window, cx| this.show_card(share.0.clone(), window, cx)).detach();
         cx.subscribe(&reader, |this, first, _: &Changed, cx| {
             let settings = first.read(cx).settings.clone();
             if let Some(beside) = &this.beside {
@@ -265,6 +270,7 @@ impl Recto {
             elsewhere: None,
             finder: None,
             locked: None,
+            card: None,
             errands,
             questions,
             view: if enters { View::Book } else { View::Desk },
@@ -306,7 +312,7 @@ impl Recto {
     }
 
     fn is_typing(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.finder.is_some() || self.locked.is_some() || match self.view {
+        self.finder.is_some() || self.locked.is_some() || self.card.is_some() || match self.view {
             View::Book => self.active().read(cx).is_typing(window, cx),
             View::Desk => self.home.read(cx).is_typing(window, cx),
             View::Study => self.study.read(cx).is_typing(window, cx),
@@ -637,6 +643,53 @@ impl Recto {
         }
     }
 
+    fn tell(&mut self, tell: &Tell, cx: &mut Context<Self>) {
+        self.message = Some(tell.0.clone());
+        cx.notify();
+    }
+
+    /// A passage as a picture, over everything else.
+    fn show_card(&mut self, quote: Quote, window: &mut Window, cx: &mut Context<Self>) {
+        let colors = theme::settled(&self.reader.read(cx).settings.theme, window.appearance());
+        let card = cx.new(|cx| QuoteCard::new(quote, colors, cx));
+        let focus = card.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        let hears = cx.subscribe_in(&card, window, |this, _, said: &Card, window, cx| match said {
+            Card::Close => this.close_card(window, cx),
+            Card::Save(picture, name) => this.save_picture(picture.clone(), name, cx),
+        });
+        self.card = Some((card, hears));
+        cx.notify();
+    }
+
+    fn close_card(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.card = None;
+        self.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Asks where to, and tells how it went.
+    fn save_picture(&mut self, picture: std::sync::Arc<image::RgbaImage>, name: &str, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_new_path(&pictures(), Some(name));
+        cx.spawn(async move |this, cx| {
+            let said = match chosen.await {
+                Ok(Ok(Some(path))) => {
+                    let path = if path.extension().is_none() { path.with_extension("png") } else { path };
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    let saved = cx.background_executor().spawn(async move { std::fs::write(path, crate::picture::png(&picture).unwrap_or_default()) }).await;
+                    Some(saved.map_or_else(|error| format!("The picture could not be saved: {error}"), |()| format!("Saved as “{name}”.")))
+                }
+                Ok(Err(error)) => Some(format!("The file chooser did not open: {error}")),
+                _ => None,
+            };
+            _ = this.update(cx, |this, cx| {
+                this.message = said.or(this.message.take());
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn export(&mut self, text: String, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_new_path(&documents(), Some("Recto notes.md"));
         cx.spawn(async move |this, cx| {
@@ -685,6 +738,9 @@ impl Recto {
                     let settings = second.read(cx).settings.clone();
                     this.reader.update(cx, |reader, cx| reader.adopt(&settings, cx));
                 }),
+                cx.subscribe(&reader, |this, _, tell: &Tell, cx| this.tell(tell, cx)),
+                cx.subscribe(&reader, |this, _, _: &PickFonts, cx| this.pick(Pick::Fonts, cx)),
+                cx.subscribe_in(&reader, window, |this, _, share: &Share, window, cx| this.show_card(share.0.clone(), window, cx)),
             ];
             let hears = cx.spawn_in(window, async move |this, cx| {
                 while let Ok(answer) = answers.recv().await {
@@ -1052,12 +1108,19 @@ impl Recto {
 
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.touched_at = Instant::now();
+        if self.view == View::Book && self.active().clone().update(cx, |reader, cx| reader.wake(cx)) {
+            return cx.stop_propagation();
+        }
         let key = event.keystroke.key.as_str();
         if self.message.take().is_some() {
             cx.notify();
             if key == "escape" {
                 return cx.stop_propagation();
             }
+        }
+        if let Some((card, _)) = &self.card {
+            card.clone().update(cx, |card, cx| card.key(event, cx));
+            return cx.stop_propagation();
         }
         if self.locked.is_some() && key == "escape" {
             self.leave_locked(window, cx);
@@ -1322,6 +1385,13 @@ impl Render for Recto {
                         }))),
                 )
             }))
+            .children(self.card.as_ref().map(|(card, _)| card.clone()).map(|card| {
+                card.update(cx, |card, _| card.colors = colors);
+                let seen = arrive(("card comes", card.entity_id()), MEDIUM, window, cx);
+                div().id("card behind").absolute().inset_0().opacity(seen).flex().items_center().justify_center().occlude().bg(color(colors.surface).opacity(0.94))
+                    .on_click(cx.listener(|this, _, window, cx| this.close_card(window, cx)))
+                    .child(div().id("card itself").mt(px(16.0 * (1.0 - seen))).on_click(|_, _, cx| cx.stop_propagation()).child(card))
+            }))
             .children(self.message.clone().map(|text| {
                 let seen = arrive("message comes", MEDIUM, window, cx);
                 div().absolute().opacity(seen).bottom(px(48.0 - 14.0 * (1.0 - seen))).left_0().right_0().flex().justify_center().px(px(20.0)).child(
@@ -1349,6 +1419,8 @@ impl Render for Recto {
                     )
             }))
             .children(finder)
+            // Someone falls asleep.
+            .children(Some(self.active().read(cx).darkness()).filter(|dark| *dark > 0.0 && self.view == View::Book).map(|dark| div().absolute().inset_0().bg(gpui::black().opacity(dark * 0.96))))
             .children(own.map(|_| bar::bar(colors, window, cx)))
             .when(is_free, |all| {
                 all.child(div().absolute().inset_0().rounded(px(bar::ROUND)).border_1().border_color(color(colors.line)))
@@ -1360,6 +1432,11 @@ impl Render for Recto {
 /// Asks for a book before the window is there, so that both are ready together.
 pub fn ask_early(asks: &Sender<Ask>, path: PathBuf, counts: bool) {
     _ = asks.send(Ask::Open { path, password: None, counts });
+}
+
+fn pictures() -> PathBuf {
+    let folder = std::env::home_dir().unwrap_or_default().join("Pictures");
+    Some(folder).filter(|folder| folder.is_dir()).unwrap_or_else(documents)
 }
 
 /// Where files are likely to be wanted.

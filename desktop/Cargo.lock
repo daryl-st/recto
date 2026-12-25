@@ -4452,6 +4452,8 @@ dependencies = [
  "recto-typeset",
  "serde_json",
  "skrifa 0.50.0",
+ "tiny-skia",
+ "unicode-segmentation",
  "zbus 5.19.0",
 ]
 

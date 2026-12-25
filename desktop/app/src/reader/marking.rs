@@ -13,6 +13,8 @@ use recto_core::{Annotation, Hit, Mentions};
 use super::{EDGE, Piece, Reader, words};
 use crate::bar::top;
 use crate::scholar::{Question, is_name};
+use crate::quote::Quote;
+use crate::reader::Share;
 use crate::settings::FAMILIES;
 use crate::motion::{SHORT, arrive};
 use crate::press::Button;
@@ -21,7 +23,7 @@ use crate::worker::{Ask, Place};
 
 /// The phone's highlighters. On the page they are see-through.
 pub const MARKERS: [u32; 4] = [0xE5B04A, 0xD97E6A, 0x93AC6B, 0x7FA3B8];
-const CARD: f32 = 340.0;
+const CARD: f32 = 372.0;
 
 pub fn marker(mark: &Annotation) -> u32 {
     MARKERS[(mark.color as usize).min(MARKERS.len() - 1)]
@@ -221,6 +223,10 @@ impl Reader {
         if self.auto.is_some() {
             return self.pause_auto(cx);
         }
+        // A click in the text has it read from there.
+        if let Some(place) = self.spot(x, y).filter(|_| self.aloud.is_some() && self.is_on_text(x, y)) {
+            return self.read_from(place, cx);
+        }
         // Text is for selecting; the margins turn the page.
         if !self.scrolls() && !self.is_on_text(x, y) {
             let forward = if self.is_right_to_left() { x < width * 0.65 } else { x > width * 0.35 };
@@ -266,6 +272,16 @@ impl Reader {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
         self.put_away(cx);
+    }
+
+    /// Has the passage made into a picture.
+    pub(super) fn show_card(&mut self, cx: &mut Context<Self>) {
+        let (text, note) = (self.selected_text(), self.edited().map(|mark| mark.note.clone()).unwrap_or_default());
+        if let Some(book) = self.book.as_ref().filter(|_| !text.trim().is_empty()) {
+            cx.emit(Share(Quote { text, title: book.title.clone(), author: book.author.clone(), note }));
+        }
+        self.put_away(cx);
+        cx.notify();
     }
 
     /// Closes the card. A note being written is saved, not lost.
@@ -330,7 +346,7 @@ impl Reader {
     }
 
     /// The text on the sheet, for bookmarks. On a strip, that of its first chapter.
-    fn visible(&self) -> Option<(usize, Range<u32>)> {
+    pub(super) fn visible(&self) -> Option<(usize, Range<u32>)> {
         let shown = self.shown.as_ref()?;
         if !shown.plates.is_empty() {
             return Some((self.place.0, 0..u32::MAX));
@@ -395,6 +411,9 @@ impl Reader {
         for (index, hit) in self.search.hits.iter().enumerate().filter(|(_, hit)| hit.chapter as usize == chapter) {
             let strength = if self.search.at == Some(index) { 0.45 } else { 0.18 };
             add(hit.start, hit.end, color(colors.accent).opacity(strength), None);
+        }
+        if let Some((_, said)) = self.said_now().filter(|(said, _)| *said == chapter) {
+            add(said.start, said.end, color(colors.accent).opacity(if colors.dark { 0.2 } else { 0.15 }), None);
         }
         if let Some(selection) = self.selection.as_ref().filter(|s| s.chapter == chapter && s.editing == 0) {
             add(selection.range.start, selection.range.end, color(colors.accent).opacity(0.26), None);
@@ -556,6 +575,7 @@ impl Reader {
                 this.copy(cx);
                 cx.notify();
             })))
+            .child(word("picture", "Card").on_click(cx.listener(|this, _, _, cx| this.show_card(cx))))
             .map(|dots| match old.map(|mark| mark.id) {
                 Some(id) => dots.child(word("remove", "Remove").on_click(cx.listener(move |this, _, _, cx| {
                     _ = this.asks.send(Ask::Unmark(id));

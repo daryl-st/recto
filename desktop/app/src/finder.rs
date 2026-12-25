@@ -93,7 +93,7 @@ impl Finder {
             entry("Quit", &hint(Command::Quit), Action::Quit),
         ]);
         if pairs {
-            entries.extend([Command::Auto, Command::Focus, Command::Bookmark, Command::Look].map(|command| entry(name_of(command), &hint(command), Action::Run(command))));
+            entries.extend([Command::Auto, Command::Aloud, Command::Focus, Command::Bookmark, Command::Look].map(|command| entry(name_of(command), &hint(command), Action::Run(command))));
         }
         let themes = std::iter::once("Auto").chain(PALETTES.iter().map(|palette| palette.name));
         entries.extend(themes.map(|name| entry(name, "Theme", Action::Theme(name))));

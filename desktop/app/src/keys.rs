@@ -65,6 +65,8 @@ commands! {
     Look Book "look" "Theme, font and text size" ["a"];
     Scroll Book "scroll" "Scroll or turn pages" ["s"];
     Auto Book "auto" "Let the text move by itself" ["p"];
+    Aloud Book "aloud" "Read aloud" ["r"];
+    Sleep Book "sleep" "Sleep timer" ["t"];
     Focus Book "focus" "One paragraph at a time" ["z"];
     Larger Book "larger" "Larger" ["+", "=", "ctrl-+", "ctrl-="];
     Smaller Book "smaller" "Smaller" ["-", "ctrl--"];
@@ -87,6 +89,7 @@ commands! {
     Marker4 Selection "marker4" "Highlight, fourth color" ["4"];
     Write Selection "write" "Write a note" ["n"];
     Copy Selection "copy" "Copy" ["ctrl-c"];
+    Card Selection "card" "Make a picture of it" ["q"];
 
     ShelfRight Desk "shelfRight" "Book to the right" ["right", "l"];
     ShelfLeft Desk "shelfLeft" "Book to the left" ["left", "h"];

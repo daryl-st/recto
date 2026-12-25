@@ -8,6 +8,7 @@ use crate::diary::Speed;
 use crate::motion::{MEDIUM, SHORT, follow};
 use crate::settings::PACES;
 
+use super::aloud::{bar_line, bar_of, bar_over, bar_word};
 use super::*;
 
 /// The controls are gone this long after the pointer moved.
@@ -60,6 +61,7 @@ impl Reader {
         if self.auto.is_some() {
             return self.stop_auto(cx);
         }
+        self.stop_aloud(cx);
         self.close_all(cx);
         let was_paged = !self.scrolls();
         if was_paged {
@@ -72,7 +74,11 @@ impl Reader {
     }
 
     pub(super) fn stop_auto(&mut self, cx: &mut Context<Self>) {
-        if self.auto.take().is_some_and(|auto| auto.was_paged) {
+        let auto = self.auto.take();
+        if auto.is_some() && self.aloud.is_none() {
+            self.sleep = None;
+        }
+        if auto.is_some_and(|auto| auto.was_paged) {
             self.change(cx, |settings| settings.scroll = false);
         }
         cx.notify();
@@ -133,21 +139,18 @@ impl Reader {
         if seen < 0.01 {
             return None;
         }
-        let word = |id: &'static str, name: &'static str| {
-            div().id(id).press(name, colors).h(px(34.0)).min_w(px(34.0)).px(px(10.0)).flex().items_center().justify_center().rounded(px(8.0)).cursor(CursorStyle::PointingHand)
-                .text_color(color(colors.muted)).hover(|word| word.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45)))
-        };
-        let quiet = |_: &gpui::MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
+        let wait = if auto.is_paused { "Go on" } else { "Pause" };
         Some(
-            div().absolute().bottom(px(FOOT + 12.0)).left_0().right_0().flex().justify_center().opacity(seen).child(
-                div().id("auto").occlude().on_mouse_down(MouseButton::Left, quiet).on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation()).p(px(5.0)).flex().items_center().rounded(px(12.0)).text_size(px(13.0))
-                    .bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_md()
-                    .child(word("slower", "Slower").text_size(px(17.0)).child("−").on_click(cx.listener(|this, _, _, cx| this.hurry(-1, cx))))
+            bar_over(FOOT + 12.0).opacity(seen).child(
+                bar_of("auto", colors)
+                    .child(bar_word("wait", wait, colors).w(px(62.0)).text_color(color(colors.ink)).child(wait).on_click(cx.listener(|this, _, _, cx| this.pause_auto(cx))))
+                    .child(bar_line(colors))
+                    .child(bar_word("slower", "Slower", colors).text_size(px(17.0)).child("−").on_click(cx.listener(|this, _, _, cx| this.hurry(-1, cx))))
                     .child(div().w(px(66.0)).text_center().text_color(color(colors.ink)).child(format!("Speed {}", self.worn.pace + 1)))
-                    .child(word("faster", "Faster").text_size(px(17.0)).child("+").on_click(cx.listener(|this, _, _, cx| this.hurry(1, cx))))
-                    .child(div().w(px(1.0)).h(px(18.0)).mx(px(5.0)).bg(color(colors.line)))
-                    .child(word("wait", if auto.is_paused { "Go on" } else { "Pause" }).child(if auto.is_paused { "Go on" } else { "Pause" }).on_click(cx.listener(|this, _, _, cx| this.pause_auto(cx))))
-                    .child(word("stop", "Stop").child("Stop").on_click(cx.listener(|this, _, _, cx| this.stop_auto(cx)))),
+                    .child(bar_word("faster", "Faster", colors).text_size(px(17.0)).child("+").on_click(cx.listener(|this, _, _, cx| this.hurry(1, cx))))
+                    .child(bar_line(colors))
+                    .child(bar_word("sleep", "Sleep timer", colors).child(self.sleep_word()).on_click(cx.listener(|this, _, _, cx| this.next_sleep(cx))))
+                    .child(bar_word("stop", "Stop", colors).child("Stop").on_click(cx.listener(|this, _, _, cx| this.stop_auto(cx)))),
             ),
         )
     }

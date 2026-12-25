@@ -25,6 +25,7 @@ use crate::keys::{Command, Group};
 use crate::librarian::Errand;
 use crate::reader::{Reader, marker, snippet};
 use crate::scholar::Question;
+use crate::quote::Quote;
 use crate::settings::FAMILIES;
 use crate::shelf::plain;
 use crate::press::{Button, rolls};
@@ -41,6 +42,7 @@ pub enum Turn {
     /// Opens a book at a place, looking for these words.
     Open { book: i64, place: Place, text: String },
     Export(String),
+    Share(Quote),
     Leave,
 }
 
@@ -447,6 +449,7 @@ impl Study {
         let place = [mark.section.clone(), format!("{:.0}%", mark.progress * 100.0), when].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ·  ");
         let copied = if mark.note.is_empty() { quote.clone() } else { format!("{quote}\n\n{}", mark.note) };
         let copied = format!("{copied}\n\n{}{}", book.title, if book.author.is_empty() { String::new() } else { format!(", {}", book.author) });
+        let passage = Quote { text: quote.clone(), title: book.title.clone(), author: book.author.clone(), note: mark.note.clone() };
         let name = [if is_bookmark { "Bookmark" } else { "" }, quote.as_str(), mark.note.as_str(), place.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
         let is_present = self.present.contains(&book.id);
         let open = (book.id, (mark.chapter as usize, mark.start));
@@ -473,6 +476,10 @@ impl Study {
                         this.copied = Some(id);
                         cx.notify();
                     })))
+                    .when(!is_bookmark, |acts| acts.child(word("picture", "Card").on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(Turn::Share(passage.clone()));
+                    }))))
                     .child(word("remove", if is_sure { "Remove?" } else { "Remove" }).when(is_sure, |word| word.text_color(color(colors.accent)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();

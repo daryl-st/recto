@@ -204,7 +204,7 @@ After Stage 6: every shortcut is in one table (`app/src/keys.rs`) and on one pag
 - [ ] Heard with a real screen reader (Orca)
 - [x] Budgets measured again (December 25, mains power): first page 90 to 100 ms, 106 MB while reading, no work at rest, 3 of 900 frames over 25 ms (1 of 900 before the names and the ring), program 56 MB
 
-### Experiment: a desk with a rail (branch `desktop-ui`, December 25)
+### The new design: a desk with a rail (finished December 25)
 
 Asked for by the user: keep the calm, but go beyond the phone's design. Not decided yet; `desktop` keeps the design as it was.
 
@@ -228,7 +228,7 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] Recto test, asked for by the user (December 25): `try.sh` builds an app of its own, with its own name, ID and library (`~/.local/share/recto-test`), so that trying things cannot touch the real one. `linux/install-test.sh` puts it in the launcher, in green
 - [x] Books stand on a board, each as tall as its cover
 - [x] Measured December 25, release build on mains power: first page 80–110 ms (180 ms the first time), 101 MB after 900 page turns, none of 900 frames over 25 ms, nothing used at rest. A second book adds 2–7 MB
-- [ ] The user's judgment, then the next step
+- [x] The user's judgment: finished and merged into `desktop` on December 25
 
 ### Later, the bigger things
 

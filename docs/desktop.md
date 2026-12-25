@@ -196,13 +196,13 @@ After Stage 6: every shortcut is in one table (`app/src/keys.rs`) and on one pag
 - [x] Arch package: `desktop/linux/package.sh` makes it from this folder, without going online (`linux/arch/PKGBUILD`)
 - [ ] Flatpak for other systems
 - [x] A window bar where the desktop leaves it to the app, as GNOME does (`app/src/bar.rs`): moves, resizes and closes the window, with the buttons the desktop is set to. Not on niri, Hyprland, Sway and the like. Seen on niri by saying it is GNOME
-- [ ] Tried on KDE and GNOME: title bar, scale, file dialogs, light and dark
+- [ ] Tried on KDE and GNOME: title bar, scale, file dialogs, light and dark. Put off by the user on December 25, not a priority
 - [ ] Windows: build, installer, fonts, file types; needs a real Windows PC to test
 - [x] Keyboard-only use (`app/src/press.rs`): Tab and Shift+Tab go from button to button with a ring around the one that has the keys, Enter and Space press it, any other key goes back to the page. Tab no longer opens the contents or the folders; C still does, and Tab can be given back to them on the shortcuts page
 - [x] Contrast: text is at least 4.5 to 1 on the paper and the panels of all twelve themes
 - [x] Names for screen readers: every button, switch and field, and the text of the page, which is told anew when it turns. Read back through AT-SPI, the way a screen reader does
 - [ ] Heard with a real screen reader (Orca)
-- [ ] Budgets measured again with the names and the ring. Before them, on mains power: first page 80 to 120 ms, 105 MB while reading, 10 ms of work in 4 s at rest, 1 of 900 frames over 25 ms
+- [x] Budgets measured again (December 25, mains power): first page 90 to 100 ms, 106 MB while reading, no work at rest, 3 of 900 frames over 25 ms (1 of 900 before the names and the ring), program 56 MB
 
 ### Later, the bigger things
 

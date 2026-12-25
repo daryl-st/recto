@@ -38,6 +38,7 @@ use crate::press::{Button, scroller};
 use crate::theme::{Palette, color, palette};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
+pub use marking::marker;
 pub use finding::{Part, snippet};
 use finding::Search;
 use pages::Fixtures;

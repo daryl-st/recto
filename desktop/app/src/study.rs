@@ -1,6 +1,6 @@
-//! Everything marked in any book, and searching through all of them. What was
-//! marked lies on a board of paper cards, each in a breath of the color of its
-//! book's cover.
+//! Everything marked in any book, and searching through all of them. As on
+//! the phone, a book at a time: the ones with the newest notes first, passages on
+//! cards tinted like their highlighter, and books that fold away.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -20,12 +20,12 @@ use crate::bar::{frame, left, top};
 use crate::page;
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
-use crate::reader::{Reader, snippet};
+use crate::reader::{Reader, marker, snippet};
 use crate::scholar::Question;
 use crate::settings::FAMILIES;
 use crate::shelf::plain;
 use crate::press::Button;
-use crate::theme::{Palette, color, palette, slip};
+use crate::theme::{Palette, color, palette};
 use crate::worker::Place;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -66,8 +66,10 @@ impl Kind {
 enum Row {
     /// Which one, its title, author and how many.
     Book(i64, String, String, usize),
-    /// Some of the cards: which book and which of its marks.
-    Cards(Vec<(usize, usize)>),
+    /// Which book and which of its marks.
+    Mark(usize, usize),
+    /// The rest of a book, by how many there are, and whether they are shown.
+    Rest(i64, usize, bool),
     Hit(i64, Hit),
     /// More in this book than is shown.
     More(i64, usize, Place),
@@ -84,6 +86,11 @@ pub struct Study {
     present: HashSet<i64>,
     books: Vec<ShelfBook>,
     kind: Kind,
+    /// What the kind and the words leave, for writing it to a file.
+    chosen: Vec<(usize, usize)>,
+    /// Books folded away, and books opened past their first few.
+    folded: HashSet<i64>,
+    opened: HashSet<i64>,
     home: Entity<Home>,
     filter: Entity<Field>,
     typing: Entity<Field>,
@@ -119,6 +126,9 @@ impl Study {
             present: HashSet::new(),
             books: Vec::new(),
             kind: Kind::All,
+            chosen: Vec::new(),
+            folded: HashSet::new(),
+            opened: HashSet::new(),
             home,
             filter,
             typing,
@@ -190,11 +200,26 @@ impl Study {
         let fits = |book: &MarkedBook, mark: &Annotation| {
             typed.is_empty() || [&mark.quote, &mark.note, &mark.section, &book.title].iter().any(|text| plain(text).contains(&typed))
         };
-        let found: Vec<(usize, usize)> = self.marked.iter().enumerate()
-            .flat_map(|(index, book)| book.annotations.iter().enumerate().filter(|(_, m)| self.kind.has(m) && fits(book, m)).map(move |(mark, _)| (index, mark)).collect::<Vec<_>>())
-            .collect();
-        // So many at a time that only what is near the window is laid out.
-        let rows = found.chunks(24).map(|cards| Row::Cards(cards.to_vec())).collect();
+        let mut books: Vec<(usize, Vec<usize>)> = self.marked.iter().enumerate()
+            .map(|(index, book)| (index, book.annotations.iter().enumerate().filter(|(_, m)| self.kind.has(m) && fits(book, m)).map(|(mark, _)| mark).collect::<Vec<_>>()))
+            .filter(|(_, marks)| !marks.is_empty()).collect();
+        // The books with the newest notes first.
+        books.sort_by_key(|(book, marks)| std::cmp::Reverse(marks.iter().map(|mark| self.marked[*book].annotations[*mark].created_at).max()));
+        let mut rows = Vec::new();
+        for (index, marks) in &books {
+            let book = &self.marked[*index];
+            rows.push(Row::Book(book.id, book.title.clone(), book.author.clone(), marks.len()));
+            if self.folded.contains(&book.id) {
+                continue;
+            }
+            // While searching, everything found shows.
+            let all = !typed.is_empty() || self.opened.contains(&book.id);
+            rows.extend(marks.iter().take(if all { marks.len() } else { FIRST }).map(|mark| Row::Mark(*index, *mark)));
+            if marks.len() > FIRST && typed.is_empty() {
+                rows.push(Row::Rest(book.id, marks.len(), all));
+            }
+        }
+        self.chosen = books.into_iter().flat_map(|(book, marks)| marks.into_iter().map(move |mark| (book, mark))).collect();
         self.lay(rows, cx);
     }
 
@@ -230,6 +255,10 @@ impl Study {
         self.rows.extend(hits.into_iter().map(|hit| Row::Hit(book, hit)));
         self.rows.extend(more);
         self.list.splice(before..before, self.rows.len() - before);
+        if before == 0 {
+            // The list keeps its place, which would now be below what came.
+            self.list.scroll_to(gpui::ListOffset::default());
+        }
         cx.notify();
     }
 
@@ -273,10 +302,12 @@ impl Study {
         let count = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
         let said = if is_notes {
             let marks = || self.marked.iter().flat_map(|book| &book.annotations);
-            let (passages, notes) = (marks().filter(|mark| !mark.is_bookmark()).count(), marks().filter(|mark| !mark.note.is_empty()).count());
-            match passages + notes {
-                0 => String::new(),
-                _ => format!("{} and {} in {}", count(passages, "passage"), count(notes, "note"), count(self.marked.len(), "book")),
+            let (bookmarks, notes) = (marks().filter(|mark| mark.is_bookmark()).count(), marks().filter(|mark| !mark.note.is_empty()).count());
+            let mut parts: Vec<String> = [(marks().count() - bookmarks, "highlight"), (notes, "note"), (bookmarks, "bookmark")].into_iter().filter(|(n, _)| *n > 0).map(|(n, one)| count(n, one)).collect();
+            match (parts.pop(), parts.is_empty()) {
+                (None, _) => String::new(),
+                (Some(only), true) => format!("{only} in {}", count(self.marked.len(), "book")),
+                (Some(last), false) => format!("{} and {last} in {}", parts.join(", "), count(self.marked.len(), "book")),
             }
         } else {
             let books = self.rows.iter().filter(|row| matches!(row, Row::Book(..))).count();
@@ -288,7 +319,7 @@ impl Study {
                 (_, is_done, _) => format!("{} in {}{}", count(places, "place"), count(books, "book"), if is_done { "" } else { " so far" }),
             }
         };
-        let has_any = is_notes && self.rows.iter().any(|row| matches!(row, Row::Cards(..)));
+        let has_any = is_notes && !self.chosen.is_empty();
         let top = div().flex().items_start()
             .child(div().flex_1().min_w_0().child(page::title(if is_notes { "Notes" } else { "Search" }, content)).child(div().mt(px(4.0)).h(px(20.0)).text_size(px(14.0)).text_color(color(colors.muted)).child(said)))
             .when(has_any, |top| top.child(page::choice("export", "Export", None, false, colors).on_click(cx.listener(|this, _, _, cx| cx.emit(Turn::Export(this.markdown()))))));
@@ -297,22 +328,22 @@ impl Study {
         if !is_notes {
             return div().child(top).child(line.mt(px(22.0)).max_w(px(820.0)));
         }
-        let mut kinds = div().flex().flex_wrap().items_center().gap(px(20.0));
+        let mut kinds = div().flex().flex_wrap().items_center().gap(px(4.0));
         for (kind, name) in Kind::ALL {
             if kind == self.kind || self.marked.iter().any(|book| book.annotations.iter().any(|mark| kind.has(mark))) {
-                kinds = kinds.child(page::word(format!("kind {name}"), name, kind == self.kind, colors).on_click(cx.listener(move |this, _, _, cx| {
+                kinds = kinds.child(page::choice(format!("kind {name}"), name, None, kind == self.kind, colors).on_click(cx.listener(move |this, _, _, cx| {
                     this.kind = kind;
                     this.arrange(cx);
                 })));
             }
         }
-        div().child(top).child(div().mt(px(22.0)).flex().flex_wrap().items_center().gap_x(px(26.0)).gap_y(px(8.0)).child(line.flex_1().min_w(px(220.0)).max_w(px(360.0))).child(kinds))
+        div().child(top).child(div().mt(px(22.0)).flex().flex_wrap().items_center().gap_x(px(16.0)).gap_y(px(8.0)).child(line.flex_1().min_w(px(220.0)).max_w(px(360.0))).child(kinds))
     }
 
     /// What is shown now, as Markdown.
     fn markdown(&self) -> String {
         let mut books: Vec<MarkedBook> = Vec::new();
-        for (book, mark) in self.rows.iter().filter_map(|row| if let Row::Cards(cards) = row { Some(cards) } else { None }).flatten() {
+        for (book, mark) in &self.chosen {
             let book = &self.marked[*book];
             if books.last().is_none_or(|last| last.id != book.id) {
                 books.push(MarkedBook { annotations: Vec::new(), ..book.clone() });
@@ -325,67 +356,62 @@ impl Study {
     }
 
     fn row(&mut self, index: usize, colors: Palette, content: f32, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
-        if let Some(Row::Cards(cards)) = self.rows.get(index) {
-            let cards = cards.clone();
-            return page::centered(content, self.board(&cards, colors, content, scale, cx)).pt(px(if index == 0 { 32.0 } else { GAP })).when(index + 1 == self.rows.len(), |row| row.pb(px(56.0))).into_any_element();
-        }
-        // The cover stands beside what was found, where there is room.
-        let gutter = if content >= 640.0 { 156.0 } else { 0.0 };
-        let follows = index > 0 && matches!(self.rows.get(index - 1), Some(Row::Book(..)));
+        let is_notes = self.subject == Subject::Notes;
         let book = if let Some(Row::Book(id, title, author, count)) = self.rows.get(index) { Some((*id, shown_title(title), author.clone(), *count)) } else { None };
         if let Some((id, title, author, count)) = book {
-            let cover = (gutter > 0.0).then(|| self.home.update(cx, |home, _| home.cover_of(id, &title, 112.0, colors, scale)));
-            let down = if index == 0 { 36.0 } else { 64.0 };
-            let said = if author.is_empty() { count.to_string() } else { format!("{author} · {count}") };
-            let inside = div().relative().pl(px(gutter)).pt(px(down)).pb(px(8.0))
-                .children(cover.map(|cover| div().absolute().left_0().top(px(down + 4.0)).child(cover)))
-                .child(div().max_w(px(MEASURE)).child(div().truncate().font_family(FAMILIES[0].1).text_size(px(24.0)).child(title))
-                    .child(div().mt(px(2.0)).text_size(px(13.0)).text_color(color(colors.muted)).truncate().child(said)));
-            return page::centered(content, inside).into_any_element();
+            let is_folded = is_notes && self.folded.contains(&id);
+            let cover = self.home.update(cx, |home, _| home.cover_of(id, &title, 46.0, colors, scale));
+            let said = if author.is_empty() { count.to_string() } else { format!("{author}  ·  {count}") };
+            let name = format!("{title}, {said}");
+            let shows: SharedString = format!("book {id}").into();
+            let heading = div().id(("book", id as u64)).group(shows.clone()).mx(px(-10.0)).px(px(10.0)).py(px(8.0)).rounded(px(12.0)).flex().items_center().gap(px(16.0)).child(cover)
+                .child(div().flex_1().min_w_0().child(div().truncate().font_family(FAMILIES[0].1).text_size(px(20.0)).child(title)).child(div().mt(px(2.0)).truncate().text_size(px(13.0)).text_color(color(colors.muted)).child(said)))
+                .when(is_notes, |heading| {
+                    heading.child(sign(if is_folded { "right" } else { "down" }, 18.0, color(colors.muted), color(colors.ink), shows)).press(name, colors).cursor(CursorStyle::PointingHand).hover(|heading| heading.bg(color(colors.line).opacity(0.35)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.folded.remove(&id) {
+                                this.folded.insert(id);
+                            }
+                            this.arrange(cx);
+                        }))
+                });
+            return page::centered(content, heading).pt(px(26.0)).pb(px(6.0)).into_any_element();
         }
         let inside = match self.rows.get(index) {
+            Some(Row::Mark(book, mark)) => {
+                let book = &self.marked[*book];
+                self.mark(book, &book.annotations[*mark], colors, cx).into_any_element()
+            }
+            Some(Row::Rest(book, count, all)) => {
+                let (book, all) = (*book, *all);
+                let name = if all { "Show fewer".to_owned() } else { format!("Show all {count}") };
+                div().flex().ml(px(-10.0)).pt(px(4.0)).child(
+                    div().id(("rest", book as u64)).press(name.clone(), colors).h(px(36.0)).px(px(10.0)).flex().items_center().rounded(px(8.0)).text_size(px(14.0)).text_color(color(colors.accent)).cursor(CursorStyle::PointingHand).hover(|word| word.bg(color(colors.line).opacity(0.45))).child(name)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.opened.remove(&book) {
+                                this.opened.insert(book);
+                            }
+                            this.arrange(cx);
+                        })),
+                ).into_any_element()
+            }
             Some(Row::Hit(book, hit)) => {
                 let (book, place) = (*book, (hit.chapter as usize, hit.start));
-                line(index, colors).max_w(px(MEASURE + 28.0)).press(format!("{}{}{}", hit.before, hit.found, hit.after), colors).child(snippet(hit, colors)).on_click(cx.listener(move |this, _, _, cx| {
+                line(index, colors).press(format!("{}{}{}", hit.before, hit.found, hit.after), colors).child(snippet(hit, colors)).on_click(cx.listener(move |this, _, _, cx| {
                     cx.emit(Turn::Open { book, place, text: this.text.clone() });
                 })).into_any_element()
             }
             Some(Row::More(book, count, place)) => {
                 let (book, place) = (*book, *place);
-                line(index, colors).max_w(px(MEASURE + 28.0)).press(format!("{count} more in this book"), colors).text_size(px(13.0)).text_color(color(colors.accent)).child(format!("{count} more in this book"))
+                line(index, colors).press(format!("{count} more in this book"), colors).text_size(px(13.0)).text_color(color(colors.accent)).child(format!("{count} more in this book"))
                     .on_click(cx.listener(move |this, _, _, cx| cx.emit(Turn::Open { book, place, text: this.text.clone() }))).into_any_element()
             }
             _ => div().into_any_element(),
         };
-        // A lone passage leaves its cover the room it needs.
-        page::centered(content, div().pl(px(gutter)).when(follows && gutter > 0.0, |row| row.min_h(px(116.0)))
-            .child(div().max_w(px(MEASURE)).when(!follows, |row| row.border_t_1().border_color(color(colors.line).opacity(0.7))).child(inside))).into_any_element()
+        page::centered(content, inside).when(index + 1 == self.rows.len(), |row| row.pb(px(56.0))).into_any_element()
     }
 
-    /// Cards in as many columns as there is room for. Each goes where the
-    /// column is shortest, so that the board stays even.
-    fn board(&mut self, cards: &[(usize, usize)], colors: Palette, content: f32, scale: f32, cx: &mut Context<Self>) -> gpui::Div {
-        let count = (((content + GAP) / (300.0 + GAP)) as usize).clamp(1, 3);
-        let wide = (content - GAP * (count as f32 - 1.0)) / count as f32 - 2.0 * PAD;
-        let mut columns: Vec<(f32, gpui::Div)> = (0..count).map(|_| (0.0, div().flex_1().min_w_0().flex().flex_col().gap(px(GAP)))).collect();
-        for &(book, mark) in cards {
-            let id = self.marked[book].id;
-            let paper = slip(self.home.update(cx, |home, _| home.light(id, colors, scale)), colors);
-            let (book, mark) = (&self.marked[book], &self.marked[book].annotations[mark]);
-            let lines = |text: &str, size: f32| (text.chars().count() as f32 * size * 0.48 / wide).ceil();
-            let size = letters(&mark.quote);
-            let tall = lines(&mark.quote, size) * size * 1.5 + lines(&mark.note, 14.0) * 22.0 + 120.0;
-            let card = self.card(book, mark, paper, colors, cx);
-            let shortest = (0..count).min_by(|a, b| columns[*a].0.total_cmp(&columns[*b].0)).unwrap_or(0);
-            let (height, column) = columns.swap_remove(shortest);
-            columns.push((height + tall + GAP, column.child(card)));
-            let last = columns.len() - 1;
-            columns.swap(shortest, last);
-        }
-        div().flex().items_start().gap(px(GAP)).children(columns.into_iter().map(|(_, column)| column))
-    }
-
-    fn card(&self, book: &MarkedBook, mark: &Annotation, paper: u32, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
+    fn mark(&self, book: &MarkedBook, mark: &Annotation, colors: Palette, cx: &mut Context<Self>) -> Stateful<gpui::Div> {
         let id = mark.id;
         let is_bookmark = mark.is_bookmark();
         let quote = mark.quote.replace('\u{fffc}', "").trim().to_owned();
@@ -395,7 +421,7 @@ impl Study {
         };
         let when = crate::dates::of(mark.created_at);
         let when = when.strftime(if when.year() == crate::dates::today().year() { "%-d %B" } else { "%-d %B %Y" }).to_string();
-        let place = [mark.section.clone(), when].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        let place = [mark.section.clone(), format!("{:.0}%", mark.progress * 100.0), when].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("  ·  ");
         let copied = if mark.note.is_empty() { quote.clone() } else { format!("{quote}\n\n{}", mark.note) };
         let copied = format!("{copied}\n\n{}{}", book.title, if book.author.is_empty() { String::new() } else { format!(", {}", book.author) });
         let name = [if is_bookmark { "Bookmark" } else { "" }, quote.as_str(), mark.note.as_str(), place.as_str()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(". ");
@@ -403,18 +429,21 @@ impl Study {
         let open = (book.id, (mark.chapter as usize, mark.start));
         let is_sure = self.sure == Some(id);
         let shows: SharedString = format!("mark {id}").into();
-        div().id(("card", id as u64)).group(shows.clone()).relative().p(px(PAD)).rounded(px(14.0)).bg(color(paper))
-            .child(match is_bookmark {
-                true => div().flex().items_center().gap(px(10.0)).child(sign("note", 16.0, color(colors.muted), color(colors.muted), ""))
-                    .child(div().min_w_0().truncate().font_family(FAMILIES[0].1).text_size(px(16.0)).child(quote.replace('\n', " "))),
-                false => div().font_family(FAMILIES[0].1).text_size(px(letters(&quote))).line_height(relative(1.5)).line_clamp(16).child(quote),
+        let tone = color(marker(mark));
+        let quote_of = |text: String, lines: usize| div().font_family(FAMILIES[0].1).text_size(px(17.0)).line_height(relative(1.5)).line_clamp(lines).child(text);
+        let where_it_is = div().h(px(20.0)).text_size(px(13.0)).text_color(color(colors.muted)).truncate().child(place);
+        div().id(("card", id as u64)).group(shows.clone()).relative().my(px(5.0)).rounded(px(14.0))
+            .map(|card| match is_bookmark {
+                // A ribbon, the first words after it, and where it is.
+                true => card.px(px(4.0)).py(px(9.0)).flex().gap(px(14.0)).child(div().pt(px(3.0)).child(sign("note", 18.0, color(colors.accent), color(colors.accent), "")))
+                    .child(div().flex_1().min_w_0().when(!quote.is_empty(), |words| words.child(quote_of(if quote.ends_with(['.', '!', '?', '…']) { quote.replace('\n', " ") } else { format!("{}…", quote.replace('\n', " ")) }, 2))).child(where_it_is.mt(px(4.0)))),
+                false => card.px(px(20.0)).py(px(16.0)).bg(tone.opacity(if colors.dark { 0.16 } else { 0.22 })).child(quote_of(quote.replace('\n', " "), 8))
+                    .when(!mark.note.is_empty(), |card| card.child(div().my(px(12.0)).h(px(1.0)).bg(tone.opacity(0.5))).child(div().text_size(px(15.0)).line_height(relative(1.5)).child(mark.note.clone())))
+                    .child(where_it_is.mt(px(11.0))),
             })
-            .when(!mark.note.is_empty(), |card| card.child(div().mt(px(16.0)).pt(px(14.0)).border_t_1().border_color(color(colors.ink).opacity(0.1)).text_size(px(14.0)).line_height(relative(1.55)).child(mark.note.clone())))
-            .child(div().mt(px(20.0)).text_size(px(13.0)).truncate().child(shown_title(&book.title)))
-            .child(div().mt(px(1.0)).h(px(18.0)).text_size(px(12.0)).text_color(color(colors.muted)).truncate().child(place))
             // Quiet until one comes near.
             .child(
-                div().absolute().right(px(PAD - 8.0)).bottom(px(PAD - 6.0)).pl(px(10.0)).flex().bg(color(paper)).when(!is_sure, |acts| acts.opacity(0.0).group_hover(shows, |acts| acts.opacity(1.0)))
+                div().absolute().right(px(12.0)).bottom(px(if is_bookmark { 6.0 } else { 13.0 })).flex().when(!is_sure, |acts| acts.opacity(0.0).group_hover(shows, |acts| acts.opacity(1.0)))
                     .child(word("copy", if self.copied == Some(id) { "Copied" } else { "Copy" }).on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
@@ -434,26 +463,15 @@ impl Study {
                         }))),
             )
             .when(is_present, |card| {
-                card.press(name, colors).cursor(CursorStyle::PointingHand).hover(|card| card.shadow_md()).on_click(cx.listener(move |_, _, _, cx| cx.emit(Turn::Open { book: open.0, place: open.1, text: String::new() })))
+                card.press(name, colors).cursor(CursorStyle::PointingHand).when(is_bookmark, |card| card.hover(|card| card.bg(color(colors.line).opacity(0.35)))).on_click(cx.listener(move |_, _, _, cx| cx.emit(Turn::Open { book: open.0, place: open.1, text: String::new() })))
             })
     }
 }
 
-/// Between the cards, and around what is on one.
-const GAP: f32 = 20.0;
-const PAD: f32 = 24.0;
-
-/// A few words are written large, a long passage as in a book.
-fn letters(quote: &str) -> f32 {
-    match quote.chars().count() {
-        0..=70 => 23.0,
-        71..=180 => 19.0,
-        _ => 17.0,
-    }
-}
-
+/// Notes shown of each book before the rest is asked for, as on the phone.
+const FIRST: usize = 3;
 /// As wide as lines are easy to follow.
-const MEASURE: f32 = 660.0;
+const WIDE: f32 = 760.0;
 
 fn line(id: usize, colors: Palette) -> Stateful<gpui::Div> {
     div().id(("line", id)).mx(px(-14.0)).px(px(14.0)).py(px(9.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
@@ -470,7 +488,7 @@ impl Render for Study {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let frame = frame(window);
-        let (content, scale) = (page::content(window), window.scale_factor());
+        let (content, scale) = (page::content(window).min(WIDE), window.scale_factor());
         let nothing = (self.subject == Subject::Notes && self.rows.is_empty()).then_some(match self.marked.is_empty() {
             true => "What you highlight, note and bookmark in your books comes together here.",
             false => "Nothing like that among your notes.",

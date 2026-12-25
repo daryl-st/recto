@@ -221,7 +221,7 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] Notes: passages with the highlighter over them, notes in the margin, covers, a filter by color, and a passage to come back to each day
 - [x] Reading: today in large, this week with the goal across it, a square for every day of the year, months and weekdays, and the books in the color of their covers
 - [x] The look of the text in a sidebar of its own at the right, asked for by the user, with only what is changed while reading: theme, text, font and page. It can be kept beside the page too. Accent, color from the cover and the rest are on the settings page. Both sidebars are 292 wide
-- [x] Notes as a board of paper cards over the whole width, each in a breath of its cover's color, short passages in larger letters. A plain column and one with covers were tried first and did not please
+- [x] Notes as on the phone, decided by the user: books with the newest notes first, which fold away, cards tinted like their highlighter, three of each book until the rest is asked for. A plain column, one with large covers and a board of cards were tried first and did not please
 - [x] Look with room around everything: themes as discs, one slider below the other, fonts as a list
 - [x] Goals are changed in a small card; the reading speed stands beside them, near the top; the most read books stand on a shelf, larger the longer they were read
 - [x] Recto test, asked for by the user (December 25): `try.sh` builds an app of its own, with its own name, ID and library (`~/.local/share/recto-test`), so that trying things cannot touch the real one. `linux/install-test.sh` puts it in the launcher, in green

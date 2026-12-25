@@ -6,7 +6,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use gpui::{
-    Role, ScrollHandle, 
+    BoxShadow,    Role, ScrollHandle, 
     AnyElement, Bounds, Context, CursorStyle, Entity, EventEmitter, FocusHandle, KeyDownEvent, ListAlignment, ListOffset, ListState,
     MouseButton, MouseDownEvent, ObjectFit, Pixels, Render, RenderImage, SharedString, Stateful, Window, canvas, div,
     img, linear_color_stop, linear_gradient, list, prelude::*, px, relative,
@@ -20,14 +20,15 @@ use crate::dates;
 use crate::librarian::{Errand, Library, Synced};
 use crate::bar::{frame, top};
 use crate::keys::{Command, Group, Keys};
-use crate::motion::Glide;
+use crate::bloom::Spots;
+use crate::motion::{Glide, LONG, MEDIUM, follow};
 use crate::preferences::{Tab, part};
 use crate::reader::{Panel, Reader, panel};
 use crate::settings::FAMILIES;
 use crate::shelf::{Show, Sort, arrange};
 use crate::study::Subject;
 use crate::page;
-use crate::press::{Button, scroller};
+use crate::press::{Button, rolls, scroller};
 use crate::theme::{Light, Palette, color, light_of, palette};
 use crate::worker::Place;
 
@@ -38,6 +39,12 @@ const SLIM: f32 = 0.62;
 /// Covers kept in memory, more than fit on a large screen.
 const KEPT: usize = 72;
 const LINES: usize = 6;
+
+/// The shadow under a cover, deeper the higher it is lifted.
+fn shade(lift: f32) -> Vec<BoxShadow> {
+    vec![BoxShadow::new(px(0.0), px(1.0 + 9.0 * lift), gpui::black().opacity(0.10 + 0.08 * lift.min(1.0))).blur_radius(px(3.0 + 19.0 * lift))]
+}
+
 /// Book cloth for books without a cover, and the thread of their titles.
 const CLOTH: [u32; 6] = [0x7C3B26, 0x5B5A34, 0x2F5350, 0x6B4A2B, 0x5E3347, 0x3D4A63];
 const THREAD: u32 = 0xFFF6E9;
@@ -99,6 +106,13 @@ pub struct Home {
     cell: f32,
     /// Covers by book and width, and when they were last seen.
     covers: HashMap<(i64, u32), Seen>,
+    /// Where the covers are that can be seen.
+    pub spots: Spots,
+    hovered: Option<i64>,
+    /// Another shelf, on its way into view.
+    changes: Glide,
+    /// The book whose cover is on its way to the page or back.
+    pub away: Option<i64>,
     frames: u64,
     /// The color of each cover that was seen, if it has one.
     lights: HashMap<i64, Option<Light>>,
@@ -148,6 +162,10 @@ impl Home {
             columns: 0,
             cell: 0.0,
             covers: HashMap::new(),
+            spots: Spots::default(),
+            hovered: None,
+            changes: Glide::still(1.0),
+            away: None,
             frames: 0,
             lights: HashMap::new(), mark: None,
             passage: None,
@@ -220,6 +238,10 @@ impl Home {
     }
 
     pub fn show_shelf(&mut self, show: Show, cx: &mut Context<Self>) {
+        if self.show != show {
+            self.changes = Glide::still(0.0);
+            self.changes.glide(1.0, MEDIUM, !cx.reduce_motion());
+        }
         self.show = show;
         self.selected = None;
         self.arrange(cx);
@@ -340,7 +362,7 @@ impl Home {
 
     fn slide_details(&mut self, open: bool, cx: &mut Context<Self>) {
         if self.details.is_open() != open {
-            self.details.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
+            self.details.glide.glide(if open { 1.0 } else { 0.0 }, LONG, !cx.reduce_motion());
             self.field.update(cx, Field::clear);
             cx.notify();
         }
@@ -374,7 +396,28 @@ impl Home {
         let cover = self.cover(index, width, colors, scale);
         let size = self.covers.get(&(id, (width * scale).ceil() as u32)).and_then(|(cover, _)| Some(cover.as_ref()?.size(0)));
         let shape = size.map_or(COVER, |size| size.width.0 as f32 / size.height.0.max(1) as f32).clamp(SLIM, 1.0);
-        cover.h(px((width / shape).round()))
+        // The one on top counts, if it is on its shelf as well.
+        let spots = self.spots.clone();
+        cover.h(px((width / shape).round())).when(self.away == Some(id), |cover| cover.opacity(0.0)).child(canvas(move |bounds, _, _| _ = *spots.borrow_mut().entry(id).or_insert(bounds), |_, _, _, _| ()).absolute().inset_0())
+    }
+
+    /// The largest picture there is of a cover.
+    pub fn picture(&self, book: i64) -> Option<Arc<RenderImage>> {
+        let all = self.covers.iter().filter(|((id, _), _)| *id == book);
+        all.filter_map(|((_, width), (cover, _))| Some((*width, cover.clone()?))).max_by_key(|(width, _)| *width).map(|(_, cover)| cover)
+    }
+
+    /// How far a cover is lifted toward the pointer.
+    fn lift(&self, id: i64, window: &mut Window, cx: &gpui::App) -> f32 {
+        follow(("lift", id as u64), if self.hovered == Some(id) { 1.0 } else { 0.0 }, MEDIUM, window, cx)
+    }
+
+    fn hover(&mut self, id: i64, is_over: bool, cx: &mut Context<Self>) {
+        let now = if is_over { Some(id) } else { self.hovered.filter(|over| *over != id) };
+        if now != self.hovered {
+            self.hovered = now;
+            cx.notify();
+        }
     }
 
     /// The same of a book that may not be on the shelf any more.
@@ -394,8 +437,10 @@ impl Home {
             self.covers.insert((id, pixels), (None, frames));
             _ = self.errands.send(Errand::Cover { book: id, uri, width: pixels });
         }
+        // Until this size of it is there, another does.
+        let shown = known.flatten().or_else(|| self.picture(id));
         let frame = div().relative().flex_none().w(px(width)).h(px((width / COVER).round())).rounded(px(4.0)).overflow_hidden().shadow_sm();
-        match known.flatten() {
+        match shown {
             Some(cover) => frame
                 .child(img(cover).size_full().object_fit(ObjectFit::Cover).rounded(px(4.0)))
                 // White covers glare in the dark.
@@ -431,10 +476,15 @@ impl Home {
         };
         let top = if index == 0 { 60.0 } else { 0.0 };
         let is_current = matches!(self.rows.get(index), Some(Row::Current(_)));
+        let now = Instant::now();
+        if !self.changes.is_done(now) {
+            window.request_animation_frame();
+        }
+        let seen = if is_current { 1.0 } else { self.changes.at(now) };
         // The shelf is a sheet that lies below the book, on the same desk.
         let lies = index == 1 && matches!(self.rows.first(), Some(Row::Current(_)));
         div().w_full().when(is_current || lies, |row| row.bg(color(colors.surface))).child(div().w_full().flex().justify_center().pt(px(top))
-            .when(lies, |row| row.pt(px(30.0)).bg(color(colors.paper)).rounded_t(px(16.0))).child(div().w(px(content)).child(inside))).into_any_element()
+            .when(lies, |row| row.pt(px(30.0)).bg(color(colors.paper)).rounded_t(px(16.0))).child(div().w(px(content)).opacity(seen).child(inside))).into_any_element()
     }
 
     /// The passage where reading stopped, set as on the page.
@@ -466,10 +516,11 @@ impl Home {
         let paper = color(colors.surface);
         let part = reader.part_now().filter(|_| is_open);
         let state = if book.finished { "Finished".to_owned() } else { format!("{:.0}% read", book.progress * 100.0) };
-        let cover = self.standing(index, cover_width, colors, window.scale_factor()).shadow_lg();
         let id = book.id;
+        let lift = self.lift(id, window, cx);
+        let cover = self.standing(index, cover_width, colors, window.scale_factor()).top(px(-5.0 * lift)).shadow(shade(1.0 + lift));
         let name = [if book.finished { "Read again" } else { "Go on reading" }, &shown_title(&book.title), &book.author, &state].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", ");
-        div().id("current").press(name, colors).flex().gap(px(space)).pb(px(52.0)).cursor(CursorStyle::PointingHand)
+        div().id("current").press(name, colors).active(|book| book.opacity(1.0)).on_hover(cx.listener(move |this, over, _, cx| this.hover(id, *over, cx))).flex().gap(px(space)).pb(px(52.0)).cursor(CursorStyle::PointingHand)
             .child(cover)
             .child(
                 div().flex_1().min_w_0().flex().flex_col()
@@ -531,9 +582,10 @@ impl Home {
 
     fn book(&mut self, index: usize, colors: Palette, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let width = self.cell;
-        let cover = self.standing(index, width, colors, window.scale_factor());
+        let id = self.library.books[index].id;
+        let lift = self.lift(id, window, cx);
+        let cover = self.standing(index, width, colors, window.scale_factor()).shadow(shade(lift));
         let book = &self.library.books[index];
-        let id = book.id;
         let is_selected = self.selected == Some(id);
         let state = match (book.finished, book.opened_at > 0) {
             (true, _) => "finished".to_owned(),
@@ -546,11 +598,10 @@ impl Home {
             cover.child(div().absolute().bottom_0().left_0().right_0().h(px(4.0)).bg(gpui::black().opacity(0.35))
                 .child(div().h_full().w(relative(part)).bg(color(colors.accent))))
         });
-        div().id(("book", id as u64)).press(name, colors).when(is_selected, |book| book.aria_active_descendant()).w(px(width)).flex_none().cursor(CursorStyle::PointingHand)
+        div().id(("book", id as u64)).press(name, colors).active(|book| book.opacity(1.0)).on_hover(cx.listener(move |this, over, _, cx| this.hover(id, *over, cx))).when(is_selected, |book| book.aria_active_descendant()).w(px(width)).flex_none().cursor(CursorStyle::PointingHand)
             .child(
-                div().h(px((width / SLIM).round())).flex().flex_col().justify_end().child(div().rounded(px(6.0)).border_2().m(px(-4.0)).p(px(2.0))
+                div().h(px((width / SLIM).round())).flex().flex_col().justify_end().child(div().relative().top(px(-6.0 * lift)).rounded(px(6.0)).border_2().m(px(-4.0)).p(px(2.0))
                     .border_color(if is_selected { color(colors.accent) } else { gpui::transparent_black() })
-                    .when(!is_selected, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.5))))
                     .child(cover)),
             )
             .child(div().mt(px(16.0)).text_size(px(14.0)).line_height(relative(1.3)).font_family(FAMILIES[0].1).line_clamp(2).child(shown_title(&book.title)))
@@ -777,6 +828,8 @@ pub fn shown_title(title: &str) -> String {
 
 impl Render for Home {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only where they are now.
+        self.spots.borrow_mut().clear();
         self.frames += 1;
         if self.is_known && std::mem::take(&mut self.first_frame) {
             window.on_next_frame(|_, _| crate::report("desk"));
@@ -815,7 +868,7 @@ impl Render for Home {
                             cx.stop_propagation();
                         }
                     }))
-                    .map(|sheet| if is_empty { sheet.child(self.welcome(colors, cx)) } else if self.is_known { sheet.child(shelf) } else { sheet })
+                    .map(|sheet| if is_empty { sheet.child(self.welcome(colors, cx)) } else if self.is_known { sheet.child(shelf).child(rolls("shelf", &self.list)) } else { sheet })
                     .children(self.status.clone().map(|status| {
                         div().absolute().bottom(px(12.0)).right(px(20.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(status)
                     })),

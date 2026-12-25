@@ -6,6 +6,8 @@ use std::rc::Rc;
 
 use gpui::{App, Bounds, ClickEvent, CursorStyle, DispatchPhase, Div, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, size};
 
+use crate::mark::{Shape, Track};
+use crate::motion::{SHORT, follow};
 use crate::page;
 use crate::press::Button;
 use crate::reader::Reader;
@@ -49,7 +51,7 @@ impl Controls {
             (part.clamp(0.0, 1.0) * last as f32).round() as usize
         };
         let (known, moving, keys) = (edge.clone(), go.clone(), go.clone());
-        let drawing = canvas(move |bounds, _, _| known.set(bounds), move |bounds: Bounds<Pixels>, _, window, _| {
+        let drawing = canvas(move |bounds, _, _| known.set(bounds), move |bounds: Bounds<Pixels>, _, window, cx| {
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && HELD.get() == Some(id) {
                     if event.pressed_button == Some(MouseButton::Left) { moving(step_at(event.position.x, bounds), cx) } else { HELD.set(None) }
@@ -58,12 +60,12 @@ impl Controls {
             window.on_mouse_event(move |_: &MouseUpEvent, _, _, _| HELD.set(None));
             let (left, middle, wide) = (bounds.origin.x + px(KNOB / 2.0), bounds.center().y, bounds.size.width - px(KNOB));
             let bar = |to: f32, tone| fill(Bounds::new(point(left, middle - px(2.0)), size(wide * to, px(4.0))), tone).corner_radii(px(2.0));
-            let part = at as f32 / last as f32;
+            let part = follow((id, 0_usize), at as f32 / last as f32, SHORT, window, cx);
             window.paint_quad(bar(1.0, color(colors.line)));
             window.paint_quad(bar(part, color(colors.accent)));
             if is_large && count <= 8 {
                 for step in 0..count {
-                    let tone = if step <= at { color(colors.accent) } else { color(colors.muted).opacity(0.55) };
+                    let tone = if step as f32 / last as f32 <= part + 0.01 { color(colors.accent) } else { color(colors.muted).opacity(0.55) };
                     let middle = point(left + wide * (step as f32 / last as f32) - px(3.0), middle - px(3.0));
                     window.paint_quad(fill(Bounds::new(middle, size(px(6.0), px(6.0))), tone).corner_radii(px(3.0)));
                 }
@@ -74,7 +76,7 @@ impl Controls {
         });
         let named = div().text_size(px(13.0)).text_color(color(colors.muted));
         let line =
-                div().id(id).press(format!("{id}, {now}"), colors).role(Role::Slider).h(px(30.0)).w_full().cursor(CursorStyle::PointingHand)
+                div().id(id).press(format!("{id}, {now}"), colors).active(|slider| slider.opacity(1.0)).role(Role::Slider).h(px(30.0)).w_full().cursor(CursorStyle::PointingHand)
                     .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, _, cx| {
                         HELD.set(Some(id));
                         go(step_at(event.position.x, edge.get()), cx);
@@ -97,8 +99,14 @@ impl Controls {
         let colors = self.colors;
         div().id(name).press(name, colors).role(Role::Switch).aria_toggled(on.into()).h(px(40.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand).child(div().flex_1().child(name))
             .child(
-                div().w(px(34.0)).h(px(20.0)).rounded_full().p(px(3.0)).flex().bg(color(if on { colors.accent } else { colors.line })).when(on, |s| s.justify_end())
-                    .child(div().size(px(14.0)).rounded_full().bg(color(if on { colors.on_accent } else { colors.paper }))),
+                canvas(|_, _, _| (), move |bounds: Bounds<Pixels>, _, window, cx| {
+                    let part = follow((name, 0_usize), if on { 1.0 } else { 0.0 }, SHORT, window, cx);
+                    window.paint_quad(fill(bounds, color(colors.line)).corner_radii(px(10.0)));
+                    window.paint_quad(fill(bounds, color(colors.accent).opacity(part)).corner_radii(px(10.0)));
+                    let knob = Bounds::new(bounds.origin + point(px(3.0 + 14.0 * part), px(3.0)), size(px(14.0), px(14.0)));
+                    window.paint_quad(fill(knob, color(colors.paper)).corner_radii(px(7.0)));
+                    window.paint_quad(fill(knob, color(colors.on_accent).opacity(part)).corner_radii(px(7.0)));
+                }).w(px(34.0)).h(px(20.0)),
             )
             .on_click(self.set(flip))
     }
@@ -144,9 +152,10 @@ impl Controls {
         let (colors, is_auto) = (self.colors, self.settings.theme == "Auto");
         // Nothing to choose from while the desktop does it.
         let shown = asked.or((!is_auto).then_some(colors.dark));
+        let kinds = Track::default();
         let kind = |name: &'static str, kind: Option<bool>| {
             let reader = self.reader.clone();
-            page::word(name, name, shown == kind, colors).h(px(32.0)).on_click(move |_, _, cx| reader.update(cx, |reader, cx| {
+            page::marked_word(name, name, shown == kind, &kinds, colors).h(px(32.0)).on_click(move |_, _, cx| reader.update(cx, |reader, cx| {
                 reader.shows_dark = kind;
                 if kind.is_none() {
                     reader.change(cx, |settings| settings.theme = "Auto".into());
@@ -154,17 +163,18 @@ impl Controls {
                 cx.notify();
             }))
         };
-        let head = div().mb(px(16.0)).flex().items_center().gap(px(24.0)).child(kind("Light", Some(false))).child(kind("Dark", Some(true))).child(kind("Auto", None)).child(div().flex_1())
+        let head = div().relative().mb(px(16.0)).flex().items_center().gap(px(24.0)).child(kinds.mark("kinds", Shape::Line, color(colors.accent))).child(kind("Light", Some(false))).child(kind("Dark", Some(true))).child(kind("Auto", None)).child(div().flex_1())
             .child(div().text_size(px(13.0)).text_color(color(colors.muted)).child(colors.name));
         let Some(is_dark) = shown else {
             return div().child(head).child(div().text_size(px(13.0)).line_height(gpui::relative(1.5)).text_color(color(colors.muted)).child("Light by day and dark at night, as your desktop is."));
         };
-        div().child(head).child(PALETTES.into_iter().filter(|theme| theme.dark == is_dark).fold(div().flex().flex_wrap().gap_y(px(12.0)).mx(px(-4.0)), |row, theme| {
+        let track = Track::default();
+        div().child(head).child(PALETTES.into_iter().filter(|theme| theme.dark == is_dark).fold(div().relative().child(track.mark(if is_dark { "dark paper" } else { "light paper" }, Shape::Ring, color(colors.accent))).flex().flex_wrap().gap_y(px(12.0)).mx(px(-4.0)), |row, theme| {
             let is_chosen = self.settings.theme == theme.name;
             row.child(
                 div().w(px(45.0)).flex().justify_center().child(
                     div().id(theme.name).press(theme.name, colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).size(px(40.0)).p(px(3.0)).rounded_full().border_2().cursor(CursorStyle::PointingHand)
-                        .border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() })
+                        .border_color(gpui::transparent_black()).when(is_chosen, |ring| ring.child(track.here()))
                         .when(!is_chosen, |ring| ring.hover(|ring| ring.border_color(color(colors.muted).opacity(0.35))))
                         .child(div().size_full().rounded_full().bg(color(theme.paper)).border_1().border_color(color(colors.muted).opacity(0.25)).flex().items_center().justify_center().child(div().size(px(8.0)).rounded_full().bg(color(theme.accent))))
                         .on_click(self.set(move |settings| settings.theme = theme.name.into())),
@@ -175,12 +185,13 @@ impl Controls {
 
     pub fn accents(&self) -> Div {
         let plain = PALETTES.iter().find(|theme| theme.name == self.colors.name).copied().unwrap_or(PALETTES[0]);
-        ACCENTS.into_iter().enumerate().fold(div().flex().flex_wrap().gap(px(2.0)).ml(px(-4.0)), |row, (index, (name, _))| {
+        let track = Track::default();
+        ACCENTS.into_iter().enumerate().fold(div().relative().child(track.mark("accent", Shape::Ring, color(self.colors.accent))).flex().flex_wrap().gap(px(2.0)).ml(px(-4.0)), |row, (index, (name, _))| {
             let is_chosen = self.settings.accent == index;
             let tone = accented(plain, index).accent;
             row.child(
                 div().id(name).press(name, self.colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).size(px(if self.is_large { 34.0 } else { 26.0 })).p(px(2.0)).rounded_full().border_2().cursor(CursorStyle::PointingHand)
-                    .border_color(if is_chosen { color(tone) } else { gpui::transparent_black() })
+                    .border_color(gpui::transparent_black()).when(is_chosen, |ring| ring.child(track.here()))
                     .when(!is_chosen, |ring| ring.hover(|ring| ring.border_color(color(self.colors.muted).opacity(0.4))))
                     .child(div().size_full().rounded_full().bg(color(tone)).flex().items_center().justify_center()
                         // The theme's own has a hole in it.
@@ -198,13 +209,13 @@ impl Controls {
     pub fn fonts(&self) -> Div {
         if !self.is_large {
             // One below the other, each written in itself.
-            let colors = self.colors;
-            return FAMILIES.into_iter().enumerate().fold(div().mx(px(-12.0)), |all, (index, (name, family, feel))| {
+            let (colors, track) = (self.colors, Track::default());
+            return FAMILIES.into_iter().enumerate().fold(div().relative().child(track.mark("font", Shape::Dot, color(colors.accent))).mx(px(-12.0)), |all, (index, (name, family, feel))| {
                 let is_chosen = self.settings.family == index;
                 all.child(
                     div().id(name).press(format!("{name}, {feel}"), colors).role(Role::RadioButton).aria_toggled(is_chosen.into()).h(px(42.0)).px(px(12.0)).rounded(px(9.0)).cursor(CursorStyle::PointingHand).flex().items_center()
                         .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|row| row.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.35)))
-                        .child(div().flex_1().font_family(family).text_size(px(18.0)).child(name)).when(is_chosen, |row| row.child(div().size(px(7.0)).rounded_full().bg(color(colors.accent))))
+                        .child(div().flex_1().font_family(family).text_size(px(18.0)).child(name)).when(is_chosen, |row| row.child(div().relative().size(px(7.0)).child(track.here())))
                         .on_click(self.set(move |settings| settings.family = index)),
                 )
             });
@@ -237,14 +248,16 @@ impl Controls {
 
     /// The same in two words.
     pub fn turns(&self) -> Div {
-        [("Pages", false), ("Scroll", true)].into_iter().fold(div().flex().gap(px(24.0)), |row, (name, scrolls)| {
-            row.child(page::word(name, name, self.settings.scroll == scrolls, self.colors).on_click(self.set(move |settings| settings.scroll = scrolls)))
+        let track = Track::default();
+        [("Pages", false), ("Scroll", true)].into_iter().fold(div().relative().child(track.mark("turns", Shape::Line, color(self.colors.accent))).flex().gap(px(24.0)), |row, (name, scrolls)| {
+            row.child(page::marked_word(name, name, self.settings.scroll == scrolls, &track, self.colors).on_click(self.set(move |settings| settings.scroll = scrolls)))
         })
     }
 
     pub fn turning(&self) -> Div {
-        [("Pages", "pages", false), ("Scroll", "scroll", true)].into_iter().fold(div().flex().gap(px(6.0)).ml(px(-10.0)), |row, (name, icon, scrolls)| {
-            row.child(page::choice(name, name, Some(icon), self.settings.scroll == scrolls, self.colors).on_click(self.set(move |settings| settings.scroll = scrolls)))
+        let track = Track::default();
+        [("Pages", "pages", false), ("Scroll", "scroll", true)].into_iter().fold(div().relative().child(track.mark("turning", Shape::Flat, color(self.colors.surface))).flex().gap(px(6.0)).ml(px(-10.0)), |row, (name, icon, scrolls)| {
+            row.child(page::marked_choice(name, name, Some(icon), self.settings.scroll == scrolls, &track, self.colors).on_click(self.set(move |settings| settings.scroll = scrolls)))
         })
     }
 

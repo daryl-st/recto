@@ -13,7 +13,7 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Role, 
+    ScrollSource, Task,    Role, 
     App, Context, CursorStyle, Entity, FocusHandle, ListAlignment, ListState, KeyDownEvent, MouseButton, MouseMoveEvent,
     Render, ScrollDelta, ScrollEvent, ScrollHandle, Stateful, TouchPhase, Window, canvas, div, linear_color_stop, linear_gradient, point,
     prelude::*, px, relative,
@@ -28,14 +28,14 @@ use crate::field::{Field, Typed};
 use crate::bar::{frame, is_docked, left, looks, right, top};
 use crate::controls::{Controls, heading};
 use crate::keys::{Command, Group};
-use crate::motion::Glide;
+use crate::motion::{Glide, LONG, MEDIUM};
 use crate::scholar::{Anchors, Question, Reply};
 use crate::settings::{FAMILIES, Settings};
 use crate::strip;
 use crate::tiles::Drawing;
 use crate::page;
-use crate::press::{Button, scroller};
-use crate::theme::{Palette, color, palette};
+use crate::press::{Button, LEFT, Pace, scroller};
+use crate::theme::{Palette, color, palette, settled};
 use crate::worker::{Answer, Ask, Laid, Opened, Place, WHITE};
 
 pub use marking::marker;
@@ -52,8 +52,6 @@ const PANEL: f32 = 320.0;
 const NOTE: f32 = 380.0;
 /// Kept free for the footer below a strip.
 const FOOT: f32 = 40.0;
-/// How long a push on the touchpad rolls on.
-const ROLL: Duration = Duration::from_millis(650);
 
 /// A panel at the right over the sheet, as far in as `part` of the way.
 pub fn panel(inside: Stateful<gpui::Div>, part: f32, top: f32, colors: Palette) -> Stateful<gpui::Div> {
@@ -278,7 +276,8 @@ pub struct Reader {
     rolling: Glide,
     rolled: f32,
     /// Pixels a second on the touchpad.
-    speed: f32,
+    pace: Pace,
+    lets_go: Option<Task<()>>,
     /// Reading went on since the place was saved last.
     moved: bool,
     /// The place up to which words were counted.
@@ -367,7 +366,8 @@ impl Reader {
             turned_by_wheel: false,
             rolling: Glide::still(0.0),
             rolled: 0.0,
-            speed: 0.0,
+            pace: Pace::default(),
+            lets_go: None,
             moved: false,
             counted: (0, 0),
             clock: Clock::new(),
@@ -860,11 +860,10 @@ impl Reader {
 
     /// Scrolls some way, on top of what is still under way.
     fn roll(&mut self, by: f32, cx: &mut Context<Self>) {
-        let left = self.rolling.target() - self.rolled;
-        // Turning around does not wait for the old way to end.
-        let left = if left * by < 0.0 { 0.0 } else { left };
-        self.stop();
-        self.rolling.toward(left + by, !cx.reduce_motion());
+        if self.rolling.is_done(Instant::now()) {
+            self.stop();
+        }
+        self.rolling.push(by, MEDIUM, !cx.reduce_motion());
         cx.notify();
     }
 
@@ -1013,7 +1012,7 @@ impl Reader {
         }
         if self.contents.is_open() != open {
             self.contents.by_edge = by_edge;
-            self.contents.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
+            self.contents.glide.glide(if open { 1.0 } else { 0.0 }, LONG, !cx.reduce_motion());
             cx.notify();
         }
     }
@@ -1024,7 +1023,7 @@ impl Reader {
     }
 
     fn slide_look(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.looks.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
+        self.looks.glide.glide(if open { 1.0 } else { 0.0 }, LONG, !cx.reduce_motion());
         cx.notify();
     }
 
@@ -1230,32 +1229,38 @@ impl Reader {
             ScrollDelta::Lines(_) => {}
             ScrollDelta::Pixels(delta) => {
                 let by = -f32::from(delta.y);
-                let passed = self.wheel_at.elapsed().as_secs_f32();
                 if by != 0.0 {
                     self.stop();
                     self.move_strip(by, cx);
-                    // Fingers that rested in between have no speed left.
-                    let speed = by / passed.clamp(0.004, 0.1);
-                    self.speed = if passed > 0.1 { speed } else { self.speed * 0.6 + speed * 0.4 };
-                    self.wheel_at = Instant::now();
+                    self.pace.moved(by, Instant::now());
+                    // On a touchscreen that is said, and on a touchpad it is not.
+                    self.lets_go = (event.source != ScrollSource::Touch).then(|| {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(LEFT).await;
+                            _ = this.update(cx, Self::let_go);
+                        })
+                    });
                 }
                 match event.touch_phase {
                     TouchPhase::Started | TouchPhase::Cancelled => {
                         self.stop();
-                        self.speed = 0.0;
+                        (self.pace, self.lets_go) = (Pace::default(), None);
                     }
-                    TouchPhase::Ended => {
-                        let speed = std::mem::take(&mut self.speed).clamp(-6000.0, 6000.0);
-                        if passed < 0.06 && speed.abs() > 120.0 && !cx.reduce_motion() {
-                            self.stop();
-                            // Begins as fast as the fingers were.
-                            self.rolling = Glide::over(speed * ROLL.as_secs_f32() / 3.0, ROLL);
-                        }
-                    }
+                    TouchPhase::Ended => self.let_go(cx),
                     TouchPhase::Moved => {}
                 }
                 cx.notify();
             }
+        }
+    }
+
+    /// The strip goes on as fast as the fingers were.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.lets_go = None;
+        if let Some(speed) = self.pace.release().filter(|_| !cx.reduce_motion()) {
+            self.stop();
+            self.rolling.roll(speed);
+            cx.notify();
         }
     }
 
@@ -1545,7 +1550,9 @@ fn progress(weights: &[u64], chapter: usize, within: f32) -> f32 {
 impl Render for Reader {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.settings.theme, window.appearance());
-        let paper = if colors.dark { WHITE } else { colors.paper };
+        // Pictures are made for a paper once, and not for every shade on the way to it.
+        let still = settled(&self.settings.theme, window.appearance());
+        let paper = if still.dark { WHITE } else { still.paper };
         if paper != self.printed_on {
             self.printed_on = paper;
             for picture in self.pictures.drain().filter_map(|(_, picture)| picture) {
@@ -1562,7 +1569,7 @@ impl Render for Reader {
         if self.fixed.is_some() {
             // What rolled or was pulled is put where it belongs.
             self.fit(width, height, now, cx);
-            self.ask_for_tiles(colors, now, window);
+            self.ask_for_tiles(still, now, window);
         }
         self.ask_for_pictures(window.scale_factor());
         self.forget_pictures(window);
@@ -1579,7 +1586,7 @@ impl Render for Reader {
             window.focus(&self.focus, cx);
         }
         let margin = self.margin(colors, width, height, window, cx);
-        let card = self.card(colors, width, height, cx);
+        let card = self.card(colors, width, height, window, cx);
         // Scrolled out of sight, a note is saved rather than written blindly.
         if card.is_none() && self.card == Some(Card::Writing) && self.shown.is_some() {
             self.put_away(cx);

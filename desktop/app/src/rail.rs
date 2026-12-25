@@ -9,7 +9,7 @@ use crate::bar::is_docked;
 use crate::home::{Home, Wish, shown_title};
 use crate::icons::sign;
 use crate::keys::{Command, shown};
-use crate::motion::Glide;
+use crate::motion::{Glide, MEDIUM};
 use crate::page;
 use crate::preferences::Tab;
 use crate::press::{Button, scroller};
@@ -129,7 +129,7 @@ impl Home {
         // One mark for all of them, which glides to where one goes.
         let moves = !cx.reduce_motion();
         match (&mut self.mark, here) {
-            (Some(mark), Some(y)) => mark.toward(y, moves),
+            (Some(mark), Some(y)) => mark.glide(y, MEDIUM, moves),
             (mark, here) => *mark = here.map(Glide::still),
         }
         let mark = self.mark.as_ref().map(|mark| {

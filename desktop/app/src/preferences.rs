@@ -7,6 +7,8 @@ use crate::bar::{frame, left, top};
 use crate::controls::Controls;
 use crate::home::Home;
 use crate::keys::{Command, Group};
+use crate::mark::{Shape, Track};
+use crate::motion::{MEDIUM, arrive};
 use crate::page;
 use crate::press::scroller;
 use crate::reader::Reader;
@@ -120,9 +122,10 @@ impl Render for Preferences {
         let colors = palette(&settings.theme, window.appearance());
         let controls = Controls { reader: self.reader.clone(), settings, colors, is_large: true };
         let content = page::content(window);
-        let mut tabs = div().mt(px(14.0)).ml(px(-12.0)).flex().flex_wrap().gap(px(4.0));
+        let track = Track::default();
+        let mut tabs = div().relative().child(track.mark("tabs", Shape::Plate, color(colors.paper))).mt(px(14.0)).ml(px(-12.0)).flex().flex_wrap().gap(px(4.0));
         for (tab, name) in TABS {
-            tabs = tabs.child(page::choice(name, name, None, tab == self.tab, colors).on_click(cx.listener(move |this, _, _, cx| this.show(tab, cx))));
+            tabs = tabs.child(page::marked_choice(name, name, None, tab == self.tab, &track, colors).on_click(cx.listener(move |this, _, _, cx| this.show(tab, cx))));
         }
         let tabs = tabs.child(page::choice("Keyboard", "Keyboard", None, false, colors).on_click(cx.listener(|_, _, _, cx| cx.emit(Choice::Keys))));
         let body = match self.tab {
@@ -131,6 +134,7 @@ impl Render for Preferences {
             Tab::Library => self.home.update(cx, |home, cx| home.keeping(colors, content, cx)),
             Tab::About => self.about(colors, cx),
         };
+        let seen = arrive(("tab", self.tab as usize), MEDIUM, window, cx);
         // The page that shows it stays where it is while the choices scroll.
         let shows = (self.tab == Tab::Look && content >= 780.0).then(|| {
             div().absolute().top(px(34.0)).left_0().right_0().child(page::centered(content, div().flex().justify_end().child(self.sample(&controls, colors, (content * 0.42).min(460.0)))))
@@ -144,7 +148,7 @@ impl Render for Preferences {
                     page::sheet(colors, window).relative().flex_1().min_h_0().overflow_hidden()
                         // Behind, so that the choices scroll wherever the pointer is.
                         .children(shows)
-                        .child(scroller("settings", &self.scroll).size_full().pt(px(34.0)).pb(px(64.0)).child(page::centered(content, body))),
+                        .child(scroller("settings", &self.scroll).size_full().pt(px(34.0)).pb(px(64.0)).child(page::centered(content, body).opacity(seen))),
                 ),
         )
     }

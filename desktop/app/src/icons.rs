@@ -42,6 +42,12 @@ impl AssetSource for Icons {
     }
 }
 
+/// A sign as below, turned by some degrees.
+pub fn turned(name: &'static str, size: f32, tone: Hsla, over: Hsla, group: impl Into<SharedString>, degrees: f32) -> impl IntoElement {
+    svg().path(name).flex_none().size(px(size)).text_color(tone).group_hover(group, move |sign| sign.text_color(over))
+        .with_transformation(gpui::Transformation::rotate(gpui::radians(degrees.to_radians())))
+}
+
 /// A sign that takes another tone while the pointer is over its `group`.
 pub fn sign(name: &'static str, size: f32, tone: Hsla, over: Hsla, group: impl Into<SharedString>) -> impl IntoElement {
     svg().path(name).flex_none().size(px(size)).text_color(tone).group_hover(group, move |sign| sign.text_color(over))

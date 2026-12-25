@@ -52,6 +52,39 @@ pub const PALETTES: [Palette; 22] = [
 
 /// The theme with this name. "Auto" follows the desktop.
 pub fn palette(name: &str, appearance: WindowAppearance) -> Palette {
+    let goal = settled(name, appearance);
+    match FADE.get() {
+        Some((from, part)) => between(from, goal, part),
+        None => goal,
+    }
+}
+
+/// While the look changes: what it was, and how much of the new one is there.
+pub fn fade(from: Option<(Palette, f32)>) {
+    FADE.set(from.filter(|(_, part)| *part < 1.0));
+}
+
+fn between(from: Palette, to: Palette, part: f32) -> Palette {
+    let mix = |from: u32, to: u32| {
+        [16, 8, 0].into_iter().fold(0, |all, shift| {
+            let (from, to) = ((from >> shift & 255) as f32, (to >> shift & 255) as f32);
+            all << 8 | (from + (to - from) * part.clamp(0.0, 1.0)).round() as u32
+        })
+    };
+    Palette {
+        paper: mix(from.paper, to.paper),
+        surface: mix(from.surface, to.surface),
+        ink: mix(from.ink, to.ink),
+        muted: mix(from.muted, to.muted),
+        line: mix(from.line, to.line),
+        accent: mix(from.accent, to.accent),
+        on_accent: mix(from.on_accent, to.on_accent),
+        ..to
+    }
+}
+
+/// The same without the change that is on its way, for what is made once.
+pub fn settled(name: &str, appearance: WindowAppearance) -> Palette {
     let is_dark = matches!(appearance, WindowAppearance::Dark | WindowAppearance::VibrantDark);
     let name = if name == "Auto" { if is_dark { "Dusk" } else { "Paper" } } else { name };
     let palette = PALETTES.into_iter().find(|p| p.name == name).unwrap_or(PALETTES[0]);
@@ -110,6 +143,7 @@ pub type Light = [f32; 3];
 thread_local! {
     /// What falls from the cover of the book at hand on all that is around it.
     static LIGHT: std::cell::Cell<Option<(Light, f32)>> = const { std::cell::Cell::new(None) };
+    static FADE: std::cell::Cell<Option<(Palette, f32)>> = const { std::cell::Cell::new(None) };
     static ACCENT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static GLOW: std::cell::Cell<f32> = const { std::cell::Cell::new(1.0) };
 }

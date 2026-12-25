@@ -14,6 +14,7 @@ use super::{EDGE, Piece, Reader, words};
 use crate::bar::top;
 use crate::scholar::{Question, is_name};
 use crate::settings::FAMILIES;
+use crate::motion::{SHORT, arrive};
 use crate::press::Button;
 use crate::theme::{Palette, color};
 use crate::worker::{Ask, Place};
@@ -476,7 +477,7 @@ impl Reader {
     }
 
     /// What can be done with the selected text, next to it.
-    pub(super) fn card(&self, colors: Palette, width: f32, height: f32, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
+    pub(super) fn card(&self, colors: Palette, width: f32, height: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<Stateful<gpui::Div>> {
         let (card, selection) = (self.card?, self.selection.as_ref()?);
         let pieces = self.pieces(self.shown.as_ref()?, false);
         let mut covered = pieces.iter().filter(|piece| piece.laid.chapter == selection.chapter).flat_map(|piece| {
@@ -488,10 +489,13 @@ impl Reader {
         let left = (last.0 - CARD / 2.0).clamp(12.0, (width - CARD - 12.0).max(12.0));
         let (above, below) = (first.1, height - last.2);
         let most = above.max(below).max(height * 0.45) - 24.0;
-        let frame = div().id("card").absolute().left(px(left)).w(px(CARD)).max_w(px(width - 24.0)).max_h(px(most)).rounded(px(12.0)).occlude().overflow_y_scroll()
+        // It comes from the text it is about.
+        let seen = arrive(("card", selection.range.start as usize), SHORT, window, cx);
+        let rise = 8.0 * (1.0 - seen);
+        let frame = div().id("card").absolute().opacity(seen).left(px(left)).w(px(CARD)).max_w(px(width - 24.0)).max_h(px(most)).rounded(px(12.0)).occlude().overflow_y_scroll()
             .map(|card| match () {
-                () if below > 300.0 || below >= above && below > 200.0 => card.top(px(last.2 + 8.0)),
-                () if above > 200.0 => card.bottom(px(height - first.1 + 8.0)),
+                () if below > 300.0 || below >= above && below > 200.0 => card.top(px(last.2 + 8.0 - rise)),
+                () if above > 200.0 => card.bottom(px(height - first.1 + 8.0 - rise)),
                 // It is about most of the page, so the card lies on it.
                 () => card.bottom(px(20.0)),
             })

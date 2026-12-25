@@ -10,7 +10,8 @@ use crate::field::{Field, Typed};
 use crate::finder::{Action, Finder};
 use crate::home::{Home, Wish};
 use crate::librarian::{Errand, News};
-use crate::motion::Glide;
+use crate::bloom::{Bloom, during};
+use crate::motion::{Glide, LONG, MEDIUM, SHORT, arrive};
 use crate::bar;
 use crate::keys::{Command, Group};
 use crate::page;
@@ -111,6 +112,16 @@ pub struct Recto {
     /// Show the next book that opens, rather than just have it ready.
     enters: bool,
     coming: Glide,
+    /// The page that was there before, while the new one comes.
+    leaving: Option<View>,
+    bloom: Option<Bloom>,
+    /// The look before the last change of it, and how far that is.
+    shown: Option<theme::Palette>,
+    before: Option<theme::Palette>,
+    seen_colors: Option<theme::Palette>,
+    turned: Glide,
+    finder_seen: Glide,
+    finder_gone: Option<Entity<Finder>>,
     message: Option<String>,
     looked: Instant,
     rail: gpui::ScrollHandle,
@@ -245,7 +256,7 @@ impl Recto {
             view: if enters { View::Book } else { View::Desk },
             came_from: View::Desk,
             enters,
-            coming: Glide::still(1.0), message: None, looked: Instant::now(), rail: gpui::ScrollHandle::new(), light: None, dawn: Glide::still(1.0), side: Glide::still(0.0), railed: None, arrives: false };
+            coming: Glide::still(1.0), leaving: None, bloom: None, shown: None, before: None, seen_colors: None, turned: Glide::still(1.0), finder_seen: Glide::still(0.0), finder_gone: None, message: None, looked: Instant::now(), rail: gpui::ScrollHandle::new(), light: None, dawn: Glide::still(1.0), side: Glide::still(0.0), railed: None, arrives: false };
         this.look();
         this.focus(window, cx);
         if enters {
@@ -346,15 +357,51 @@ impl Recto {
                     self.make_ready(cx);
                 }
             }
+            self.bloom = self.bloom_for(view, cx);
+            // A book lets go of its page at once, so only the others stay in sight.
+            self.leaving = (self.view != View::Book).then_some(self.view);
+            press::rest();
             self.view = view;
             if !self.float.by_edge || view == View::Book {
                 self.float.glide = Glide::still(0.0);
             }
             self.coming = Glide::still(0.0);
-            self.coming.toward(1.0, !cx.reduce_motion());
+            self.coming.glide(1.0, if self.bloom.is_some() { LONG } else { MEDIUM }, !cx.reduce_motion());
         }
         self.focus(window, cx);
         cx.notify();
+    }
+
+    /// Between the desk and a book the cover becomes the page, or the page the cover.
+    fn bloom_for(&self, view: View, cx: &Context<Self>) -> Option<Bloom> {
+        let opens = match (self.view, view) {
+            (View::Desk, View::Book) => true,
+            (View::Book, View::Desk) => false,
+            _ => return None,
+        };
+        let (book, _) = self.reader.read(cx).reading().filter(|_| !cx.reduce_motion() && self.beside.is_none())?;
+        let home = self.home.read(cx);
+        let from = home.spots.borrow().get(&book).copied();
+        // Opened from a menu, with its cover out of sight.
+        if opens && from.is_none() {
+            return None;
+        }
+        if !opens {
+            home.spots.borrow_mut().clear();
+        }
+        Some(Bloom { book, picture: home.picture(book), spots: home.spots.clone(), from: from.filter(|_| opens) })
+    }
+
+    /// A page that is not a book.
+    fn plain_view(&self, view: View) -> gpui::AnyElement {
+        match view {
+            View::Desk => self.home.clone().into_any_element(),
+            View::Study => self.study.clone().into_any_element(),
+            View::Reading => self.reading.clone().into_any_element(),
+            View::Shortcuts => self.shortcuts.clone().into_any_element(),
+            View::Settings => self.preferences.clone().into_any_element(),
+            View::Book => div().into_any_element(),
+        }
     }
 
     fn leave_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -430,7 +477,7 @@ impl Recto {
             self.active().clone().update(cx, |reader, cx| reader.slide(open, by_edge, cx));
         } else if self.float.is_open() != open {
             self.float.by_edge = by_edge;
-            self.float.glide.toward(if open { 1.0 } else { 0.0 }, !cx.reduce_motion());
+            self.float.glide.glide(if open { 1.0 } else { 0.0 }, LONG, !cx.reduce_motion());
         }
         cx.notify();
     }
@@ -618,7 +665,7 @@ impl Recto {
                 }
             });
             let mut joins = Glide::still(0.0);
-            joins.toward(1.0, !cx.reduce_motion());
+            joins.glide(1.0, LONG, !cx.reduce_motion());
             self.beside = Some(Beside { reader, joins, _known: known, _hears: hears });
         }
         if let Some(beside) = &self.beside {
@@ -895,14 +942,22 @@ impl Recto {
     fn show_finder(&mut self, finder: Entity<Finder>, window: &mut Window, cx: &mut Context<Self>) {
         let focus = finder.read(cx).field.read(cx).focus.clone();
         window.focus(&focus, cx);
-        cx.subscribe_in(&finder, window, |this, _, action: &Action, window, cx| {
-            this.finder = None;
+        cx.subscribe_in(&finder, window, |this, finder, action: &Action, window, cx| {
+            // On its way out it does nothing more.
+            if this.finder.as_ref() != Some(finder) {
+                return;
+            }
+            this.finder_gone = this.finder.take();
+            this.finder_seen.toward(0.0, !cx.reduce_motion());
             this.focus(window, cx);
             this.act(action, window, cx);
             cx.notify();
         })
         .detach();
         self.finder = Some(finder);
+        self.finder_gone = None;
+        self.finder_seen = Glide::still(0.0);
+        self.finder_seen.toward(1.0, !cx.reduce_motion());
     }
 
     fn act(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -1036,10 +1091,11 @@ impl Render for Recto {
             // Another page is laid out for the rail at once, and fades in.
             self.arrives = self.side.target() != goal;
             self.side = Glide::still(goal);
-            self.railed = Some(self.view);
+            // Until the books are known, it has not been anywhere.
+            self.railed = self.home.read(cx).is_known.then_some(self.view);
         }
-        self.side.toward(goal, !cx.reduce_motion());
-        bar::dock(docks && self.side.is_done(now), self.side.at(now));
+        self.side.glide(goal, LONG, !cx.reduce_motion());
+        bar::dock(docks && self.side.is_done(now), self.side.at(now), self.view != View::Book);
         // The look of the text stays at the right, if the page keeps enough.
         let wide = f32::from(window.viewport_size().width) - if docks { bar::RAIL } else { 0.0 };
         let (has_room, keeps) = (wide >= ROOMY - 60.0, self.reader.read(cx).settings.look_in_book);
@@ -1049,6 +1105,7 @@ impl Render for Recto {
             self.hold(0.0, cx);
         }
         theme::choose(accent, glow);
+        theme::fade(None);
         let plain = palette(&theme, window.appearance());
         let light = self.home.update(cx, |home, cx| {
             let book = home.current(cx).map(|index| home.library.books[index].id)?;
@@ -1057,11 +1114,21 @@ impl Render for Recto {
         if light != self.light {
             self.light = light;
             self.dawn = Glide::still(0.0);
-            self.dawn.toward(1.0, !cx.reduce_motion());
+            self.dawn.glide(1.0, LONG, !cx.reduce_motion());
         }
         theme::shine(self.light.map(|light| (light, self.dawn.at(now))));
+        // Another theme or accent comes over the old one, instead of at once.
+        let goal = palette(&theme, window.appearance());
+        if self.shown.is_some_and(|shown| (shown.name, shown.accent) != (goal.name, goal.accent)) {
+            self.before = self.seen_colors;
+            self.turned = Glide::still(0.0);
+            self.turned.glide(1.0, MEDIUM, !cx.reduce_motion());
+        }
+        self.shown = Some(goal);
+        theme::fade(self.before.map(|before| (before, self.turned.at(now))));
         let colors = palette(&theme, window.appearance());
-        if [&self.coming, &self.dawn, &self.side].iter().any(|glide| !glide.is_done(now)) {
+        self.seen_colors = Some(colors);
+        if [&self.coming, &self.dawn, &self.side, &self.turned, &self.finder_seen].iter().any(|glide| !glide.is_done(now)) {
             window.request_animation_frame();
         }
         let view = match self.view {
@@ -1088,12 +1155,34 @@ impl Render for Recto {
                     None => self.reader.clone().into_any_element(),
                 }
             }
-            View::Desk => self.home.clone().into_any_element(),
-            View::Study => self.study.clone().into_any_element(),
-            View::Reading => self.reading.clone().into_any_element(),
-            View::Shortcuts => self.shortcuts.clone().into_any_element(),
-            View::Settings => self.preferences.clone().into_any_element(),
+            view => self.plain_view(view),
         };
+        let come = self.coming.at(now);
+        if self.coming.is_done(now) {
+            (self.bloom, self.leaving) = (None, None);
+        }
+        let away = self.bloom.as_ref().map(|bloom| bloom.book);
+        self.home.update(cx, |home, _| home.away = away);
+        // The old page is almost gone before the new one is there, so that two
+        // are never read on top of each other.
+        let old = self.leaving.filter(|_| come < 0.36).map(|view| div().absolute().inset_0().opacity(1.0 - during(come, 0.0, 0.36)).child(self.plain_view(view)));
+        let (seen, rises) = match &self.bloom {
+            Some(_) => (during(come, 0.45, 0.9), 0.0),
+            // A book does not move under the eyes.
+            None => (during(come, if old.is_some() || self.leaving.is_some() { 0.3 } else { 0.0 }, 1.0), if self.view == View::Book { 0.0 } else { 12.0 * (1.0 - come) }),
+        };
+        let bloom = self.bloom.as_ref().map(|bloom| {
+            let (all, left, top) = (window.viewport_size(), bar::left(window) + bar::pushed(window), bar::top(window));
+            let sheet = gpui::Bounds::from_corners(gpui::point(px(left), px(top)), gpui::point(all.width - px(bar::right(window)), all.height - px(bar::frame(window))));
+            bloom.show(come, sheet, colors)
+        });
+        let finder = self.finder.clone().or_else(|| self.finder_gone.clone()).inspect(|finder| {
+            let seen = self.finder_seen.at(now);
+            finder.update(cx, |finder, _| finder.seen = seen);
+        });
+        if self.finder_seen.is_done(now) {
+            self.finder_gone = None;
+        }
         // One sidebar, beside the page or over it, for a book and for all else.
         let float = if self.view == View::Book { self.active().clone().update(cx, |reader, _| reader.floats().glide) } else { self.float.glide };
         if !float.is_done(now) {
@@ -1160,13 +1249,18 @@ impl Render for Recto {
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 paths.paths().first().cloned().into_iter().for_each(|path| this.open(path, cx));
             }))
-            .child(canvas(|_, _, _| (), move |_, _, window, _| listen(this, window)).absolute().size_0())
-            .child(div().absolute().top_0().left(px(bar::pushed(window))).size_full().opacity(self.coming.at(now)).child(view))
-            .children(calls).children(places).children(look)
+            .child(canvas(|_, _, _| (), move |_, _, window, _| {
+                listen(this, window);
+                press::listen(window);
+            }).absolute().size_0())
+            .children(old)
+            .child(div().absolute().top(px(rises)).left(px(bar::pushed(window))).size_full().opacity(seen).child(view))
+            .children(bloom).children(calls).children(places).children(look)
             .children(self.elsewhere.filter(|_| self.view == View::Book && self.message.is_none()).map(|(place, progress)| {
                 let word = |id: &'static str| div().id(id).press(id, colors).px(px(10.0)).h(px(36.0)).flex().items_center().rounded(px(6.0)).cursor(gpui::CursorStyle::PointingHand)
                     .hover(|word| word.bg(color(colors.line).opacity(0.7))).child(id);
-                div().absolute().bottom(px(10.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
+                let seen = arrive("elsewhere comes", MEDIUM, window, cx);
+                div().absolute().opacity(seen).bottom(px(10.0 - 14.0 * (1.0 - seen))).left_0().right_0().flex().justify_center().px(px(20.0)).child(
                     div().id("elsewhere").occlude().max_w(px(520.0)).pl(px(18.0)).pr(px(8.0)).py(px(6.0)).rounded(px(8.0)).bg(color(colors.surface)).border_1()
                         .border_color(color(colors.line)).shadow_md().text_size(px(14.0)).flex().items_center().gap(px(6.0))
                         .child(div().mr(px(8.0)).child(format!("On another device you are at {:.0}%.", progress * 100.0)))
@@ -1182,7 +1276,8 @@ impl Render for Recto {
                 )
             }))
             .children(self.message.clone().map(|text| {
-                div().absolute().bottom(px(48.0)).left_0().right_0().flex().justify_center().px(px(20.0)).child(
+                let seen = arrive("message comes", MEDIUM, window, cx);
+                div().absolute().opacity(seen).bottom(px(48.0 - 14.0 * (1.0 - seen))).left_0().right_0().flex().justify_center().px(px(20.0)).child(
                     div().id("message").role(Role::Alert).aria_label(text.clone()).max_w(px(520.0)).px(px(18.0)).py(px(12.0)).rounded(px(8.0)).bg(color(colors.ink))
                         .text_color(color(colors.paper)).text_size(px(14.0)).child(text)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1194,7 +1289,8 @@ impl Render for Recto {
             .children(self.locked.as_ref().map(|locked| {
                 let name = locked.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 let says = if locked.wrong { "That password did not open it. Try again." } else { "Recto keeps the password in your library, so it is asked for only once." };
-                div().id("locked").absolute().inset_0().flex().justify_center().occlude().bg(color(colors.paper).opacity(0.7))
+                let seen = arrive("lock comes", SHORT, window, cx);
+                div().id("locked").absolute().inset_0().opacity(seen).flex().justify_center().occlude().bg(color(colors.paper).opacity(0.7))
                     .on_click(cx.listener(|this, _, window, cx| this.leave_locked(window, cx)))
                     .child(
                         div().id("locked-card").mt(px(140.0)).h_auto().self_start().w(px(420.0)).max_w(relative(0.92)).p(px(24.0)).rounded(px(12.0))
@@ -1205,7 +1301,7 @@ impl Render for Recto {
                             .child(crate::page::field(colors, locked.field.clone()).h(px(44.0))),
                     )
             }))
-            .children(self.finder.clone())
+            .children(finder)
             .children(own.map(|_| bar::bar(colors, window, cx)))
             .when(is_free, |all| {
                 all.child(div().absolute().inset_0().rounded(px(bar::ROUND)).border_1().border_color(color(colors.line)))

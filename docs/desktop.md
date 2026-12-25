@@ -44,7 +44,7 @@ A reading desk under one lamp. The book is the brightest, largest thing; everyth
 - **The phone's themes**, so it is recognizably Recto. The accent marks state only.
 - **At home in tiling.** Under niri there is no title bar, and any width from a third of the screen up looks intended. GNOME expects an app to draw its own title bar, so ours is thin, in the paper's color, and hidden where the system does not need it.
 - **Calm like Zen Browser**, which the user likes; its layout is not copied. The window is a quiet frame in a shade of the paper, and the book lies in it as one softly rounded sheet. Nothing else shows while reading. Moving the pointer to an edge, or a key, slides a panel over the sheet without moving the text, and it leaves again by itself.
-- Motion as on the phone: one 180 ms crossfade, page turns that can be interrupted, and none if the system asks for less motion.
+- Motion is one spring without a bounce (`motion.rs`): 200 ms for small things, 300 ms for pages and marks, 420 ms for sidebars and covers. It can be turned around at any moment, the page being read and the charts stay still, and there is none if the system asks for less motion.
 
 ## Budgets on this PC
 
@@ -224,6 +224,7 @@ Asked for by the user: keep the calm, but go beyond the phone's design. Not deci
 - [x] Notes as on the phone, decided by the user: books with the newest notes first, which fold away, cards tinted like their highlighter, three of each book until the rest is asked for. A plain column, one with large covers and a board of cards were tried first and did not please
 - [x] Look with room around everything: themes as discs, one slider below the other, fonts as a list
 - [x] Goals are changed in a small card; the reading speed stands beside them, near the top; the most read books stand on a shelf, larger the longer they were read
+- [x] Movement (asked for by the user, December 25): a book opens out of its cover and goes back into it (`bloom.rs`), pages, tabs and shelves fade into each other, sidebars slide with the page beside them, one mark glides between choices (`mark.rs`), covers lift toward the pointer, a theme comes over the old one, and the wheel and the touchpad roll on smoothly (`press.rs`). `RECTO_SLOW=8` slows the test build down to look at it.
 - [x] Recto test, asked for by the user (December 25): `try.sh` builds an app of its own, with its own name, ID and library (`~/.local/share/recto-test`), so that trying things cannot touch the real one. `linux/install-test.sh` puts it in the launcher, in green
 - [x] Books stand on a board, each as tall as its cover
 - [x] Measured December 25, release build on mains power: first page 80–110 ms (180 ms the first time), 101 MB after 900 page turns, none of 900 frames over 25 ms, nothing used at rest. A second book adds 2–7 MB

@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use gpui::{
     Role, 
@@ -15,8 +16,10 @@ use recto_core::{Annotation, Hit, MarkedBook, ShelfBook};
 
 use crate::field::{Field, Typed};
 use crate::home::{Home, shown_title};
-use crate::icons::sign;
+use crate::icons::{sign, turned};
+use crate::motion::{Glide, MEDIUM, SHORT, follow};
 use crate::bar::{frame, left, top};
+use crate::mark::{Shape, Track};
 use crate::page;
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
@@ -24,7 +27,7 @@ use crate::reader::{Reader, marker, snippet};
 use crate::scholar::Question;
 use crate::settings::FAMILIES;
 use crate::shelf::plain;
-use crate::press::Button;
+use crate::press::{Button, rolls};
 use crate::theme::{Palette, color, palette};
 use crate::worker::Place;
 
@@ -90,6 +93,8 @@ pub struct Study {
     chosen: Vec<(usize, usize)>,
     /// Books folded away, and books opened past their first few.
     folded: HashSet<i64>,
+    /// The book whose notes just came out, and how far.
+    unfolds: Option<(i64, Glide)>,
     opened: HashSet<i64>,
     home: Entity<Home>,
     filter: Entity<Field>,
@@ -128,6 +133,7 @@ impl Study {
             kind: Kind::All,
             chosen: Vec::new(),
             folded: HashSet::new(),
+            unfolds: None,
             opened: HashSet::new(),
             home,
             filter,
@@ -328,10 +334,11 @@ impl Study {
         if !is_notes {
             return div().child(top).child(line.mt(px(22.0)).max_w(px(820.0)));
         }
-        let mut kinds = div().flex().flex_wrap().items_center().gap(px(4.0));
+        let track = Track::default();
+        let mut kinds = div().relative().child(track.mark("kinds of notes", Shape::Plate, color(colors.paper))).flex().flex_wrap().items_center().gap(px(4.0));
         for (kind, name) in Kind::ALL {
             if kind == self.kind || self.marked.iter().any(|book| book.annotations.iter().any(|mark| kind.has(mark))) {
-                kinds = kinds.child(page::choice(format!("kind {name}"), name, None, kind == self.kind, colors).on_click(cx.listener(move |this, _, _, cx| {
+                kinds = kinds.child(page::marked_choice(format!("kind {name}"), name, None, kind == self.kind, &track, colors).on_click(cx.listener(move |this, _, _, cx| {
                     this.kind = kind;
                     this.arrange(cx);
                 })));
@@ -355,21 +362,31 @@ impl Study {
         recto_core::markdown(&books)
     }
 
-    fn row(&mut self, index: usize, colors: Palette, content: f32, scale: f32, cx: &mut Context<Self>) -> gpui::AnyElement {
+    /// The notes of a book come into view a little softer than at once.
+    fn unfold(&mut self, book: i64, cx: &Context<Self>) {
+        let mut comes = Glide::still(0.0);
+        comes.glide(1.0, MEDIUM, !cx.reduce_motion());
+        self.unfolds = Some((book, comes));
+    }
+
+    fn row(&mut self, index: usize, colors: Palette, content: f32, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let is_notes = self.subject == Subject::Notes;
         let book = if let Some(Row::Book(id, title, author, count)) = self.rows.get(index) { Some((*id, shown_title(title), author.clone(), *count)) } else { None };
         if let Some((id, title, author, count)) = book {
             let is_folded = is_notes && self.folded.contains(&id);
-            let cover = self.home.update(cx, |home, _| home.cover_of(id, &title, 46.0, colors, scale));
+            let cover = self.home.update(cx, |home, _| home.cover_of(id, &title, 46.0, colors, window.scale_factor()));
+            let turn = follow(("fold", id as u64), if is_folded { -90.0 } else { 0.0 }, SHORT, window, cx);
             let said = if author.is_empty() { count.to_string() } else { format!("{author}  ·  {count}") };
             let name = format!("{title}, {said}");
             let shows: SharedString = format!("book {id}").into();
             let heading = div().id(("book", id as u64)).group(shows.clone()).mx(px(-10.0)).px(px(10.0)).py(px(8.0)).rounded(px(12.0)).flex().items_center().gap(px(16.0)).child(cover)
                 .child(div().flex_1().min_w_0().child(div().truncate().font_family(FAMILIES[0].1).text_size(px(20.0)).child(title)).child(div().mt(px(2.0)).truncate().text_size(px(13.0)).text_color(color(colors.muted)).child(said)))
                 .when(is_notes, |heading| {
-                    heading.child(sign(if is_folded { "right" } else { "down" }, 18.0, color(colors.muted), color(colors.ink), shows)).press(name, colors).cursor(CursorStyle::PointingHand).hover(|heading| heading.bg(color(colors.line).opacity(0.35)))
+                    heading.child(turned("down", 18.0, color(colors.muted), color(colors.ink), shows, turn)).press(name, colors).cursor(CursorStyle::PointingHand).hover(|heading| heading.bg(color(colors.line).opacity(0.35)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if !this.folded.remove(&id) {
+                            if this.folded.remove(&id) {
+                                this.unfold(id, cx);
+                            } else {
                                 this.folded.insert(id);
                             }
                             this.arrange(cx);
@@ -380,7 +397,13 @@ impl Study {
         let inside = match self.rows.get(index) {
             Some(Row::Mark(book, mark)) => {
                 let book = &self.marked[*book];
-                self.mark(book, &book.annotations[*mark], colors, cx).into_any_element()
+                let comes = self.unfolds.filter(|(id, _)| *id == book.id).map_or(1.0, |(_, glide)| {
+                    if !glide.is_done(Instant::now()) {
+                        window.request_animation_frame();
+                    }
+                    glide.at(Instant::now())
+                });
+                div().relative().top(px(-10.0 * (1.0 - comes))).opacity(comes).child(self.mark(book, &book.annotations[*mark], colors, cx)).into_any_element()
             }
             Some(Row::Rest(book, count, all)) => {
                 let (book, all) = (*book, *all);
@@ -488,12 +511,12 @@ impl Render for Study {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = palette(&self.reader.read(cx).settings.theme, window.appearance());
         let frame = frame(window);
-        let (content, scale) = (page::content(window).min(WIDE), window.scale_factor());
+        let content = page::content(window).min(WIDE);
         let nothing = (self.subject == Subject::Notes && self.rows.is_empty()).then_some(match self.marked.is_empty() {
             true => "What you highlight, note and bookmark in your books comes together here.",
             false => "Nothing like that among your notes.",
         });
-        let rows = cx.processor(move |this: &mut Self, index: usize, _, cx| this.row(index, colors, content, scale, cx));
+        let rows = cx.processor(move |this: &mut Self, index: usize, window, cx| this.row(index, colors, content, window, cx));
         div().size_full().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("study-page").role(Role::Group).aria_label("Notes and search").on_key_down(cx.listener(Self::key)).child(
             div().id("study").size_full().overflow_hidden().flex().flex_col()
                 .on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|_, _, _, cx| cx.emit(Turn::Leave)))
@@ -503,7 +526,7 @@ impl Render for Study {
                         .children(nothing.map(|text| {
                             page::centered(content, div().max_w(px(620.0)).text_size(px(15.0)).line_height(relative(1.5)).text_color(color(colors.muted)).child(text)).pt(px(34.0))
                         }))
-                        .child(list(self.list.clone(), rows).flex_1().min_h_0()),
+                        .child(div().relative().flex_1().min_h_0().child(list(self.list.clone(), rows).size_full()).child(rolls("study", &self.list))),
                 ),
         )
     }

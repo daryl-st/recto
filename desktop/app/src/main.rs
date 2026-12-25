@@ -1,6 +1,7 @@
 //! Recto for the desktop.
 
 mod bar;
+mod bloom;
 mod clock;
 mod controls;
 mod dates;
@@ -13,6 +14,7 @@ mod home;
 mod icons;
 mod keys;
 mod librarian;
+mod mark;
 mod motion;
 mod plates;
 mod page;

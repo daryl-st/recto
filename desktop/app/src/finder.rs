@@ -4,6 +4,7 @@ use gpui::{Role, Context, CursorStyle, Entity, EventEmitter, KeyDownEvent, Mouse
 use recto_core::{ShelfBook, TocEntry};
 
 use crate::field::{Field, Typed};
+use crate::motion::{SHORT, follow};
 use crate::keys::{Command, Keys, shown};
 use crate::settings::FAMILIES;
 use crate::shelf::matches;
@@ -54,6 +55,8 @@ pub struct Finder {
     at: usize,
     /// A book can be put next to the one that is open.
     pairs: bool,
+    /// How far it has come into view, or is still there.
+    pub seen: f32,
 }
 
 impl EventEmitter<Action> for Finder {}
@@ -89,7 +92,7 @@ impl Finder {
         ]);
         let themes = std::iter::once("Auto").chain(PALETTES.iter().map(|palette| palette.name));
         entries.extend(themes.map(|name| entry(name, "Theme", Action::Theme(name))));
-        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0, pairs };
+        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0, pairs, seen: 1.0 };
         this.search(cx);
         this
     }
@@ -103,7 +106,7 @@ impl Finder {
         })
         .detach();
         let entries: Vec<Entry> = books.into_iter().map(|book| Entry { name: book.title, note: book.author, action: Action::Beside(book.id, book.uri) }).collect();
-        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0, pairs: false };
+        let mut this = Self { field, colors, known: entries.len(), entries, found: Vec::new(), at: 0, pairs: false, seen: 1.0 };
         this.search(cx);
         this
     }
@@ -155,29 +158,33 @@ impl Finder {
     }
 }
 
+const ROW: f32 = 38.0;
+
 impl Render for Finder {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = self.colors;
-        let mut rows = div().px(px(10.0)).pb(px(10.0));
+        let at = follow("found mark", self.at as f32, SHORT, window, cx);
+        let mark = (!self.found.is_empty()).then(|| div().absolute().left(px(10.0)).right(px(10.0)).top(px(at * ROW)).h(px(ROW)).rounded(px(8.0)).bg(color(colors.paper)).shadow_sm());
+        let mut rows = div().relative().px(px(10.0)).pb(px(10.0)).children(mark);
         for (row, &index) in self.found.iter().enumerate() {
             let entry = &self.entries[index];
             let action = entry.action.clone();
             rows = rows.child(
-                div().id(("found", row)).role(Role::Button).aria_label(format!("{}, {}", entry.name, entry.note)).aria_selected(row == self.at).h(px(38.0)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
+                div().id(("found", row)).role(Role::Button).aria_label(format!("{}, {}", entry.name, entry.note)).aria_selected(row == self.at).h(px(ROW)).px(px(12.0)).flex().items_center().gap(px(16.0)).rounded(px(8.0)).cursor(CursorStyle::PointingHand)
                     .text_color(color(if row == self.at { colors.ink } else { colors.muted }))
-                    .map(|line| if row == self.at { line.bg(color(colors.paper)).shadow_sm() } else { line.hover(|line| line.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45))) })
+                    .when(row != self.at, |line| line.hover(|line| line.text_color(color(colors.ink)).bg(color(colors.line).opacity(0.45))))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(15.0)).when(matches!(entry.action, Action::Book(..) | Action::Beside(..)), |name| name.font_family(FAMILIES[0].1)).child(entry.name.clone()))
                     .child(div().flex_none().max_w(relative(0.4)).truncate().text_size(px(12.0)).text_color(color(colors.muted)).child(entry.note.clone()))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(action.clone()))),
             );
         }
         let nothing = self.found.is_empty().then(|| div().px(px(12.0)).py(px(10.0)).text_size(px(14.0)).text_color(color(colors.muted)).child("Nothing by that name."));
-        div().absolute().inset_0().occlude().bg(color(colors.surface).opacity(0.45)).flex().justify_center().items_start().pt(relative(0.14)).px(px(16.0))
+        div().absolute().inset_0().opacity(self.seen).occlude().bg(color(colors.surface).opacity(0.45)).flex().justify_center().items_start().pt(relative(0.14)).px(px(16.0))
             .capture_key_down(cx.listener(Self::early))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(Action::Close)))
             .child(
-                div().id("finder").w(px(560.0)).max_w_full().rounded(px(14.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
+                div().id("finder").relative().top(px(-14.0 * (1.0 - self.seen))).w(px(560.0)).max_w_full().rounded(px(14.0)).bg(color(colors.surface)).border_1().border_color(color(colors.line)).shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(div().px(px(22.0)).pt(px(20.0)).pb(px(16.0)).text_size(px(18.0)).child(self.field.clone()))
                     .child(rows.children(nothing))

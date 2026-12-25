@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 use std::sync::mpsc::Sender;
 
 use gpui::{
@@ -17,6 +18,7 @@ use crate::dates::{duration, number, of, spoken};
 use crate::diary::Diary;
 use crate::home::{Home, shown_title};
 use crate::bar::{frame, left, top};
+use crate::motion::Glide;
 use crate::page;
 use crate::keys::{Command, Group};
 use crate::librarian::Errand;
@@ -47,6 +49,8 @@ pub struct Reading {
     errands: Sender<Errand>,
     diary: Option<Box<Diary>>,
     sets_goals: bool,
+    /// The card for that, on its way in or out.
+    card: Glide,
     scroll: ScrollHandle,
     /// The day under the pointer.
     over: Option<Date>,
@@ -61,11 +65,11 @@ impl Reading {
     pub fn new(reader: Entity<Reader>, home: Entity<Home>, errands: Sender<Errand>, cx: &mut Context<Self>) -> Self {
         // Covers come to the desk.
         cx.observe(&home, |_, _, cx| cx.notify()).detach();
-        Self { focus: cx.focus_handle(), reader, home, errands, diary: None, sets_goals: false, over: None, edge: Rc::default(), tall: 0.0, scroll: ScrollHandle::new() }
+        Self { focus: cx.focus_handle(), reader, home, errands, diary: None, sets_goals: false, card: Glide::still(0.0), over: None, edge: Rc::default(), tall: 0.0, scroll: ScrollHandle::new() }
     }
 
     pub fn come(&mut self, cx: &mut Context<Self>) {
-        self.sets_goals = false;
+        (self.sets_goals, self.card) = (false, Glide::still(0.0));
         self.over = None;
         self.ask(crate::dates::today().year());
         cx.notify();
@@ -512,11 +516,17 @@ impl Render for Reading {
         // Right below the word that opens it, wherever the page was scrolled to.
         let beside = (f32::from(window.viewport_size().width) - left(window) - frame - content) / 2.0;
         let above_card = top(window) + 90.0 + f32::from(self.scroll.offset().y);
-        let card = self.diary.as_ref().filter(|_| self.sets_goals).map(|diary| {
-            div().id("around goals").absolute().inset_0().occlude().on_click(cx.listener(|this, _, _, cx| {
+        self.card.toward(if self.sets_goals { 1.0 } else { 0.0 }, !cx.reduce_motion());
+        let now = Instant::now();
+        let seen = self.card.at(now);
+        if !self.card.is_done(now) {
+            window.request_animation_frame();
+        }
+        let card = self.diary.as_ref().filter(|_| seen > 0.0).map(|diary| {
+            div().id("around goals").absolute().inset_0().opacity(seen).when(self.sets_goals, |all| all.occlude()).on_click(cx.listener(|this, _, _, cx| {
                 this.sets_goals = false;
                 cx.notify();
-            })).child(self.goal_card(diary, goals, colors, cx).absolute().top(px(above_card.max(top(window) + 8.0))).right(px(frame + beside)))
+            })).child(self.goal_card(diary, goals, colors, cx).absolute().top(px(above_card.max(top(window) + 8.0) - 10.0 * (1.0 - seen))).right(px(frame + beside)))
         });
         div().size_full().relative().p(px(frame)).pl(px(left(window))).pt(px(top(window))).track_focus(&self.focus).id("reading-page").role(Role::Group).aria_label("Reading").on_key_down(cx.listener(Self::key)).on_mouse_move(cx.listener(Self::moved)).child(
             scroller("reading", &self.scroll).size_full().flex().flex_col()

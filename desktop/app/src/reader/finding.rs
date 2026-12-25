@@ -7,8 +7,9 @@ use super::Reader;
 use crate::scholar::{LIMIT, Question};
 use crate::settings::FAMILIES;
 use crate::icons::sign;
+use crate::mark::{Shape, Track};
 use crate::page;
-use crate::press::{Button, scroller};
+use crate::press::{Button, rolls, scroller};
 use crate::theme::{Palette, color};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,11 +145,12 @@ impl Reader {
             self.toc_at = self.entry();
             self.toc_scroll.scroll_to_top_of_item(self.toc_at.saturating_sub(5));
         }
-        let mut words = div().flex_none().flex().gap(px(2.0)).mx(px(12.0)).mb(px(10.0));
+        let track = Track::default();
+        let mut words = div().relative().child(track.mark("parts", Shape::Flat, color(colors.line).opacity(0.5))).flex_none().flex().gap(px(2.0)).mx(px(12.0)).mb(px(10.0));
         for (part, icon, name) in [(Part::Contents, "contents", "Contents"), (Part::Marks, "note", "Notes"), (Part::Search, "search", "Search")] {
             let is_chosen = part == self.part;
             // Only the one that is open says its name; the others keep out of the way.
-            let tab = page::icon(name, icon, name, is_chosen, colors).when(is_chosen, |tab| tab.w_auto().px(px(10.0)).gap(px(7.0)).text_size(px(13.0)).child(name));
+            let tab = page::icon(name, icon, name, is_chosen, colors).when(is_chosen, |tab| tab.bg(gpui::transparent_black()).child(track.here()).w_auto().px(px(10.0)).gap(px(7.0)).text_size(px(13.0)).child(name));
             words = words.child(tab.on_click(cx.listener(move |this, _, window, cx| this.show_part(part, window, cx))));
         }
         // This one opens at the other side of the page.
@@ -231,7 +233,7 @@ impl Reader {
         div().flex_1().min_h_0().flex().flex_col()
             .child(page::field(colors, self.typing.clone()).flex_none().mx(px(12.0)))
             .child(div().px(px(24.0)).py(px(9.0)).text_size(px(12.0)).text_color(color(colors.muted)).child(said))
-            .child(list(search.list.clone(), row).flex_1().min_h_0())
+            .child(div().relative().flex_1().min_h_0().child(list(search.list.clone(), row).size_full()).child(rolls("hits", &search.list)))
     }
 
     /// The first row of the list again, for a new book.

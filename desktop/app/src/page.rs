@@ -5,6 +5,7 @@ use gpui::{Context, CursorStyle, Div, Render, SharedString, Stateful, Window, di
 
 use crate::bar::{frame, left};
 use crate::icons::sign;
+use crate::mark::Track;
 use crate::press::Button;
 use crate::settings::FAMILIES;
 use crate::theme::{Palette, color};
@@ -32,18 +33,37 @@ pub fn sheet(colors: Palette, window: &Window) -> Div {
 
 /// A word that can be clicked, underlined while it is chosen.
 pub fn word(id: impl Into<SharedString>, name: &'static str, is_chosen: bool, colors: Palette) -> Stateful<Div> {
+    let line = if is_chosen { color(colors.accent) } else { gpui::transparent_black() };
+    bare_word(id, name, is_chosen, colors, div().border_b_1().border_color(line))
+}
+
+/// The same where one line glides under whichever is chosen.
+pub fn marked_word(id: impl Into<SharedString>, name: &'static str, is_chosen: bool, track: &Track, colors: Palette) -> Stateful<Div> {
+    bare_word(id, name, is_chosen, colors, div().relative().when(is_chosen, |word| word.child(track.here())))
+}
+
+fn bare_word(id: impl Into<SharedString>, name: &'static str, is_chosen: bool, colors: Palette, inside: Div) -> Stateful<Div> {
     div().id(id.into()).press(name, colors).aria_selected(is_chosen).px(px(6.0)).mx(px(-6.0)).h(px(36.0)).flex().items_center().text_size(px(14.0)).cursor(CursorStyle::PointingHand)
         .text_color(color(if is_chosen { colors.ink } else { colors.muted })).hover(|word| word.text_color(color(colors.ink)))
-        .child(div().pb(px(3.0)).border_b_1().border_color(if is_chosen { color(colors.accent) } else { gpui::transparent_black() }).child(name))
+        .child(inside.pb(px(4.0)).child(name))
 }
 
 /// One of a few choices beside each other.
 pub fn choice(id: impl Into<SharedString>, name: impl Into<SharedString>, icon: Option<&'static str>, is_chosen: bool, colors: Palette) -> Stateful<Div> {
+    bare_choice(id, name, icon, is_chosen, colors).when(is_chosen, |choice| choice.bg(color(colors.paper)).shadow_sm())
+}
+
+/// The same where one plate glides behind whichever is chosen.
+pub fn marked_choice(id: impl Into<SharedString>, name: impl Into<SharedString>, icon: Option<&'static str>, is_chosen: bool, track: &Track, colors: Palette) -> Stateful<Div> {
+    bare_choice(id, name, icon, is_chosen, colors).when(is_chosen, |choice| choice.child(track.here()))
+}
+
+fn bare_choice(id: impl Into<SharedString>, name: impl Into<SharedString>, icon: Option<&'static str>, is_chosen: bool, colors: Palette) -> Stateful<Div> {
     let (id, name): (SharedString, SharedString) = (id.into(), name.into());
     let (ink, muted) = (color(colors.ink), color(colors.muted));
     div().id(id.clone()).press(name.clone(), colors).aria_selected(is_chosen).group(id.clone()).h(px(36.0)).px(px(12.0)).flex().items_center().justify_center().gap(px(8.0)).rounded(px(8.0)).text_size(px(13.0))
         .cursor(CursorStyle::PointingHand).text_color(if is_chosen { ink } else { muted })
-        .map(|choice| if is_chosen { choice.bg(color(colors.paper)).shadow_sm() } else { choice.hover(|choice| choice.text_color(ink).bg(color(colors.line).opacity(0.45))) })
+        .when(!is_chosen, |choice| choice.hover(|choice| choice.text_color(ink).bg(color(colors.line).opacity(0.45))))
         .children(icon.map(|icon| sign(icon, 17.0, if is_chosen { color(colors.accent) } else { muted }, if is_chosen { color(colors.accent) } else { ink }, id)))
         .child(name)
 }

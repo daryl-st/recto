@@ -45,6 +45,7 @@ pub fn frame(window: &Window) -> f32 {
 thread_local! {
     static DOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LOOKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FLOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static OUT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
 
@@ -54,9 +55,10 @@ pub fn is_docked() -> bool {
 }
 
 /// `out` is how much of the rail is to be seen, from 0 to 1. While it slides,
-/// the sheet keeps its full width and is only pushed aside, so that nothing in
-/// it is laid out again for every frame.
-pub fn dock(is_docked: bool, out: f32) {
+/// a page of a book keeps its full width and is only pushed aside, so that its
+/// text is not laid out again for every frame. All else `flows` to its new width.
+pub fn dock(is_docked: bool, out: f32, flows: bool) {
+    FLOWS.set(flows);
     DOCKED.set(is_docked);
     OUT.set(out);
 }
@@ -67,12 +69,16 @@ pub fn out() -> f32 {
 
 /// How far the sheet is pushed aside.
 pub fn pushed(window: &Window) -> f32 {
-    if is_docked() { 0.0 } else { out() * (RAIL - frame(window)) }
+    if is_docked() || FLOWS.get() { 0.0 } else { out() * (RAIL - frame(window)) }
 }
 
 /// Where the sheet begins.
 pub fn left(window: &Window) -> f32 {
-    if is_docked() { RAIL } else { frame(window) }
+    match is_docked() {
+        true => RAIL,
+        false if FLOWS.get() => frame(window) + out() * (RAIL - frame(window)),
+        false => frame(window),
+    }
 }
 
 /// Whether the look of the text stands at the right of the sheet.
